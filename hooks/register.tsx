@@ -12,10 +12,6 @@ const mode = atom({ plugin: 'manapool', key: 'mode' } as const, 'full', { shape:
 const lastReply = atom({ plugin: 'manapool', key: 'lastReply' } as const, null, { shape: 'last-3' })
 const busyAtom = atom({ plugin: 'manapool', key: 'busy' } as const, false, { shape: 'busy-3' })
 const rangeAtom = atom({ plugin: 'manapool', key: 'range' } as const, 30, { shape: 'range-1' })
-// The spinner's frame, kept apart from `view`: it ticks about 6 times a second
-// during a refresh, and only the band draws it.  Inside `view` it made the
-// History pane (which reads `view`) redraw every chart on every tick.
-const spinAtom = atom({ plugin: 'manapool', key: 'spin' } as const, 0, { shape: 'spin-1' })
 // The History pane's own copy of the numbers.  The desktop app can lose a
 // redraw of a pane this heavy (about 200k characters of charts) when another
 // redraw lands while it is still drawing: the old drawing stays up with dead
@@ -144,6 +140,21 @@ const RED = '#f8707a'
 const ME = '#a38df8'      // your current model, and "new work" in the turn strip
 const HIST = '#6c6a72'    // "re-reading history" in the turn strip
 const DIM = '#9b99a1'     // caption grey
+// The band's refresh spinner on graphical surfaces: the terminal's braille
+// frames, each shown for 160 ms by a CSS animation the SVG runs by itself, so
+// the band never redraws to turn it.  Negative delays start every frame mid-
+// cycle at once.  Where animation does not run, or with Reduce Motion, the
+// first frame stays.
+const SPIN_SVG = (() => {
+  const FR = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏', n = FR.length, ms = 160
+  const frames = [...FR].map((g, k) =>
+    `<text class="f${k === 0 ? ' f0' : ''}" x="0" y="10" style="animation-delay:-${((n - k) % n) * ms}ms">${g}</text>`).join('')
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 12" width="8" height="12">` +
+    `<style>.f{opacity:0;animation:s ${n * ms}ms step-end infinite}.f0{opacity:1}` +
+    `@keyframes s{0%{opacity:1}${100 / n}%,100%{opacity:0}}` +
+    `@media (prefers-reduced-motion:reduce){.f{animation:none}}</style>` +
+    `<g font-family="Menlo, 'Apple Symbols', monospace" font-size="11" fill="${DIM}">${frames}</g></svg>`
+})()
 // Pill levels: 0 green, 1 blue (an opportunity), 2 amber, 3 red.  Pills follow
 // Runenir's badge rule: the level sits in the pill's tint and edge, and the
 // words are main text (APCA Lc 87 to 89, where coloured words were 43 to 66).
@@ -1633,7 +1644,7 @@ const manualText = (v: View | null, last: number | null, now: number, ledger: Le
   L.push('- **Reads:** `~/.claude/projects/**/*.jsonl` (Claude Code\'s transcripts, subagents included). Nothing is sent anywhere.')
   L.push('- **Keeps**: in `~/.claude/plugins/data/<plugin>/` (or under `CLAUDE_CONFIG_DIR`) the tick log `samples.jsonl` (one shared file, written under a lock; 5H and 7D readings kept 120 days), `scan-cache.json` (what was already read from each transcript, so a refresh reads only new lines; it lists each transcript\'s full path and the full path of the folder each session ran in), `ticks.json` (each meter tick\'s percent and work per model, kept 180 days) `history.json` (one row per day for the History pane: work per model, per project folder name and per hour; kept 400 days), and while the one-time history backfill is unfinished `backfill.lock` (one backfill at a time across sessions) and `backfill.json` (failures so far and when the next try may start: the wait doubles from 1 minute to a day), and `claims.json` (which 5H window the runs-out alert was last sent for, so only one session sends it); in the mod\'s store the ledger, the last numbers for an instant start, and each session\'s turns and alert state (removed after a week unused). Token counts, times, model names and file paths; no conversation text.')
   L.push('- **Refreshes:** only once the band or a pane has been shown, or after `/manapool` (sessions that never show it, such as `claude -p` runs, read nothing); then about 1.5 seconds after each turn; after a meter tick or a context change too, but at most once every 20 seconds (otherwise within 30 seconds); every 2 minutes when nothing happens. The cache clock redraws every 30 seconds.')
-  L.push(`- **Commands:** \`/${CMD}\` opens this pane and prints a short summary (runway and pills first, for a phone). \`/${CMD} history\` opens the History pane (also the ▤ button on the band). \`/${CMD} export\` writes the ledger CSV. \`/${CMD} test-notify\` sends a test system notification.`, '')
+  L.push(`- **Commands:** \`/${CMD}\` opens this pane and prints a short summary (runway and pills first, for a phone). \`/${CMD} history\` opens the History pane (also the ▤ button on the band). \`/${CMD} export\` writes the ledger CSV. \`/${CMD} test-notify\` sends a test system notification. \`/${CMD} close\` closes this pane and History, and \`/${CMD} mini\` or \`/${CMD} full\` sets the band's size (the ⊖ and ⊕ buttons), for when a click does nothing.`, '')
   return L.join('\n')
 }
 
@@ -1679,7 +1690,6 @@ type IO = {
 export const register: Register = on => {
   let busy = false        // a refresh is running
   let again = false       // another refresh was asked for while one ran
-  let spinning = false
   let dirty = true
   let lastFull = 0
   let ioRef: IO | undefined
@@ -1724,7 +1734,6 @@ export const register: Register = on => {
     pending = true
     void (async () => {
       try {
-        spinning = true
         if (ioRef) await ioRef.show(v => (v ? { ...v, refreshing: true } : v))
         await sleep(1500)
         if (!ioRef) return
@@ -1848,7 +1857,6 @@ export const register: Register = on => {
     // waits for the next 30 s tick to show the finished turn.
     if (busy) { again = true; return }
     busy = true
-    spinning = true
     await io.show(v => (v ? { ...v, refreshing: true } : v))
     try {
       // `/clear` starts a new conversation under a new session id without a
@@ -1985,7 +1993,6 @@ export const register: Register = on => {
       await io.show(v => ({ ...(v ?? { wins: [], samples: [], updatedAt: 0 }), refreshing: false, error: String(err) } as View))
     } finally {
       busy = false
-      spinning = false
       if (again) { again = false; void refresh(io) }
     }
   }
@@ -2047,7 +2054,9 @@ export const register: Register = on => {
         await update($, view, v => (v ? { ...v, updatedAt: Math.floor(t / 1000) } : v) as any)
       }
     })
-    // turns the spinner while a refresh is pending
+    // Starts the first refresh a moment after the first draw.  (It used to turn
+    // the spinner too, by redrawing the whole band, which replaced its buttons
+    // mid-click; the spinner now turns by itself: see spinner.tsx.)
     $.clock.every(160, async () => {
       // The first refresh, a moment after the first draw (see `started`).
       if (started && !kicked) {
@@ -2056,12 +2065,9 @@ export const register: Register = on => {
         lastFull = await $.clock.now()
         void refresh(io)
       }
-      if (!spinning) return
-      await update($, spinAtom, f => ((f ?? 0) + 1) % 10)
     })
     // Draw at once from the last saved numbers (this session's own turns when
     // it has run before), then the first real refresh replaces them.
-    spinning = true
     try {
       const last = (await $.store.get('last')) as View | undefined
       const mine = sid ? ((await $.store.get(`ses:${sid}`)) as { session?: Session } | undefined) : undefined
@@ -2088,6 +2094,18 @@ export const register: Register = on => {
       let path = '~/Documents/Mana Pool/manapool-ledger.csv'
       try { path = JSON.parse(r.stdout).exported ?? path } catch { /* keep the short form */ }
       return { text: `Ledger written: ${path} (${ledger.length} windows).` }
+    }
+    // The panes' close and the band's ⊖/⊕ as commands, for when a click does
+    // nothing: some terminals drop mouse input, and a desktop side pane's own
+    // close mark has been seen to do nothing.  (From aueibu's fork.)
+    if (arg === 'close') {
+      await $.ui.close({ id: PANE }).catch(() => undefined)
+      await $.ui.close({ id: HPANE }).catch(() => undefined)
+      return { text: 'Mana Pool panes closed.' }
+    }
+    if (arg === 'mini' || arg === 'full') {
+      await update($, mode, () => arg)
+      return { text: `Mana Pool band set to ${arg === 'mini' ? 'Mini' : 'Full'}.` }
     }
     if (arg === 'history') {
       await $.ui.open({ id: HPANE, title: 'Mana Pool History' })
@@ -2165,12 +2183,19 @@ export const register: Register = on => {
     started = true
     const v = await read($, view)
     if (e.props.hasSurvey || !v) return next(e)
-    const { Box, Text, Button, Svg: SvgEl } = $.ui.resolve(e) as any
+    const { Box, Text, Button, Client, Svg: SvgEl } = $.ui.resolve(e) as any
     // The terminal's table has an Svg that draws nothing there, so treat the
     // terminal as having none: it gets the block bars and text lines instead.
     const Svg = e.surface === 'terminal' ? undefined : SvgEl
-    const FR = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'
-    const frame = (await read($, spinAtom)) ?? 0
+    // The refresh spinner, which turns without redrawing the band (a redraw
+    // replaces the buttons, and a click that lands mid-redraw does nothing):
+    // in a terminal its own small region on its own clock (spinner.tsx), on
+    // the desktop and other graphical surfaces an SVG that animates itself.
+    const spinner = (key = 'spin') => Svg
+      ? <Box alignItems="center"><Svg source={SPIN_SVG} alt="Refreshing" width={8} height={12} /></Box>
+      : e.surface === 'terminal'
+        ? <Client key={key} module="./spinner.tsx" props={null} width={1} height={1} />
+        : <Text size="footnote" dimColor>⠋</Text>
     if (v.wins.length === 0) {
       // A failed first read used to leave the band hidden: show why instead.
       if (!v.refreshing && v.error) return (
@@ -2183,7 +2208,7 @@ export const register: Register = on => {
       return (
         <Box paddingX={1}>
           <Text size="body" weight="semibold">Mana Pool</Text>
-          <Text size="caption" dimColor>  {FR[frame % 10]}  reading your transcripts…</Text>
+          <Text size="caption" dimColor>  </Text>{spinner()}<Text size="caption" dimColor>  reading your transcripts…</Text>
         </Box>
       )
     }
@@ -2195,7 +2220,7 @@ export const register: Register = on => {
     const tag = (w: Win) => (w.kind === 'five_hour' ? '5H' : '7D')
     const lab = { size: 'footnote', dimColor: true } as any
     const note = { size: 'footnote', dimColor: true } as any
-    const spin = () => (v.refreshing ? <Text {...note}>  {FR[frame % 10]}</Text> : null)
+    const spin = (key = 'spin') => (v.refreshing ? <Box flexShrink={0}><Text {...note}>  </Text>{spinner(key)}</Box> : null)
     const icon = (glyph: string, name: string, onPress: () => void) => <Button key={name} label={glyph} plain dimColor onPress={onPress} />
     const openManual = () => $.ui.open({ id: PANE, title: 'Mana Pool' })
     const openHistory = () => $.ui.open({ id: HPANE, title: 'Mana Pool History' })
@@ -2206,7 +2231,7 @@ export const register: Register = on => {
     // would otherwise push the buttons off the right edge or wrap a row.
     const cols = (e.props.bodyColumns as number) || 90
     const tw = (s: string) => s.length * (Svg ? 0.72 : 1) // measured: 6.3 px a character at footnote size on the desktop
-    const ICONS_W = 9 // the three icon buttons (about 80 px on the desktop)
+    const ICONS_W = 11 // the three icon buttons and the 1-cell gaps between them (about 100 px on the desktop)
 
     // A usage bar: rounded gradient on graphical surfaces, flat blocks in a terminal.
     const bar = (frac: number, W: number, H: number, uid: string) => {
@@ -2373,7 +2398,7 @@ export const register: Register = on => {
               </Box>
             ) : null}
           </Box>
-          <Box alignItems="center" flexShrink={0}>
+          <Box alignItems="center" flexShrink={0} columnGap={1}>
             {icon('▤', 'History', openHistory)}
             {icon('ⓘ', 'Manual', openManual)}
             <Box>{icon('⊕', 'Expand', () => update($, mode, () => 'full'))}</Box>
@@ -2461,7 +2486,7 @@ export const register: Register = on => {
       <Box flexDirection="column" paddingX={1} width={CW + 2}>
         <Box justifyContent="space-between">
           <Box><Text size="footnote" weight="semibold">Mana Pool</Text>{version ? <Text size="footnote" dimColor>  v{version}</Text> : null}{spin()}</Box>
-          <Box>
+          <Box columnGap={1}>
             {icon('▤', 'History', openHistory)}
             {icon('ⓘ', 'Manual', openManual)}
             <Box>{icon('⊖', 'Collapse', () => update($, mode, () => 'mini'))}</Box>
@@ -2510,11 +2535,13 @@ export const register: Register = on => {
                     and say so (pace is dropped then, to make room). */}
                 <Box justifyContent="space-between">
                   {/* The percent never shrinks or wraps; the reset text on the right gives way. */}
-                  <Box flexShrink={0}><Text>
+                  {/* A row, not one Text: the spinner is its own region in a
+                      terminal, which cannot sit inside a run of text. */}
+                  <Box flexShrink={0}>
                     <Text {...lab}>{tag(w)}  </Text>
-                    <Text size="footnote" weight="medium" tabular dimColor={!!v.refreshing} color={tone(w.pct)}>{est === w.pct ? '' : '~'}{est.toFixed(2)}%</Text>{spin()}
+                    <Text size="footnote" weight="medium" tabular dimColor={!!v.refreshing} color={tone(w.pct)}>{est === w.pct ? '' : '~'}{est.toFixed(2)}%</Text>{spin(`spin-${w.kind}`)}
                     {showPace ? <Text {...fn}>{paceS}</Text> : null}
-                  </Text></Box>
+                  </Box>
                   <Box flexShrink={1} minWidth={0} justifyContent="flex-end">
                     {rw.bad
                       ? <Text size="footnote" color={RED} wrap="truncate">{rightTxt}</Text>

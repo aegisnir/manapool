@@ -456,3 +456,80 @@ for (const range of [7, 30, 90] as const) {
     await ui.unmount()
   })
 }
+
+// /manapool close, mini and full: the panes' close and the band's ⊖/⊕ from the
+// prompt, for when a click does nothing.  (From aueibu's fork.)
+test('/manapool close closes both panes', async ($, on) => {
+  const closed: string[] = []
+  on('ui.close', (_: unknown, e: any) => { closed.push(e.id); return { value: undefined } })
+  seed(on, viewOf(12, 30))
+  const r: any = await ($ as any).command.run({ command: 'manapool', args: 'close' })
+  expect(String(r?.text)).toMatch(/panes closed/)
+  expect(closed).toContain('manapool')
+  expect(closed).toContain('manapool-history')
+})
+
+for (const size of ['mini', 'full'] as const) {
+  test(`/manapool ${size} sets the band's size`, async ($, on) => {
+    const writes: unknown[] = []
+    on('state.set', (_: unknown, e: any) => {
+      if (e.key === 'mode') writes.push(e.value?.value ?? e.value)
+      return { value: { isSet: true, version: 2 } }
+    })
+    seed(on, viewOf(12, 30), size === 'mini' ? 'full' : 'mini')
+    const r: any = await ($ as any).command.run({ command: 'manapool', args: size })
+    expect(String(r?.text)).toMatch(size === 'mini' ? /Mini/ : /Full/)
+    expect(writes).toContain(size)
+  })
+}
+
+// The refresh spinner turns without redrawing the band, so a click on ▤, ⓘ or
+// ⊕/⊖ is never lost to a redraw.  Terminal: its own region on its own clock.
+test('terminal: the spinner turns in its own region', async ($, on) => {
+  seed(on, viewOf(12, 30, { refreshing: true }))
+  const ui = await $.ui.mount(BAND('terminal'))
+  // the header's spinner region (each 7D/5H percent has its own too)
+  const glyph = async () => (await ui.find({ type: 'Text', in: 'spin' } as any))?.text
+  expect(await ui.find({ type: 'Client' } as any)).toBeDefined()
+  const first = await glyph()
+  expect(first).toBe('⠋')
+  await ui.advance(160)
+  expect(await glyph()).toBe('⠙')
+  await ui.unmount()
+})
+
+// Desktop: an SVG that animates itself, every frame on one 1.6 s cycle.
+test('desktop: the spinner is a self-animating SVG', async ($, on) => {
+  seed(on, viewOf(12, 30, { refreshing: true }))
+  const ui = await $.ui.mount(BAND('desktop'))
+  const svgs = ((await ui.findAll({ type: 'Svg' })) as any[]).map(x => String(x.props?.source ?? x.source ?? ''))
+  const spin = svgs.find(s => s.includes('@keyframes s')) ?? ''
+  expect(spin).toMatch(/animation:s 1600ms step-end infinite/)
+  expect(spin.match(/<text /g)?.length).toBe(10)
+  expect(spin).toMatch(/prefers-reduced-motion/)
+  await ui.unmount()
+})
+
+// No refresh, no spinner.
+test('no spinner once the refresh is done', async ($, on) => {
+  seed(on, viewOf(12, 30))
+  const ui = await $.ui.mount(BAND('terminal'))
+  expect(await ui.find({ type: 'Client' } as any)).toBeUndefined()
+  await ui.unmount()
+})
+
+// Every place the band draws the spinner, on every surface and size, while a
+// refresh runs: a tree the surface refuses would blank the band each refresh.
+for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) {
+  for (const size of ['mini', 'full'] as const) {
+    for (const empty of [false, true]) {
+      test(`${surface} ${size}${empty ? ' (first read)' : ''}: the band draws while refreshing`, async ($, on) => {
+        const v = empty ? { wins: [], samples: [], updatedAt: 0, refreshing: true } : viewOf(12, 30, { refreshing: true })
+        seed(on, v, size)
+        const ui = await $.ui.mount({ plugin: 'manapool', component: 'AbovePrompt', surface, props: { bodyColumns: 120, hasSurvey: false } } as any)
+        expect(await ui.find({ type: 'Text', text: /Mana Pool/ })).toBeDefined()
+        await ui.unmount()
+      })
+    }
+  }
+}

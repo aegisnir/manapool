@@ -2,6 +2,14 @@
 
 All notable changes to Mana Pool. Versions follow `version` in `.claude-plugin/plugin.json`. To update an installed copy: `claude plugin update manapool@manapool` from a shell; the new version loads in the next session.
 
+## 0.7.20 (2026-11-28)
+
+Thanks to [aueibu](https://github.com/aueibu), whose fork reported the lost clicks and added the commands.
+
+- **Band buttons are spaced out.**  ▤, ⓘ and ⊕/⊖ sat touching, so each was a small target; both band sizes now leave one cell between them.
+- **The spinner keeps turning, and the buttons answer while it does.**  It turned by redrawing the whole band about 6 times a second during a refresh (when a session opens, after each turn and every 2 minutes), and every redraw replaced the band's buttons.  A click landing between two frames was reported to do nothing (in aueibu's fork; not reproduced here).  Now it turns by itself: an SVG animation on the desktop, a one-cell region with its own clock in a terminal.  The band redraws only when the numbers change.  Reduce Motion holds it still.
+- **`/manapool close`, `/manapool mini` and `/manapool full`.**  Close the manual and History panes, and set the band's size, from the prompt.  For when a click does nothing: some terminals drop mouse input, and the desktop side pane's own close mark has been seen to do nothing.
+
 ## 0.7.19 (2026-11-22)
 
 - **History pane draws again, for real.**  The app draws nothing once all the pane's charts together pass 262,144 characters.  On a busy month at 30D the pane was already near it (254,712 in 0.7.14), and the model-coloured 5H windows took it to 262,729.  Hours, the biggest chart, is now about 20% smaller: empty cells have no tooltip (it only said "No work"), and a cell's hover target outlines itself instead of carrying a second shape.  The same month now comes to 244,920.
