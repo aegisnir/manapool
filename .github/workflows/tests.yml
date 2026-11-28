@@ -1,0 +1,34 @@
+# Runs the scanner tests on macOS, Linux and Windows on every push and pull
+# request, so the two systems nobody here tests by hand are checked anyway.
+# The scanner needs only Python 3 and its standard library: nothing is installed.
+name: Tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:  # a "Run workflow" button on the Actions tab
+
+# Read-only: the tests only need to check the code out.
+permissions:
+  contents: read
+
+jobs:
+  scanner:
+    name: Scanner (${{ matrix.os }})
+    strategy:
+      fail-fast: false  # one system failing still lets the others finish
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      # Actions are pinned to an exact commit, not a tag: a tag can be moved
+      # to other code later, a commit cannot.  The comment names the release.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false  # no GitHub token left on the machine
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.x"
+      # -I: ignore any Python settings or packages on the machine, as the mod does
+      - run: python -I tests/test_scan.py

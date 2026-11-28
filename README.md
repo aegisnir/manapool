@@ -117,7 +117,7 @@ It reads `~/.claude/projects/**/*.jsonl` on this computer and keeps token counts
 - `hooks/register.tsx`: the mod (band, manual and History panes, estimates, alerts)
 - `hooks/scan.py`: reads the transcripts, adds up tokens, fits weights, keeps the daily history, writes the CSV export
 - `types/index.d.ts`: the mod's saved-state contract
-- `tests/test_scan.py`: tests of the scanner on synthetic transcripts. Run `python3 tests/test_scan.py`.
+- `tests/test_scan.py`: tests of the scanner on synthetic transcripts. Run `python3 tests/test_scan.py`. GitHub Actions runs them on macOS, Linux and Windows on every push.
 - `CHANGELOG.md`: what changed in each version. Unlike some limits, every change is written down.
 
 ## Thanks

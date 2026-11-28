@@ -2,6 +2,12 @@
 
 All notable changes to Mana Pool. Versions follow `version` in `.claude-plugin/plugin.json`. To update an installed copy: `claude plugin update manapool@manapool` from a shell; the new version loads in the next session.
 
+## Unreleased
+
+- **Scanner tests find their own transcripts on Windows.**  The tests point "~" at a throwaway folder by setting `HOME`, but Python on Windows ignores `HOME` and uses `USERPROFILE`.  So on Windows the scanner read the real `~/.claude`, found none of the test transcripts, and the forked-history test stopped with `TypeError: 'NoneType' object is not subscriptable` (reported by [aueibu](https://github.com/aueibu) on Windows 10).  The tests now set both.  The scanner itself was right: on a real Windows install `USERPROFILE` is the correct home folder.
+- **Three more Windows blockers out of the tests.**  The backfill-lock test holds its lock with `msvcrt` where there is no `fcntl`, as the scanner does.  The worktree test writes folder paths with the system's own separator, as Claude Code logs them.  The three New York local-time tests (29 to 30b) are skipped on Windows, which does not understand a `TZ` name like `America/New_York`; their logic is plain Python and runs on macOS and Linux.  The first Windows run is still to come.
+- **Tests run on macOS, Linux and Windows on every push.**  A GitHub Actions workflow (`.github/workflows/tests.yml`) runs `tests/test_scan.py` on all three, read-only, with nothing installed beyond Python.
+
 ## 0.7.20 (2026-11-28)
 
 Thanks to [aueibu](https://github.com/aueibu), whose fork reported the lost clicks and added the commands.

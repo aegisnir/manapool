@@ -1,7 +1,8 @@
 """Tests for hooks/scan.py on synthetic transcripts.
 
 Each test builds a throwaway ~/.claude/projects with hand-made transcript
-lines, runs the scanner with HOME pointed at it, and checks the numbers.
+lines, runs the scanner with HOME (USERPROFILE on Windows) pointed at it,
+and checks the numbers.
 Nothing outside a temporary folder is read or written.
 
 Run from the repository root:  python3 tests/test_scan.py
@@ -12,6 +13,15 @@ from datetime import datetime, timezone
 SCAN = sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "hooks", "scan.py")
 # The scanner honours CLAUDE_CONFIG_DIR; the tests set HOME instead.
 BASE_ENV = {k: v for k, v in os.environ.items() if k != "CLAUDE_CONFIG_DIR"}
+
+
+def env_home(home, **extra):
+    """The environment for a scan whose "~" is the throwaway folder `home`.
+    macOS and Linux find "~" from HOME, but Python on Windows ignores HOME
+    and uses USERPROFILE, so both are set.  With HOME alone a Windows run
+    reads the real ~/.claude and every test sees the wrong transcripts."""
+    return dict(BASE_ENV, HOME=home, USERPROFILE=home, **extra)
+
 NOW = 1_800_000_000  # fixed clock
 fails = 0
 # The ledger rule the scanner builds rows under now (rows below it are rebuilt).
@@ -47,7 +57,7 @@ def run(files, args, stdin=None, order=None):
             for rec in files[name]:
                 f.write(json.dumps(rec, separators=(",", ":")) + "\n")
         os.utime(os.path.join(proj, name), (NOW, NOW))
-    env = dict(BASE_ENV, HOME=home)
+    env = env_home(home)
     out = subprocess.run([sys.executable, "-I", SCAN, *map(str, args), f"--now={NOW}"],
                          input=json.dumps(stdin or {}), capture_output=True, text=True, env=env)
     shutil.rmtree(home)
@@ -135,7 +145,7 @@ def home_with(files):
 
 
 def run_in(home, args, stdin=None, wait=True):
-    env = dict(BASE_ENV, HOME=home)
+    env = env_home(home)
     pr = subprocess.Popen([sys.executable, "-I", SCAN, *map(str, args)], stdin=subprocess.PIPE,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
     if not wait:
@@ -338,7 +348,7 @@ with open(os.path.join(cfg, "projects", "p", "x.jsonl"), "w") as f:
     f.write(json.dumps(asst(NOW - 60, "a", "claude-sonnet-5-5", i=123)) + "\n")
 os.utime(os.path.join(cfg, "projects", "p", "x.jsonl"), (NOW, NOW))
 out = subprocess.run([sys.executable, "-I", SCAN, str(NOW - 3600), f"--now={NOW}", "--plugin=manapool"],
-                     input="{}", capture_output=True, text=True, env=dict(BASE_ENV, HOME=home, CLAUDE_CONFIG_DIR=cfg))
+                     input="{}", capture_output=True, text=True, env=env_home(home, CLAUDE_CONFIG_DIR=cfg))
 d = json.loads(out.stdout)
 check("CLAUDE_CONFIG_DIR: transcripts found there", d[str(NOW - 3600)]["listUnits"], 123)
 check("CLAUDE_CONFIG_DIR: data folder created there", os.path.exists(os.path.join(cfg, "plugins", "data", "manapool", "scan-cache.json")), True)
@@ -353,6 +363,13 @@ def with_cwd(rec, cwd):
     return dict(rec, cwd=cwd)
 
 
+def folder(*parts):
+    """A folder path in this system's own form (/x/beta, or \\x\\beta on
+    Windows), as Claude Code logs it.  The scanner splits on the system's
+    separator to spot worktrees, so a /-style path would not match there."""
+    return os.path.join(os.sep, *parts)
+
+
 def local_day(t):
     return datetime.fromtimestamp(t).strftime("%Y-%m-%d")
 
@@ -361,11 +378,11 @@ home = home_with({})
 dd = os.path.join(home, "data")
 old_t = NOW - 20 * 86400               # out of the normal scan's reach
 new_t = NOW - 600
-write(home, "old.jsonl", [with_cwd(asst(old_t, "o1", "claude-sonnet-5-5", i=1000), "/x/alpha")], old_t + 10)
-write(home, "new.jsonl", [with_cwd(asst(new_t, "n1", "claude-opus-5-5", i=100, r=1000), "/x/beta"),
-                          with_cwd(asst(new_t + 1, "n1", "claude-opus-5-5", i=100, r=1000), "/x/beta"),  # streamed copy
-                          with_cwd(asst(new_t + 5, "n2", "claude-mythos-preview", i=10), "/x/beta"),
-                          with_cwd(asst(new_t + 6, "n3", "claude-opus-5-5", i=10), "/x/beta/.claude/worktrees/wt1")],
+write(home, "old.jsonl", [with_cwd(asst(old_t, "o1", "claude-sonnet-5-5", i=1000), folder("x", "alpha"))], old_t + 10)
+write(home, "new.jsonl", [with_cwd(asst(new_t, "n1", "claude-opus-5-5", i=100, r=1000), folder("x", "beta")),
+                          with_cwd(asst(new_t + 1, "n1", "claude-opus-5-5", i=100, r=1000), folder("x", "beta")),  # streamed copy
+                          with_cwd(asst(new_t + 5, "n2", "claude-mythos-preview", i=10), folder("x", "beta")),
+                          with_cwd(asst(new_t + 6, "n3", "claude-opus-5-5", i=10), folder("x", "beta", ".claude", "worktrees", "wt1"))],
       new_t + 10)
 d = run_in(home, [NOW - 3 * 86400, f"--now={NOW}", f"--data-dir={dd}"])
 h = d["_history"]
@@ -517,81 +534,91 @@ write(home, "s.jsonl", pad + [asst(NOW - 100, "a", "claude-sonnet-5-5", i=2000)]
 check("same-size rewrite past 4 KB: read again", scan_home(home, dd)["listUnits"], 2000)
 shutil.rmtree(home)
 
-# 29. Daylight-saving change (New York, 1 Nov 2026 is 25 hours long).  A scan
-#     reaching back to 5 AM on 1 Nov covers from 2 Nov's midnight on, so the
-#     backfilled 1 Nov stays whole.
-from zoneinfo import ZoneInfo
-ny = ZoneInfo("America/New_York")
-E = lambda *a: datetime(*a, tzinfo=ny).timestamp()
-home = home_with({})
-dd = os.path.join(home, "data")
-write(home, "d.jsonl", [asst(E(2026, 11, 1, 10), "d1", "claude-sonnet-5-5", i=100),
-                        asst(E(2026, 11, 1, 23, 30), "d2", "claude-sonnet-5-5", i=100),
-                        asst(E(2026, 11, 2, 10), "d3", "claude-sonnet-5-5", i=100)], E(2026, 11, 2, 10, 5))
-env_ny = dict(BASE_ENV, HOME=home, TZ="America/New_York")
-def run_ny(args):
-    o = subprocess.run([sys.executable, "-I", SCAN, *map(str, args)], input="{}", capture_output=True, text=True, env=env_ny)
-    if o.returncode != 0:
-        raise SystemExit(o.stderr)
-    return json.loads(o.stdout)
-run_ny(["--backfill", f"--data-dir={dd}"])
-d = run_ny([E(2026, 11, 1, 5), f"--now={E(2026, 11, 2, 12)}", f"--data-dir={dd}"])
-check("DST: the 25-hour day keeps both calls", d["_history"]["days"].get("2026-11-01", {}).get("n"), 2)
-check("DST: the next day is covered", d["_history"]["days"].get("2026-11-02", {}).get("n"), 1)
-shutil.rmtree(home)
+# Tests 29 to 30b need the scanner's local time to be New York.  They get
+# that by setting TZ, which macOS and Linux follow.  Windows does not
+# understand a TZ name like America/New_York (it takes the time zone from its
+# own settings), and Python there has no time zone database without the
+# tzdata package.  So they are skipped on
+# Windows; the daylight-saving and weekday logic itself is plain Python and
+# is covered by the macOS and Linux runs.
+if os.name == "nt":
+    print("SKIP  tests 29 to 30b (New York local time): TZ names do not work on Windows")
+else:
+    # 29. Daylight-saving change (New York, 1 Nov 2026 is 25 hours long).  A scan
+    #     reaching back to 5 AM on 1 Nov covers from 2 Nov's midnight on, so the
+    #     backfilled 1 Nov stays whole.
+    from zoneinfo import ZoneInfo
+    ny = ZoneInfo("America/New_York")
+    E = lambda *a: datetime(*a, tzinfo=ny).timestamp()
+    home = home_with({})
+    dd = os.path.join(home, "data")
+    write(home, "d.jsonl", [asst(E(2026, 11, 1, 10), "d1", "claude-sonnet-5-5", i=100),
+                            asst(E(2026, 11, 1, 23, 30), "d2", "claude-sonnet-5-5", i=100),
+                            asst(E(2026, 11, 2, 10), "d3", "claude-sonnet-5-5", i=100)], E(2026, 11, 2, 10, 5))
+    env_ny = env_home(home, TZ="America/New_York")
+    def run_ny(args):
+        o = subprocess.run([sys.executable, "-I", SCAN, *map(str, args)], input="{}", capture_output=True, text=True, env=env_ny)
+        if o.returncode != 0:
+            raise SystemExit(o.stderr)
+        return json.loads(o.stdout)
+    run_ny(["--backfill", f"--data-dir={dd}"])
+    d = run_ny([E(2026, 11, 1, 5), f"--now={E(2026, 11, 2, 12)}", f"--data-dir={dd}"])
+    check("DST: the 25-hour day keeps both calls", d["_history"]["days"].get("2026-11-01", {}).get("n"), 2)
+    check("DST: the next day is covered", d["_history"]["days"].get("2026-11-02", {}).get("n"), 1)
+    shutil.rmtree(home)
 
-# ---------------- limit by time (the History pane) ----------------
-# 30. Kept ticks only (no transcripts).  Monday 9 AM ticks hold 1,000 units per
-#     1%, Saturday 9 AM ticks 2,000.  Left out: a tick crossing noon (two
-#     4-hour blocks), a 2-hour tick, and an outside-use tick (5% moved with
-#     almost no local work).  Local time in New York, so the weekday is fixed.
-L = lambda *a: datetime(*a, tzinfo=ny).timestamp()
-home = home_with({})
-dd = os.path.join(home, "data")
-os.makedirs(dd)
-tk = []
-for i in range(10):
-    tk.append([L(2027, 1, 11, 9, i * 2), L(2027, 1, 11, 9, i * 2 + 1), 1, {"sonnet": [0, 1000, 0]}, 3])  # Mon
-    tk.append([L(2027, 1, 9, 9, i * 2), L(2027, 1, 9, 9, i * 2 + 1), 1, {"sonnet": [0, 2000, 0]}, 3])   # Sat
-tk.append([L(2027, 1, 11, 11, 50), L(2027, 1, 11, 12, 10), 1, {"sonnet": [0, 1000, 0]}, 3])  # crosses noon
-tk.append([L(2027, 1, 12, 13, 0), L(2027, 1, 12, 15, 0), 1, {"sonnet": [0, 1000, 0]}, 3])    # 2 hours
-tk.append([L(2027, 1, 11, 10, 0), L(2027, 1, 11, 10, 5), 5, {"sonnet": [0, 100, 0]}, 1])     # outside use
-with open(os.path.join(dd, "ticks.json"), "w") as f:
-    json.dump({"v": 2, "ticks": tk}, f)
-env_ny = dict(BASE_ENV, HOME=home, TZ="America/New_York")
-d = run_ny([NOW - 3600, f"--now={NOW}", f"--data-dir={dd}"])
-bt = d.get("_byTime") or {}
-g = bt.get("grid") or [[None] * 6] * 7
-check("by time: 20 ticks kept (crossing, long and outside-use left out)", bt.get("ticks"), 20)
-check("by time: usual is all kept ticks pooled", bt.get("per1"), 1500, tol=1)
-check("by time: Monday 8 AM to noon", (g[0][2] or {}).get("per1"), 1000, tol=1)
-check("by time: Saturday 8 AM to noon", (g[5][2] or {}).get("per1"), 2000, tol=1)
-check("by time: Saturday tick count", (g[5][2] or {}).get("n"), 10)
-check("by time: the noon-crossing tick fills no afternoon cell", g[0][3], None)
-check("by time: a 90% range is reported", (g[0][2] or {}).get("err", 0) > 0, True)
-check("by time: Monday pools 1 day", (g[0][2] or {}).get("days"), 1)
-check("by time: one day alone has a range as wide as its figure", (g[0][2] or {}).get("err"), 1645, tol=1)
-shutil.rmtree(home)
-
-# 30b. The range is measured between days, not ticks (0.7.13).  Tuesday 9 AM
-#      over three days at 900, 1,000 and 1,100 units per 1%, 10 ticks each:
-#      the day spread is ~58, under the per-tick floor (1000 x 0.4 / sqrt 30 =
-#      73), so the 90% range is 1.645 x 73 = 120: trusted (12% < 15%).
-home = home_with({})
-dd = os.path.join(home, "data")
-os.makedirs(dd)
-tk = []
-for day, r in ((5, 900), (12, 1000), (19, 1100)):
+    # ---------------- limit by time (the History pane) ----------------
+    # 30. Kept ticks only (no transcripts).  Monday 9 AM ticks hold 1,000 units per
+    #     1%, Saturday 9 AM ticks 2,000.  Left out: a tick crossing noon (two
+    #     4-hour blocks), a 2-hour tick, and an outside-use tick (5% moved with
+    #     almost no local work).  Local time in New York, so the weekday is fixed.
+    L = lambda *a: datetime(*a, tzinfo=ny).timestamp()
+    home = home_with({})
+    dd = os.path.join(home, "data")
+    os.makedirs(dd)
+    tk = []
     for i in range(10):
-        tk.append([L(2027, 1, day, 9, i * 2), L(2027, 1, day, 9, i * 2 + 1), 1, {"sonnet": [0, r, 0]}, 3])
-with open(os.path.join(dd, "ticks.json"), "w") as f:
-    json.dump({"v": 2, "ticks": tk}, f)
-d = run_ny([NOW - 3600, f"--now={NOW}", f"--data-dir={dd}"])
-c = ((d.get("_byTime") or {}).get("grid") or [[None] * 6] * 7)[1][2] or {}
-check("by time: Tuesday pools 3 days", c.get("days"), 3)
-check("by time: Tuesday per 1%", c.get("per1"), 1000, tol=1)
-check("by time: range from the day spread, floored per tick", c.get("err"), 120, tol=1)
-shutil.rmtree(home)
+        tk.append([L(2027, 1, 11, 9, i * 2), L(2027, 1, 11, 9, i * 2 + 1), 1, {"sonnet": [0, 1000, 0]}, 3])  # Mon
+        tk.append([L(2027, 1, 9, 9, i * 2), L(2027, 1, 9, 9, i * 2 + 1), 1, {"sonnet": [0, 2000, 0]}, 3])   # Sat
+    tk.append([L(2027, 1, 11, 11, 50), L(2027, 1, 11, 12, 10), 1, {"sonnet": [0, 1000, 0]}, 3])  # crosses noon
+    tk.append([L(2027, 1, 12, 13, 0), L(2027, 1, 12, 15, 0), 1, {"sonnet": [0, 1000, 0]}, 3])    # 2 hours
+    tk.append([L(2027, 1, 11, 10, 0), L(2027, 1, 11, 10, 5), 5, {"sonnet": [0, 100, 0]}, 1])     # outside use
+    with open(os.path.join(dd, "ticks.json"), "w") as f:
+        json.dump({"v": 2, "ticks": tk}, f)
+    env_ny = env_home(home, TZ="America/New_York")
+    d = run_ny([NOW - 3600, f"--now={NOW}", f"--data-dir={dd}"])
+    bt = d.get("_byTime") or {}
+    g = bt.get("grid") or [[None] * 6] * 7
+    check("by time: 20 ticks kept (crossing, long and outside-use left out)", bt.get("ticks"), 20)
+    check("by time: usual is all kept ticks pooled", bt.get("per1"), 1500, tol=1)
+    check("by time: Monday 8 AM to noon", (g[0][2] or {}).get("per1"), 1000, tol=1)
+    check("by time: Saturday 8 AM to noon", (g[5][2] or {}).get("per1"), 2000, tol=1)
+    check("by time: Saturday tick count", (g[5][2] or {}).get("n"), 10)
+    check("by time: the noon-crossing tick fills no afternoon cell", g[0][3], None)
+    check("by time: a 90% range is reported", (g[0][2] or {}).get("err", 0) > 0, True)
+    check("by time: Monday pools 1 day", (g[0][2] or {}).get("days"), 1)
+    check("by time: one day alone has a range as wide as its figure", (g[0][2] or {}).get("err"), 1645, tol=1)
+    shutil.rmtree(home)
+
+    # 30b. The range is measured between days, not ticks (0.7.13).  Tuesday 9 AM
+    #      over three days at 900, 1,000 and 1,100 units per 1%, 10 ticks each:
+    #      the day spread is ~58, under the per-tick floor (1000 x 0.4 / sqrt 30 =
+    #      73), so the 90% range is 1.645 x 73 = 120: trusted (12% < 15%).
+    home = home_with({})
+    dd = os.path.join(home, "data")
+    os.makedirs(dd)
+    tk = []
+    for day, r in ((5, 900), (12, 1000), (19, 1100)):
+        for i in range(10):
+            tk.append([L(2027, 1, day, 9, i * 2), L(2027, 1, day, 9, i * 2 + 1), 1, {"sonnet": [0, r, 0]}, 3])
+    with open(os.path.join(dd, "ticks.json"), "w") as f:
+        json.dump({"v": 2, "ticks": tk}, f)
+    d = run_ny([NOW - 3600, f"--now={NOW}", f"--data-dir={dd}"])
+    c = ((d.get("_byTime") or {}).get("grid") or [[None] * 6] * 7)[1][2] or {}
+    check("by time: Tuesday pools 3 days", c.get("days"), 3)
+    check("by time: Tuesday per 1%", c.get("per1"), 1000, tol=1)
+    check("by time: range from the day spread, floored per tick", c.get("err"), 120, tol=1)
+    shutil.rmtree(home)
 
 # 31. 5H and 7D readings are kept 120 days in the tick log (0.7.8: 5H was 30).
 #     A 60-day-old 5H window has no transcripts behind it: it is kept for the
@@ -608,7 +635,7 @@ old = [{"at": NOW - 60 * 86400, "kind": "seven_day", "pct": 50, "resetsAt": iso(
 with open(os.path.join(dd, "samples.jsonl"), "w") as f:
     for s in old:
         f.write(json.dumps(s) + "\n")
-d = run_ny([NOW - 3600, f"--now={NOW}", f"--data-dir={dd}"])
+d = run_in(home, [NOW - 3600, f"--now={NOW}", f"--data-dir={dd}"])
 kinds = sorted((s["kind"], s["pct"]) for s in d.get("_samples", []))
 check("tick log: 60-day-old readings stay, 200-day ones go", kinds, [("five_hour", 40), ("five_hour", 50), ("seven_day", 50)])
 check("tick log: a finished window's readings go out slimmed", sorted(next(s for s in d["_samples"] if s["kind"] == "five_hour")), ["at", "kind", "pct", "resetsAt", "ts", "u"])
@@ -904,16 +931,38 @@ check("busy: a tick right after work here is not elsewhere",
 # ---------------- v0.7.2 ----------------
 # 50. S2: one backfill at a time.  While another session holds backfill.lock,
 #     a second one says "busy" at once and writes nothing.
-import fcntl
+#     The lock is held the same way scan.py takes it: fcntl on macOS and
+#     Linux, msvcrt (one byte at the start of the file) on Windows, which has
+#     no fcntl.
+def hold_lock(f):
+    try:
+        import fcntl
+        fcntl.flock(f, fcntl.LOCK_EX)
+    except ImportError:
+        import msvcrt
+        f.seek(0)
+        msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+
+
+def release_lock(f):
+    try:
+        import fcntl
+        fcntl.flock(f, fcntl.LOCK_UN)
+    except ImportError:
+        import msvcrt
+        f.seek(0)
+        msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+
+
 home = home_with({"x.jsonl": [asst(NOW - 60, "a", "claude-sonnet-5-5", i=10)]})
 dd = os.path.join(home, "data")
 os.makedirs(dd)
 held = open(os.path.join(dd, "backfill.lock"), "a+")
-fcntl.flock(held, fcntl.LOCK_EX)
+hold_lock(held)
 d = run_in(home, ["--backfill", f"--data-dir={dd}", f"--now={NOW}"])
 check("backfill: a second one at the same time says busy", d.get("backfill"), "busy")
 check("backfill: the busy one writes no history", os.path.exists(os.path.join(dd, "history.json")), False)
-fcntl.flock(held, fcntl.LOCK_UN); held.close()
+release_lock(held); held.close()
 
 # 51. S2: a run that succeeds leaves no back-off and marks the history full.
 d = run_in(home, ["--backfill", f"--data-dir={dd}", f"--now={NOW}"])
@@ -938,7 +987,7 @@ check("backfill: the wait is untouched by a refused run", st_["fails"], 1)
 # leaves the doubled wait behind, so it is not retried on every refresh
 os.remove(os.path.join(dd, "history.json"))
 os.makedirs(os.path.join(dd, "history.json"))
-env = dict(BASE_ENV, HOME=home)
+env = env_home(home)
 pr = subprocess.run([sys.executable, "-I", SCAN, "--backfill", f"--data-dir={dd}", f"--now={NOW + 61}"],
                     input="{}", capture_output=True, text=True, env=env)
 st_ = json.load(open(os.path.join(dd, "backfill.json")))
