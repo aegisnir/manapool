@@ -105,6 +105,8 @@ declare module 'claude-code' {
       range: Shaped<7 | 30 | 90>
       // The History pane's copy of `view`, written at most every 5 minutes.
       hist: Shaped<View | null>
+      // The chosen look's name (register.tsx LOOKS), e.g. 'onyx'.
+      look: Shaped<string>
     }
   }
 }

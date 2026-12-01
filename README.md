@@ -57,6 +57,7 @@ Plus:
 - `/manapool export` writes the window ledger to `~/Documents/Mana Pool/manapool-ledger.csv`.
 - `/manapool test-notify` sends a test notification.
 - `/manapool close` closes the manual and History panes, and `/manapool mini` or `/manapool full` sets the band's size, for when a click does nothing.
+- `/manapool colour` lists the History pane's colours; `/manapool colour ruby` picks one.  The Colour menu in the pane's header does the same.
 - A toast when a warning gets worse, and a system notification when the 5-hour limit will run out within about 30 minutes (once per window). On macOS it uses a native notification when Claude Code's own cannot show.
 
 ## Requirements

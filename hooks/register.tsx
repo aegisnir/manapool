@@ -6,12 +6,15 @@ import type { ByTimeCell, Check, LedgerRow, Sample, Session, Turn, View, Win } f
 // The slash command and the side pane's id.
 const CMD = 'manapool'
 const PANE = 'manapool'
-const BUILD = '2026-11-18.15' // bump on each edit: the store's `loaded` key shows which build is running
+const BUILD = '2026-12-01.13' // bump on each edit: the store's `loaded` key shows which build is running
 const view = atom({ plugin: 'manapool', key: 'view' } as const, null, { shape: 'view-3' })
 const mode = atom({ plugin: 'manapool', key: 'mode' } as const, 'full', { shape: 'mode-3' })
 const lastReply = atom({ plugin: 'manapool', key: 'lastReply' } as const, null, { shape: 'last-3' })
 const busyAtom = atom({ plugin: 'manapool', key: 'busy' } as const, false, { shape: 'busy-3' })
 const rangeAtom = atom({ plugin: 'manapool', key: 'range' } as const, 30, { shape: 'range-1' })
+// The chosen look (see LOOKS).  The atom redraws the band and History pane
+// when it changes; the store keeps the choice for later sessions.
+const lookAtom = atom({ plugin: 'manapool', key: 'look' } as const, 'onyx', { shape: 'look-1' })
 // The History pane's own copy of the numbers.  The desktop app can lose a
 // redraw of a pane this heavy (about 200k characters of charts) when another
 // redraw lands while it is still drawing: the old drawing stays up with dead
@@ -33,7 +36,10 @@ const NO_TOKENS = { input: 0, output: 0, cache_write: 0, cache_read: 0, messages
 // The prompt cache keeps the conversation for an hour after each reply
 // (Claude Code asks for the 1-hour kind), then the next message pays to reload it.
 const TTL_MS = 60 * 60 * 1000
-const MODELS = ['fable', 'opus', 'sonnet', 'haiku']
+// Weakest first, Haiku to Mythos, as the chart legends (LEGEND_ORDER): the
+// Other models table, the session's per-model figures and the manual's model
+// table.  scan.py prices the same five.
+const MODELS = ['haiku', 'sonnet', 'opus', 'fable', 'mythos']
 // Units per token at list prices (1 unit = one Sonnet 5.5 input token, $2 per
 // million): input, output, cache write, cache read.  scan.py sends the weights
 // in use (per model version, moved toward your own meter ticks as they build
@@ -138,8 +144,8 @@ const SURFACE = '#262626'
 // carry Runenir's faint violet cast; the accent, blue and red are Runenir's.
 const RED = '#f8707a'
 const ME = '#a38df8'      // your current model, and "new work" in the turn strip
-const HIST = '#6c6a72'    // "re-reading history" in the turn strip
-const DIM = '#9b99a1'     // caption grey
+let HIST = '#6c6a72'      // "re-reading history" in the turn strip (follows the look: setLook)
+let DIM = '#9b99a1'       // caption grey (follows the look: setLook)
 // The band's refresh spinner on graphical surfaces: the terminal's braille
 // frames, each shown for 160 ms by a CSS animation the SVG runs by itself, so
 // the band never redraws to turn it.  Negative delays start every frame mid-
@@ -165,9 +171,9 @@ const COLD = '#79b4fe'    // the prompt cache has expired
 // only context (7D pace above is the real chart), so it stays quiet.  Checked
 // with the dataviz validator's CVD sims: dE >= 7.9 from Other's grey, the
 // nearest colour; Other is rare and a filled bar, this a thin line.
-const SEVEN = '#4a4852'
+let SEVEN = '#4a4852'
 const WARM = '#f6b26b'    // the prompt cache is active
-const SEP = '#48464d'     // the hairline between band sections
+let SEP = '#48464d'       // the hairline between band sections (follows the look)
 
 // ---------------------------------------------------------------------------
 // The numbers behind every row, worked out once from the saved view so the
@@ -411,9 +417,19 @@ const MODEL_COL: Record<string, string> = {
   opus: '#8d7cd5', sonnet: '#a8ceff', fable: '#eac75e', mythos: '#d17746', haiku: '#16b09b', other: '#5f5f5f',
 }
 const MODEL_ORDER = ['opus', 'sonnet', 'fable', 'mythos', 'haiku', 'other'] // bottom of a stack first
-const GRID = '#3b3940'
-const INK = '#edebf4'
-const EMPTY = '#1b1928'   // a heatmap cell with no work, one step above the card
+// Legends list models by strength, weakest on the left (scan.py's MODELS,
+// reversed), so a model's key is always in the same place.  Stacks keep
+// MODEL_ORDER: the colours were checked as neighbours in that order.
+const LEGEND_ORDER = ['haiku', 'sonnet', 'opus', 'fable', 'mythos', 'other']
+const byStrength = (a: string, b: string) => {
+  const r = (k: string) => { const i = LEGEND_ORDER.indexOf(k); return i < 0 ? LEGEND_ORDER.length : i }
+  return r(a) - r(b)
+}
+// Greys below follow the chosen look (setLook): the values here are Amethyst,
+// what every look started from.
+let GRID = '#3b3940'
+let INK = '#edebf4'
+let EMPTY = '#1b1928'   // a heatmap cell with no work, one step above the card
 // Limit by time: a smaller limit than usual.  With ME (a bigger one) it is the
 // diverging pair: OKLab dE 23 to 25 under normal, deutan and protan vision;
 // 6.2:1 contrast on the card.
@@ -423,9 +439,49 @@ const CORAL = '#f08a5d'
 const UP = '#35d399', DOWN = '#fe5166'
 // The History charts' card: Runenir's ground, darker than the band's grey
 // (0.7.8; grey labels APCA Lc 47.5, was 44.6).  The band keeps SURFACE.
-const CARD = '#0b0a14'
-const TILE = '#15131f'  // a tile inside the tiles card, one step up
-const TIP_BG = '#36343b', TIP_LINE = '#4e4c53' // a tooltip box, one step above the card
+let CARD = '#0b0a14'
+let TILE = '#15131f'  // a tile inside the tiles card, one step up
+let TIP_BG = '#36343b', TIP_LINE = '#4e4c53' // a tooltip box, one step above the card
+
+// Looks: the greys above in each of Runenir's nine gemstone colours (from the
+// runenir-claude-theme repo's presets).  Each keeps Amethyst's OKLCH lightness
+// and strength and turns only the hue, so text contrast is the same in all
+// nine (APCA Lc 95 for text, 47 to 48 for captions, on the card).  Onyx drops
+// the tint: plain greys that sit on any app theme, so it is the default.
+// Model colours, green and red never change with the look: they carry meaning
+// and were checked for colour-blind readers.  The side panel's own ground
+// stays the app's: the app frames every pane in its colour, so a painted body
+// showed as a box inside a frame.
+// Order: card, tile, empty, grid, ink, dim, hist, seven, sep, tipBg, tipLine
+const LOOKS = {
+  onyx: ['Onyx', '#0b0b0b #151515 #1b1b1b #3a3a3a #ececec #9a9a9a #6b6b6b #4a4a4a #474747 #353535 #4d4d4d'],
+  amethyst: ['Amethyst', '#0b0a14 #15131f #1b1928 #3b3940 #edebf4 #9b99a1 #6c6a72 #4a4852 #48464d #36343b #4e4c53'],
+  sapphire: ['Sapphire', '#040d13 #0a171e #0d1d27 #353b40 #e5eef4 #949ca1 #656d72 #414b52 #42484d #30363b #484e53'],
+  turquoise: ['Turquoise', '#020e0c #071916 #0a201c #343d3b #e4efed #939d9b #646e6c #404d4a #414a48 #2f3836 #47504e'],
+  emerald: ['Emerald', '#040e09 #0a1812 #0e2017 #353c38 #e6efea #949d98 #656e69 #424d47 #424945 #303733 #484f4b'],
+  citrine: ['Citrine', '#0f0b03 #1a1408 #211a0b #3d3a33 #f0ece4 #9e9a92 #6f6b63 #4e4940 #4a4740 #38352e #504d46'],
+  sunstone: ['Sunstone', '#130905 #1e120b #27170f #403935 #f4eae6 #a19894 #726965 #524742 #4d4642 #3b3430 #534c48'],
+  ruby: ['Ruby', '#130808 #1f1011 #271617 #413838 #f5e9ea #a29898 #736969 #524646 #4e4545 #3c3333 #544b4b'],
+  rosequartz: ['Rose Quartz', '#12080d #1d1016 #26161d #40383b #f3e9ee #a1989b #72696c #51464b #4d4548 #3b3336 #534b4e'],
+} as const
+type LookName = keyof typeof LOOKS
+const LOOK_NAMES = Object.keys(LOOKS) as LookName[]
+const DEFAULT_LOOK: LookName = 'onyx'
+// "rose quartz", "Rose-Quartz" and "rosequartz" all name the same look.
+const toLook = (s: unknown): LookName | undefined => {
+  const k = String(s ?? '').toLowerCase().replace(/[\s_-]/g, '')
+  return (LOOK_NAMES as string[]).includes(k) ? (k as LookName) : undefined
+}
+// Points every grey at the chosen look.  Called at the top of each render
+// (band and History pane), before any colour is read; rendering is
+// synchronous after that, so nothing sees a half-switched look.
+// shortcut: module-level colours reassigned per render rather than passed
+// down; fine while one look applies to the whole session, upgrade to a
+// palette argument if two looks ever need to draw at once.
+const setLook = (n: LookName) => {
+  ;[CARD, TILE, EMPTY, GRID, INK, DIM, HIST, SEVEN, SEP, TIP_BG, TIP_LINE] = LOOKS[n][1].split(' ') as [string, string, string, string, string, string, string, string, string, string, string]
+  HOVER_CSS = hoverCss()
+}
 // Chart width inside its card.  Set by historyView from the pane's width, so
 // every chart is drawn at its real size (crisp labels, aligned edges).
 let HW = 408
@@ -481,7 +537,9 @@ const gradDef = (id: string, hex: string, vertical: boolean) => {
 // at all once its charts together pass 262,144 characters (see PANE_MAX).
 // Every class is used only inside a hover group, which is hidden by attribute
 // too, so a surface that drops this block shows nothing wrong.
-const HOVER_CSS = `<style>.h .hv{opacity:0}.h:hover .hv{opacity:1}.hv{pointer-events:none}.b{fill:${TIP_BG};stroke:${TIP_LINE}}.i{fill:${INK};font-weight:600}.d{fill:${DIM}}.x{stroke:${INK};stroke-opacity:.55;stroke-dasharray:2 2}.o{fill:none;stroke:${INK};stroke-width:1.5}.h:hover .k{stroke:${INK};stroke-width:1.5}</style>`
+// Rebuilt by setLook, since the tooltip greys follow the look.
+const hoverCss = () => `<style>.h .hv{opacity:0}.h:hover .hv{opacity:1}.hv{pointer-events:none}.b{fill:${TIP_BG};stroke:${TIP_LINE}}.i{fill:${INK};font-weight:600}.d{fill:${DIM}}.x{stroke:${INK};stroke-opacity:.55;stroke-dasharray:2 2}.o{fill:none;stroke:${INK};stroke-width:1.5}.h:hover .k{stroke:${INK};stroke-width:1.5}</style>`
+let HOVER_CSS = hoverCss()
 // Numbers are cut to one decimal (attribute values only, never text): a
 // chart with a hover target per cell runs close to the 131,072-character
 // limit an Svg may have, and a tenth of a pixel is finer than any screen.
@@ -744,7 +802,7 @@ const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last: numbe
     daily = {
       svg: svgDoc(H, out), alt: `Daily work over ${range} days, ${valTxt(sum)} in all${esum > 0 ? `, plus ${valTxt(esum)} elsewhere` : ''}`,
       right: unit === '% of 7D' ? '% of 7D per day' : 'work units per day',
-      legend: [...present.map(m => ({ name: cap(m), col: MODEL_COL[m]! })), ...(anyElse ? [{ name: 'Elsewhere', col: DIM, glyph: '▨' }] : [])],
+      legend: [...[...present].sort(byStrength).map(m => ({ name: cap(m), col: MODEL_COL[m]! })), ...(anyElse ? [{ name: 'Elsewhere', col: DIM, glyph: '▨' }] : [])],
     }
     text.push(`Daily (${range}D): ${keys.slice(-7).map(k => `${shortDay(k)} ${valTxt(dayTotal(D[k]))}`).join(' · ')}`)
     const e7 = elsew.slice(-7).reduce((a, b) => a + b, 0)
@@ -841,12 +899,12 @@ const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last: numbe
     return area + lines.map(l => `<path d="${l.d}" fill="none" stroke="${colOf(l.k)}" stroke-width="${lw}" stroke-linejoin="round" stroke-linecap="round"/>`).join('')
   }
   // The legend (0.7.14): every model that did work here this window, with its
-  // share of that work (at the weights in use), biggest first, then
-  // Elsewhere when a rise had no work here.  A model that never led a rise
-  // still gets its entry.
+  // share of that work (at the weights in use), weakest model first (was
+  // biggest share first), then Elsewhere when a rise had no work here.  A
+  // model that never led a rise still gets its entry.
   const legendOf = (mx: Mix) => {
     const sum = Object.values(mx.tot).reduce((a, b) => a + b, 0)
-    const ms = Object.entries(mx.tot).filter(([, u]) => u > 0).sort((a, b) => b[1] - a[1])
+    const ms = Object.entries(mx.tot).filter(([, u]) => u > 0).sort((a, b) => byStrength(a[0], b[0]))
       .map(([k, u]) => { const p = (u / sum) * 100; return { name: `${nameOf(k)} ${p < 1 ? '<1' : Math.round(p)}%`, col: colOf(k) } })
     return mx.ks.includes('else') ? [...ms, { name: nameOf('else'), col: modelCol('else') }] : ms
   }
@@ -1348,7 +1406,7 @@ const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last: numbe
       windows = {
         svg: svgDoc(H, out), alt: `${inR.length} 5H windows over ${range} days${hot ? `, ${hot} reached 90%` : ''}${med ? `, usual ${fmt(med)} work units per 1%` : ''}`,
         right, rightBad: right.startsWith('Down'),
-        legend: [...[...MODEL_ORDER, ...[...seen].filter(k => k !== 'else' && k !== 'violet' && !MODEL_ORDER.includes(k))].filter(k => seen.has(k)).map(k => ({ name: nameOf(k), col: modelCol(k) })),
+        legend: [...[...LEGEND_ORDER, ...[...seen].filter(k => k !== 'else' && k !== 'violet' && !LEGEND_ORDER.includes(k))].filter(k => seen.has(k)).map(k => ({ name: nameOf(k), col: modelCol(k) })),
           ...(seen.has('else') ? [{ name: nameOf('else'), col: modelCol('else') }] : []),
           ...(seen.has('violet') ? [{ name: range === 7 ? 'Window climb' : 'Highest climb that day', col: ME }] : []), ...(p7.length ? [{ name: '7D', col: SEVEN }] : []),
           { name: 'Bigger limit', col: UP, glyph: '●' }, { name: 'Smaller limit', col: DOWN, glyph: '●' }, { name: 'Under 15% used', col: DIM, glyph: '○' },
@@ -1644,7 +1702,7 @@ const manualText = (v: View | null, last: number | null, now: number, ledger: Le
   L.push('- **Reads:** `~/.claude/projects/**/*.jsonl` (Claude Code\'s transcripts, subagents included). Nothing is sent anywhere.')
   L.push('- **Keeps**: in `~/.claude/plugins/data/<plugin>/` (or under `CLAUDE_CONFIG_DIR`) the tick log `samples.jsonl` (one shared file, written under a lock; 5H and 7D readings kept 120 days), `scan-cache.json` (what was already read from each transcript, so a refresh reads only new lines; it lists each transcript\'s full path and the full path of the folder each session ran in), `ticks.json` (each meter tick\'s percent and work per model, kept 180 days) `history.json` (one row per day for the History pane: work per model, per project folder name and per hour; kept 400 days), and while the one-time history backfill is unfinished `backfill.lock` (one backfill at a time across sessions) and `backfill.json` (failures so far and when the next try may start: the wait doubles from 1 minute to a day), and `claims.json` (which 5H window the runs-out alert was last sent for, so only one session sends it); in the mod\'s store the ledger, the last numbers for an instant start, and each session\'s turns and alert state (removed after a week unused). Token counts, times, model names and file paths; no conversation text.')
   L.push('- **Refreshes:** only once the band or a pane has been shown, or after `/manapool` (sessions that never show it, such as `claude -p` runs, read nothing); then about 1.5 seconds after each turn; after a meter tick or a context change too, but at most once every 20 seconds (otherwise within 30 seconds); every 2 minutes when nothing happens. The cache clock redraws every 30 seconds.')
-  L.push(`- **Commands:** \`/${CMD}\` opens this pane and prints a short summary (runway and pills first, for a phone). \`/${CMD} history\` opens the History pane (also the ▤ button on the band). \`/${CMD} export\` writes the ledger CSV. \`/${CMD} test-notify\` sends a test system notification. \`/${CMD} close\` closes this pane and History, and \`/${CMD} mini\` or \`/${CMD} full\` sets the band's size (the ⊖ and ⊕ buttons), for when a click does nothing.`, '')
+  L.push(`- **Commands:** \`/${CMD}\` opens this pane and prints a short summary (runway and pills first, for a phone). \`/${CMD} history\` opens the History pane (also the ▤ button on the band). \`/${CMD} export\` writes the ledger CSV. \`/${CMD} test-notify\` sends a test system notification. \`/${CMD} close\` closes this pane and History, and \`/${CMD} mini\` or \`/${CMD} full\` sets the band's size (the ⊖ and ⊕ buttons), for when a click does nothing. \`/${CMD} colour\` lists the colours; \`/${CMD} colour ruby\` picks one (the Colour menu in the History pane's header).`, '')
   return L.join('\n')
 }
 
@@ -1685,6 +1743,35 @@ type IO = {
   notify: (text: string) => Promise<any>
   osa: (text: string) => Promise<RunResult>
   lastReply: () => Promise<number | null>
+}
+
+// Picks a look: the atom redraws the band and History pane now, the store
+// remembers it for the next session.  Used by the dots and /manapool colour.
+async function chooseLook($: any, n: LookName) {
+  await update($, lookAtom, () => n)
+  await $.store.set('look', n).catch(() => undefined)
+}
+// The band's ▤ and ⓘ: each opens or closes its own pane, and opening one
+// closes the other, so only one Mana Pool pane is open at a time.
+// The app gives no sign that ⌘. hid the side panel: a hidden pane still reads
+// as open and shown, and opening an open pane does nothing.  So:
+// - on screen: close it.
+// - hidden by ⌘. (it reads as shown and focused; one on screen reads
+//   unfocused, as the band's button holds the click): close and open it
+//   fresh, which brings the panel back.
+// - closed, or behind the other pane: close the other, open this one.
+// shortcut: "focused" is the only sign of a hidden panel seen so far (one
+// test, 2026-12-01); if a pane on screen reads focused, ▤ redraws it instead
+// of closing it.  Upgrade if the app ever reports the panel's visibility.
+async function togglePane($: any, id: string) {
+  const title = id === HPANE ? 'Mana Pool History' : 'Mana Pool'
+  const other = id === HPANE ? PANE : HPANE
+  const open: { id: string; isShown: boolean; isFocused: boolean }[] = await $.ui.panes().catch(() => [])
+  const me = open.find(p => p.id === id)
+  if (me?.isShown && !me.isFocused) return $.ui.close({ id }).catch(() => undefined)
+  if (open.some(p => p.id === other)) await $.ui.close({ id: other }).catch(() => undefined)
+  if (me) await $.ui.close({ id }).catch(() => undefined)
+  return $.ui.open({ id, title })
 }
 
 export const register: Register = on => {
@@ -2006,6 +2093,9 @@ export const register: Register = on => {
     try { version = String(JSON.parse(String(await $.fs.read(`${$.plugin.root}/.claude-plugin/plugin.json`))).version ?? '') } catch { /* no label */ }
     // Load stamp: which build is running, so a reload can be confirmed from the store.
     await $.store.set('loaded', { build: BUILD, at: await $.clock.now() } as any).catch(() => undefined)
+    // The look chosen in an earlier session (the store outlives the session).
+    const savedLook = toLook(await $.store.get('look').catch(() => undefined))
+    if (savedLook) await update($, lookAtom, () => savedLook).catch(() => undefined)
     const io: IO = {
       usage: () => $.session.usage(),
       usageBreak: () => $.session.usage({ breakdown: 'summary' }),
@@ -2098,6 +2188,16 @@ export const register: Register = on => {
     // The panes' close and the band's ⊖/⊕ as commands, for when a click does
     // nothing: some terminals drop mouse input, and a desktop side pane's own
     // close mark has been seen to do nothing.  (From aueibu's fork.)
+    // /manapool colour lists the looks; /manapool colour ruby picks one.
+    if (/^colou?r\b/.test(arg)) {
+      const typed = arg.replace(/^colou?r\s*/, '')
+      const cur = toLook(await read($, lookAtom)) ?? DEFAULT_LOOK
+      if (!typed) return { text: `Mana Pool colour\n${LOOK_NAMES.map(n => `${n === cur ? '●' : '○'} ${LOOKS[n][0]}`).join('\n')}\n\n/manapool colour <name> to change` }
+      const want = toLook(typed)
+      if (!want) return { text: `No colour "${typed}".  Options: ${LOOK_NAMES.map(n => LOOKS[n][0]).join(', ')}` }
+      await chooseLook($, want)
+      return { text: `Mana Pool colour: ${LOOKS[want][0]}` }
+    }
     if (arg === 'close') {
       await $.ui.close({ id: PANE }).catch(() => undefined)
       await $.ui.close({ id: HPANE }).catch(() => undefined)
@@ -2181,6 +2281,7 @@ export const register: Register = on => {
   // module loading (2026-11-06), the same trap as passing `$` to a helper.
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     started = true
+    setLook(toLook(await read($, lookAtom)) ?? DEFAULT_LOOK)
     const v = await read($, view)
     if (e.props.hasSurvey || !v) return next(e)
     const { Box, Text, Button, Client, Svg: SvgEl } = $.ui.resolve(e) as any
@@ -2222,8 +2323,8 @@ export const register: Register = on => {
     const note = { size: 'footnote', dimColor: true } as any
     const spin = (key = 'spin') => (v.refreshing ? <Box flexShrink={0}><Text {...note}>  </Text>{spinner(key)}</Box> : null)
     const icon = (glyph: string, name: string, onPress: () => void) => <Button key={name} label={glyph} plain dimColor onPress={onPress} />
-    const openManual = () => $.ui.open({ id: PANE, title: 'Mana Pool' })
-    const openHistory = () => $.ui.open({ id: HPANE, title: 'Mana Pool History' })
+    const openManual = () => togglePane($, PANE)
+    const openHistory = () => togglePane($, HPANE)
     const P = (u: number) => (d.ok ? pctTxt(d.pc(u)) : '—')
     // The band's width in cells, and a rough width for a run of footnote text:
     // one cell per character in a terminal; the desktop's proportional type
@@ -2458,17 +2559,19 @@ export const register: Register = on => {
     // A hairline between sections, the band's full width.  Sections are spaced
     // the same way everywhere: one small step above and below each line, and
     // no extra space between the rows inside a section.
-    // Every Full row shares one right edge: the bars' (two 40-cell columns
-    // and a 3-cell gap).  Rows below used to stretch to the band's own edge.
-    const CW = Math.min(83, cols - 2)
+    // Every Full row shares one right edge: the band's own, less its padding.
+    // Was capped at 83 cells (two 40-cell meters and a 3-cell gap), which left
+    // empty space beside the band when the app's chat column is set to Wide.
+    const CW = cols - 2
     // The two meter columns share CW with a 3-cell gap, so a narrow band
     // shrinks the bars instead of pushing the 5H column off the edge.
     // Too narrow for two meters side by side (under 52 cells): stack them,
     // each the band's full width.
     const stack = CW < 52
     const MW = stack ? CW : Math.floor((CW - 3) / 2)
-    // One model column in the Other models table (14 + 3 x 23 = 83 at full width).
-    const COLW = Math.max(10, Math.min(23, Math.floor((CW - LABW) / Math.max(1, d.switchRows.length))))
+    // One model column in the Other models table: the columns share what the
+    // label column leaves, so the table ends at the meters' right edge.
+    const COLW = Math.max(10, Math.floor((CW - LABW) / Math.max(1, d.switchRows.length)))
     const sep = (k: string) => {
       // A 9 px strip with a 1 px line through its middle: the strip is the
       // spacing, so no margins (a full text row per line made Full scroll).
@@ -2668,7 +2771,9 @@ export const register: Register = on => {
   // The History pane: charts of past use (see historyView).
   on('ui.render', { component: 'Pane', requestId: HPANE }, async ($, e) => {
     started = true
-    const { Box, Text, Button, Svg } = $.ui.resolve(e) as any
+    const { Box, Text, Button, Select, Svg } = $.ui.resolve(e) as any
+    const look = toLook(await read($, lookAtom)) ?? DEFAULT_LOOK
+    setLook(look)
     // Reads histAtom, not `view` or `lastReply`: see histAtom for why.
     const v = await read($, histAtom)
     if (!v) return <Text dimColor>Reading transcripts…</Text>
@@ -2684,6 +2789,14 @@ export const register: Register = on => {
       const m = /viewBox="0 0 ([\d.]+) ([\d.]+)"/.exec(svg)
       return m ? { width: +m[1]!, height: +m[2]! } : {}
     }
+    // The look, as a pop-up menu.  Coloured dots were the design, but the
+    // desktop draws every Button as its own native button with the label as
+    // text (children's colours are dropped), so nine of them crowded the header.
+    const lookPick = (
+      <Select key="look" label="Colour" value={look}
+        options={LOOK_NAMES.map(n => ({ value: n, label: LOOKS[n][0] }))}
+        onSelect={(val: string) => chooseLook($, toLook(val) ?? DEFAULT_LOOK)} />
+    )
     const pick = (r: HistRange) => (
       <Button key={`range${r}`} label={`${r}D`} {...(r === range ? { variant: 'primary' } : { plain: true, dimColor: true })}
         onPress={() => update($, rangeAtom, () => r)} />
@@ -2730,7 +2843,10 @@ export const register: Register = on => {
       <Box flexDirection="column">
         <Box justifyContent="space-between" alignItems="center">
           <Text weight="semibold">History</Text>
-          <Box columnGap={1}>{([7, 30, 90] as HistRange[]).map(pick)}</Box>
+          <Box columnGap={2} alignItems="center" flexWrap="wrap" justifyContent="flex-end">
+            {lookPick}
+            <Box columnGap={1}>{([7, 30, 90] as HistRange[]).map(pick)}</Box>
+          </Box>
         </Box>
         {hv.tiles ? <Box marginTop={1}><Svg source={hv.tiles.svg} alt={hv.tiles.alt} {...dims(hv.tiles.svg)} /></Box> : null}
         {!hv.ok ? <Text size="footnote" dimColor>No history yet.</Text> : null}
