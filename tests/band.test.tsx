@@ -19,12 +19,21 @@ const viewOf = (p5: number, p7: number, extra: Record<string, unknown> = {}) => 
 
 // A call on `$` is answered { value: <its result> }; state.get's result is
 // itself { value, version }, and a shaped atom's value carries its tag.
-const seed = (on: any, view: unknown, mode = 'full') =>
+// seedState(on, { key: [shape, value] }) answers those saved values; any other is unset.
+const seedState = (on: any, keys: Record<string, [string, unknown]>) =>
   on('state.get', (_: unknown, e: any) => {
-    if (e.key === 'view') return { value: { value: { shape: 'view-3', value: view }, version: 1 } }
-    if (e.key === 'mode') return { value: { value: { shape: 'mode-3', value: mode }, version: 1 } }
-    return { value: { value: undefined, version: 0 } }
+    const k = keys[e.key]
+    return k ? { value: { value: { shape: k[0], value: k[1] }, version: 1 } } : { value: { value: undefined, version: 0 } }
   })
+const seed = (on: any, view: unknown, mode = 'full') => seedState(on, { view: ['view-3', view], mode: ['mode-3', mode] })
+// The History pane, drawn on the desktop from `view` at `range` days, with
+// `ledger` in the store and any `more` saved values.
+const openHistory = ($: any, on: any, view: unknown, range = 7, ledger: unknown[] = [], more: Record<string, [string, unknown]> = {}) => {
+  seedState(on, { hist: ['hist-1', view], range: ['range-1', range], ...more })
+  on('store.get', (_: unknown, e: any) => ({ value: e?.key === 'ledger' ? ledger : [] }))
+  return $.ui.mount({ plugin: 'manapool', component: 'Pane', requestId: 'manapool-history', surface: 'desktop',
+    props: { title: 'Mana Pool History', isFocused: false, bodyColumns: 60, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} } } as any)
+}
 
 const BAND = (surface: 'terminal' | 'desktop') =>
   ({ plugin: 'manapool', component: 'AbovePrompt', surface, props: { bodyColumns: 120, hasSurvey: false } }) as any
@@ -224,14 +233,7 @@ test('History: a Fable day shows at its weighed share of 7D', async ($, on) => {
     fit: { source: 'fit-models', ticks: 0, K: [1, 1, 1, 1], MM: { fable: 2, opus: 1 }, model_ticks: {} },
     history: { full: true, days: { [key]: { m: { fable: 100000 }, p: { x: 100000 }, h: Array(24).fill(0), r: 0, n: 1 } } },
   })
-  on('state.get', (_: unknown, e: any) => {
-    if (e.key === 'hist') return { value: { value: { shape: 'hist-1', value: view }, version: 1 } }
-    if (e.key === 'range') return { value: { value: { shape: 'range-1', value: 7 }, version: 1 } }
-    return { value: { value: undefined, version: 0 } }
-  })
-  on('store.get', () => ({ value: [] }))
-  const ui = await $.ui.mount({ plugin: 'manapool', component: 'Pane', requestId: 'manapool-history', surface: 'desktop',
-    props: { title: 'Mana Pool History', isFocused: false, bodyColumns: 60, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} } } as any)
+  const ui = await openHistory($, on, view)
   // the Daily chart's peak label and tooltip carry the day's share
   const src = ((await ui.findAll({ type: 'Svg' })) as any[]).map(x => String(x.props?.source ?? x.source ?? '')).join('\n')
   expect(src).toMatch(/>20\.0%</)
@@ -264,14 +266,7 @@ for (const range of [7, 30, 90] as const) {
   test(`History ${range}D: 5H windows replaces Limit size, and stays inside the pane's size limits`, async ($, on) => {
     const { samples, ledger, limitSize } = busyHistory()
     const view = viewOf(40, 30, { samples, limitSize })
-    on('state.get', (_: unknown, e: any) => {
-      if (e.key === 'hist') return { value: { value: { shape: 'hist-1', value: view }, version: 1 } }
-      if (e.key === 'range') return { value: { value: { shape: 'range-1', value: range }, version: 1 } }
-      return { value: { value: undefined, version: 0 } }
-    })
-    on('store.get', (_: unknown, e: any) => ({ value: e?.key === 'ledger' ? ledger : [] }))
-    const ui = await $.ui.mount({ plugin: 'manapool', component: 'Pane', requestId: 'manapool-history', surface: 'desktop',
-      props: { title: 'Mana Pool History', isFocused: false, bodyColumns: 60, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} } } as any)
+    const ui = await openHistory($, on, view, range, ledger)
     const w = await words(ui)
     expect(w).toMatch(/5H windows/)
     expect(w).not.toMatch(/Limit size/)
@@ -320,14 +315,7 @@ test('History: pace lines in model colours, with Elsewhere', async ($, on) => {
       { kind: 'seven_day', pct: 16, resetsAt: ra7, tokens: { ...tok, models: live(1e6, 1e6) } }],
     samples,
   })
-  on('state.get', (_: unknown, e: any) => {
-    if (e.key === 'hist') return { value: { value: { shape: 'hist-1', value: view }, version: 1 } }
-    if (e.key === 'range') return { value: { value: { shape: 'range-1', value: 7 }, version: 1 } }
-    return { value: { value: undefined, version: 0 } }
-  })
-  on('store.get', () => ({ value: [] }))
-  const ui = await $.ui.mount({ plugin: 'manapool', component: 'Pane', requestId: 'manapool-history', surface: 'desktop',
-    props: { title: 'Mana Pool History', isFocused: false, bodyColumns: 60, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} } } as any)
+  const ui = await openHistory($, on, view)
   const w = await words(ui)
   expect(w).toMatch(/Opus/)
   expect(w).toMatch(/Fable/)
@@ -361,14 +349,7 @@ test('History: a minority model gets a band slice and a legend share', async ($,
   const live = { 'claude-fable-5-2': { input: 0, output: 3e6, cache_write: 0, cache_read: 0, units: 0 }, 'claude-sonnet-5-5': { input: 0, output: 1.5e6, cache_write: 0, cache_read: 0, units: 0 } }
   const view = viewOf(15, 10, { wins: [{ kind: 'five_hour', pct: 15, resetsAt: ra5, tokens: { ...tok, models: live } },
     { kind: 'seven_day', pct: 10, resetsAt: ra7, tokens: tok }], samples })
-  on('state.get', (_: unknown, e: any) => {
-    if (e.key === 'hist') return { value: { value: { shape: 'hist-1', value: view }, version: 1 } }
-    if (e.key === 'range') return { value: { value: { shape: 'range-1', value: 7 }, version: 1 } }
-    return { value: { value: undefined, version: 0 } }
-  })
-  on('store.get', () => ({ value: [] }))
-  const ui = await $.ui.mount({ plugin: 'manapool', component: 'Pane', requestId: 'manapool-history', surface: 'desktop',
-    props: { title: 'Mana Pool History', isFocused: false, bodyColumns: 60, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} } } as any)
+  const ui = await openHistory($, on, view)
   const w = await words(ui)
   // Fable output at 4x Sonnet's list price: 60M vs 7.5M units
   expect(w).toMatch(/Fable 89%/)
@@ -390,14 +371,7 @@ test('History 7D: 5H windows climbs in model colours', async ($, on) => {
   ]
   const view = viewOf(0, 10, { wins: [{ kind: 'five_hour', pct: 0, resetsAt: iso(NOW + 2 * 3600e3), tokens: tok },
     { kind: 'seven_day', pct: 10, resetsAt: ra7, tokens: tok }], samples })
-  on('state.get', (_: unknown, e: any) => {
-    if (e.key === 'hist') return { value: { value: { shape: 'hist-1', value: view }, version: 1 } }
-    if (e.key === 'range') return { value: { value: { shape: 'range-1', value: 7 }, version: 1 } }
-    return { value: { value: undefined, version: 0 } }
-  })
-  on('store.get', () => ({ value: [] }))
-  const ui = await $.ui.mount({ plugin: 'manapool', component: 'Pane', requestId: 'manapool-history', surface: 'desktop',
-    props: { title: 'Mana Pool History', isFocused: false, bodyColumns: 60, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} } } as any)
+  const ui = await openHistory($, on, view)
   const svgs = ((await ui.findAll({ type: 'Svg' })) as any[]).map(x => String(x.props?.source ?? x.source ?? ''))
   const win = svgs.find(s => s.includes('Climb of each window')) ?? ''
   expect(win).toMatch(/stroke="#eac75e"/) // a Fable rise
@@ -416,14 +390,7 @@ test('History 7D: a finished window colours by model from slimmed readings', asy
   ]
   const view = viewOf(0, 10, { wins: [{ kind: 'five_hour', pct: 0, resetsAt: iso(NOW + 2 * 3600e3), tokens: tok },
     { kind: 'seven_day', pct: 10, resetsAt: ra7, tokens: tok }], samples })
-  on('state.get', (_: unknown, e: any) => {
-    if (e.key === 'hist') return { value: { value: { shape: 'hist-1', value: view }, version: 1 } }
-    if (e.key === 'range') return { value: { value: { shape: 'range-1', value: 7 }, version: 1 } }
-    return { value: { value: undefined, version: 0 } }
-  })
-  on('store.get', () => ({ value: [] }))
-  const ui = await $.ui.mount({ plugin: 'manapool', component: 'Pane', requestId: 'manapool-history', surface: 'desktop',
-    props: { title: 'Mana Pool History', isFocused: false, bodyColumns: 60, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} } } as any)
+  const ui = await openHistory($, on, view)
   const svgs = ((await ui.findAll({ type: 'Svg' })) as any[]).map(x => String(x.props?.source ?? x.source ?? ''))
   const win = svgs.find(s => s.includes('Climb of each window')) ?? ''
   expect(win).toMatch(/stroke="#eac75e"/) // the Fable rise
@@ -439,18 +406,10 @@ for (const range of [7, 30, 90] as const) {
   test(`History ${range}D: 5H windows in model colours stays inside the pane's size limits`, async ($, on) => {
     const { samples, ledger, limitSize } = busyHistory(true)
     const view = viewOf(40, 30, { samples, limitSize })
-    on('state.get', (_: unknown, e: any) => {
-      if (e.key === 'hist') return { value: { value: { shape: 'hist-1', value: view }, version: 1 } }
-      if (e.key === 'range') return { value: { value: { shape: 'range-1', value: range }, version: 1 } }
-      return { value: { value: undefined, version: 0 } }
-    })
-    on('store.get', (_: unknown, e: any) => ({ value: e?.key === 'ledger' ? ledger : [] }))
-    const ui = await $.ui.mount({ plugin: 'manapool', component: 'Pane', requestId: 'manapool-history', surface: 'desktop',
-      props: { title: 'Mana Pool History', isFocused: false, bodyColumns: 60, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} } } as any)
+    const ui = await openHistory($, on, view, range, ledger)
     const svgs = ((await ui.findAll({ type: 'Svg' })) as any[]).map(x => String(x.props?.source ?? x.source ?? ''))
     const win = svgs.find(s => s.includes('Climb of each window')) ?? ''
     expect(win).toMatch(/#eac75e/) // Fable shows
-    console.log('SIZES', range, JSON.stringify(svgs.map(s => s.length)))
     for (const s of svgs) expect(s.length).toBeLessThan(131072)
     expect(svgs.reduce((a, s) => a + s.length, 0)).toBeLessThan(255000)
     await ui.unmount()
@@ -544,14 +503,8 @@ const RUBY = { card: '#130808', ink: '#f5e9ea', dim: '#a29898', hist: '#736969',
 // greys hold before any look is applied): neither may show under Ruby.
 const NOT_RUBY = ['#0b0b0b', '#ececec', '#9a9a9a', '#6b6b6b', '#474747', '#353535',
   '#0b0a14', '#edebf4', '#9b99a1', '#6c6a72', '#48464d', '#36343b']
-const seedLook = (on: any, keys: Record<string, [string, unknown]>) =>
-  on('state.get', (_: unknown, e: any) => {
-    const k = keys[e.key]
-    return k ? { value: { value: { shape: k[0], value: k[1] }, version: 1 } } : { value: { value: undefined, version: 0 } }
-  })
-
 test('colour: Ruby reaches the desktop band', async ($, on) => {
-  seedLook(on, { view: ['view-3', viewOf(12, 30, { check: CHECK, session: SESSION })], look: ['look-1', 'ruby'] })
+  seedState(on, { view: ['view-3', viewOf(12, 30, { check: CHECK, session: SESSION })], look: ['look-1', 'ruby'] })
   const ui = await $.ui.mount(BAND('desktop'))
   const all = JSON.stringify(await ui.findAll({} as any))
   for (const c of [RUBY.ink, RUBY.dim, RUBY.hist, RUBY.sep]) expect(all).toContain(c)
@@ -567,10 +520,7 @@ test('colour: Ruby reaches the History pane, tooltips included', async ($, on) =
     samples: [{ at: NOW / 1000 - 600, kind: 'seven_day', pct: 10, lu: 100000, resetsAt: ra }],
     history: { full: true, days: { [key]: { m: { opus: 100000 }, p: { x: 100000 }, h: Array(24).fill(0), r: 0, n: 1 } } },
   })
-  seedLook(on, { hist: ['hist-1', hist], range: ['range-1', 7], look: ['look-1', 'ruby'] })
-  on('store.get', () => ({ value: [] }))
-  const ui = await $.ui.mount({ plugin: 'manapool', component: 'Pane', requestId: 'manapool-history', surface: 'desktop',
-    props: { title: 'Mana Pool History', isFocused: false, bodyColumns: 60, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} } } as any)
+  const ui = await openHistory($, on, hist, 7, [], { look: ['look-1', 'ruby'] })
   const src = ((await ui.findAll({ type: 'Svg' })) as any[]).map(x => String(x.props?.source ?? x.source ?? '')).join('\n')
   expect(src).toContain(RUBY.card)   // the chart cards
   expect(src).toContain(RUBY.tipBg)  // the tooltip box, from the rebuilt hover CSS

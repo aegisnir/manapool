@@ -198,6 +198,7 @@ export const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last
   const keys: string[] = []
   for (let i = range - 1; i >= 0; i--) keys.push(keyOfDay(new Date(today.getFullYear(), today.getMonth(), today.getDate() - i)))
   const dayTotal = (b?: HistDay) => (b ? Object.values(b.m).reduce((a, x) => a + x, 0) : 0)
+  const spanName = (a: number, z: number) => (a === z ? longDay(keys[a]!) : `${shortDay(keys[a]!)} to ${shortDay(keys[z]!)}`)
 
   // Work units -> % of the 7D limit: the current 7D window's highest reading
   // (its units over its percent, weighed by the window's model mix f7), else
@@ -302,7 +303,7 @@ export const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last
     // day is easy to point at
     for (const [a, z] of hoverSpans(keys.length)) {
       const cx = x0 + ((a + z + 1) / 2) * sx
-      const name = a === z ? longDay(keys[a]!) : `${shortDay(keys[a]!)} to ${shortDay(keys[z]!)}`
+      const name = spanName(a, z)
       const sum = totals.slice(a, z + 1).reduce((p, q) => p + q, 0)
       const parts = present.map(m => [m, keys.slice(a, z + 1).reduce((p, k) => p + (D[k]?.m[m] ?? 0), 0)] as const).filter(q => q[1] > 0)
       const calls = keys.slice(a, z + 1).reduce((p, k) => p + (D[k]?.n ?? 0), 0)
@@ -390,6 +391,8 @@ export const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last
     return { ks: shAll.map(leadOf), sh: shAll, tot }
   }
   const r1 = (n: number) => Math.round(n * 10) / 10
+  // Models in stacking order (unknown names last), only those with work.
+  const order = (g: Record<string, number>) => [...MODEL_ORDER, ...Object.keys(g).filter(k => !MODEL_ORDER.includes(k))].filter(k => (g[k] ?? 0) > 0)
   // A step line in model colours, with the area under each flat stretch
   // filled by the rise before it, down to 0%: bands of time.  The line takes
   // the model that did most of that rise; the band under it is split by each
@@ -408,7 +411,6 @@ export const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last
       if (l && l.k === k) l.d += ` L${x2},${y2}`
       else lines.push({ k, d: `M${x1},${y1} L${x2},${y2}` })
     }
-    const order = (g: Record<string, number>) => [...MODEL_ORDER, ...Object.keys(g).filter(k => !MODEL_ORDER.includes(k))].filter(k => g[k])
     for (let i = 1; i < pts.length; i++) {
       const [xa, pa] = pts[i - 1]!, [xb, pb] = pts[i]!, kFlat = ks[i - 1]!, kRise = ks[i]!
       addLine(kFlat, sx(xa), sy(pa), sx(xb), sy(pa))
@@ -443,6 +445,54 @@ export const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last
   // with no work here at all stays grey.
   const lastModel = (ks: string[]) => [...ks].reverse().find(k => k !== 'else') ?? 'else'
 
+  // --- Pieces shared by 5H pace and 7D pace (byWindow by 5H windows too) ---
+  // Readings of one limit, grouped by the window they belong to.  A fresh map
+  // on every call: 5H windows sorts its lists in place.
+  const byWindow = (kind: string) => {
+    const m = new Map<string, Sample[]>()
+    for (const s of v.samples) if (s.kind === kind && s.resetsAt) m.set(s.resetsAt, [...(m.get(s.resetsAt) ?? []), s])
+    return m
+  }
+  const pctGrid = (x0: number, sy: (p: number) => number) => [0, 50, 100].map(t => gridLine(x0, sy(t), `${t}%`)).join('')
+  // The usual range of past windows at each grid point: the middle half as a
+  // band, the middle as a line.  cols[i] holds every past window's value at grid[i].
+  type Usual = { p25: number[]; p50: number[]; p75: number[] }
+  const NO_USUAL: Usual = { p25: [], p50: [], p75: [] }
+  const usualBand = (grid: number[], cols: number[][], sx: (t: number) => number, sy: (p: number) => number) => {
+    const u: Usual = { p25: cols.map(c => quant(c, 0.25)), p50: cols.map(c => quant(c, 0.5)), p75: cols.map(c => quant(c, 0.75)) }
+    const svg = `<path d="M${grid.map((t, i) => `${sx(t)},${sy(u.p75[i]!)}`).join(' L')} L${[...grid].reverse().map((t, i) => `${sx(t)},${sy(u.p25[grid.length - 1 - i]!)}`).join(' L')} Z" fill="${HIST}" opacity="0.35"/>` +
+      `<path d="M${grid.map((t, i) => `${sx(t)},${sy(u.p50[i]!)}`).join(' L')}" fill="none" stroke="${HIST}" stroke-width="2"/>`
+    return { u, svg }
+  }
+  const usualTips = (u: Usual, i: number): TipLine[] => u.p50.length
+    ? [{ s: `Usual ${Math.round(u.p50[i]!)}%`, key: { col: HIST } }, { s: `Usual range ${Math.round(u.p25[i]!)} to ${Math.round(u.p75[i]!)}%`, key: { col: HIST, kind: 'band' } }] : []
+  // Each reading holds until the next one: a step line through the points.
+  const stepPath = (pts: [number, number][], sx: (t: number) => number, sy: (p: number) => number) => {
+    let path = `M${sx(pts[0]![0])},${sy(pts[0]![1])}`
+    for (let i = 1; i < pts.length; i++) path += ` L${sx(pts[i]![0])},${sy(pts[i - 1]![1])} L${sx(pts[i]![0])},${sy(pts[i]![1])}`
+    return path
+  }
+  // The step line in one colour, when the readings do not say which model moved the meter.
+  const oneColour = (id: string, col: string, d_: string) =>
+    `<defs>${gradDef(id, col, false)}</defs><path d="${d_}" fill="none" stroke="url(#${id})" stroke-width="2" stroke-linejoin="round"/>`
+  // The model behind the line at time t: the last point at or before it.
+  const modelAt = (ks: string[] | null, pts: [number, number][]) => (t: number) => {
+    if (!ks) return ''
+    let k = ks[0]!
+    pts.forEach((p, i) => { if (p[0] <= t) k = ks[i]! })
+    return k
+  }
+  // The projection from now at the current pace, and where it runs out (red).
+  const projection = (sx: (t: number) => number, sy: (p: number) => number, base: number, t: number, p: number, endT: number, endP: number, col: string, bad: boolean) =>
+    `<path d="M${sx(t)},${sy(p)} L${sx(endT)},${sy(endP)}" fill="none" stroke="${col}" stroke-width="2" stroke-dasharray="2 4" stroke-linecap="round"/>` +
+    (bad ? `<line x1="${sx(endT)}" x2="${sx(endT)}" y1="${sy(100)}" y2="${base}" stroke="${RED}" stroke-dasharray="2 3"/>` : '')
+  // The "now" dot and its label, which flips left near the right edge.
+  const nowMark = (x: number, y: number, p: number, flip: boolean, col: string, title?: string) =>
+    `<circle cx="${x}" cy="${y}" r="4" fill="${col}" stroke="${CARD}" stroke-width="2"${title ? `><title>${esc(title)}</title></circle>` : '/>'}` +
+    label(x + (flip ? -8 : 8), y - 8, `${Math.round(p)}% now`, flip ? 'end' : 'start', INK)
+  const runwayRight = (rw: { bad: boolean; leftMs: number }, otherwise: string) =>
+    rw.bad ? (rw.leftMs <= 0 ? 'Limit reached' : `Runs out in ${dur(rw.leftMs)}`) : otherwise
+
   // --- 5H pace: this window against the usual range of past windows ---
   // "Usual" follows the range buttons: the past windows that started in the
   // last 7, 30 or 90 days (5H readings are kept 120 days).
@@ -450,51 +500,37 @@ export const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last
   if (w5?.resetsAt) {
     const H = 124 + AXIS2, x0 = 34, top = 8, base = H - 16 - AXIS2
     const sx = (m: number) => x0 + (m / 300) * (HW - x0 - 4), sy = (p: number) => base - (Math.min(100, p) / 100) * (base - top)
-    const byWin = new Map<string, Sample[]>()
-    for (const s of v.samples) if (s.kind === 'five_hour' && s.resetsAt) byWin.set(s.resetsAt, [...(byWin.get(s.resetsAt) ?? []), s])
+    const byWin = byWindow('five_hour')
     const startOf = (ra: string) => Date.parse(ra) / 1000 - SPAN.five_hour
     const at = (ss: Sample[], st: number, m: number) => ss.reduce((p, s) => (s.at <= st + m * 60 ? Math.max(p, s.pct) : p), 0)
     const past = [...byWin.entries()].filter(([ra, ss]) => ra !== w5.resetsAt && Date.parse(ra) <= now && ss.length >= 2 && Math.max(...ss.map(s => s.pct)) >= 2
         && startOf(ra) * 1000 >= now - range * 86400e3)
       .sort((a, b) => Date.parse(a[0]) - Date.parse(b[0]))
     const grid = Array.from({ length: 31 }, (_, i) => i * 10)
-    let out = [0, 50, 100].map(t => gridLine(x0, sy(t), `${t}%`)).join('')
+    let out = pctGrid(x0, sy)
     const nowMin = Math.max(0, Math.min(300, (now / 1000 - startOf(w5.resetsAt)) / 60))
     const pctNow = d.est(w5)
-    let p25: number[] = [], p50: number[] = [], p75: number[] = []
-    if (past.length >= 3) {
-      const cols = grid.map(m => past.map(([ra, ss]) => at(ss, startOf(ra), m)))
-      p25 = cols.map(c => quant(c, 0.25)); p50 = cols.map(c => quant(c, 0.5)); p75 = cols.map(c => quant(c, 0.75))
-      out += `<path d="M${grid.map((m, i) => `${sx(m)},${sy(p75[i]!)}`).join(' L')} L${[...grid].reverse().map((m, i) => `${sx(m)},${sy(p25[grid.length - 1 - i]!)}`).join(' L')} Z" fill="${HIST}" opacity="0.35"/>`
-      out += `<path d="M${grid.map((m, i) => `${sx(m)},${sy(p50[i]!)}`).join(' L')}" fill="none" stroke="${HIST}" stroke-width="2"/>`
-    }
+    const band5 = past.length >= 3 ? usualBand(grid, grid.map(m => past.map(([ra, ss]) => at(ss, startOf(ra), m))), sx, sy) : null
+    const usual5 = band5?.u ?? NO_USUAL
+    if (band5) out += band5.svg
     // even pace: 100% at reset, the same reference line 7D pace has.  No
     // tooltip line for it (31 of them cost ~5k of the pane's size budget).
     out += `<line x1="${sx(0)}" y1="${sy(0)}" x2="${sx(300)}" y2="${sy(100)}" stroke="${DIM}" stroke-dasharray="4 4"/>`
     const curS = (byWin.get(w5.resetsAt) ?? []).filter(s => { const m = (s.at - startOf(w5.resetsAt!)) / 60; return m >= 0 && m <= nowMin }).sort((a, b) => a.at - b.at)
     const cur = curS.map(s => [(s.at - startOf(w5.resetsAt!)) / 60, s.pct] as [number, number])
     const pts: [number, number][] = [[0, 0], ...cur, [nowMin, pctNow]]
-    // each reading holds until the next one: a step line, in model colours
-    // when the readings say which model moved the meter (else one violet line)
+    // in model colours when the readings say which model moved the meter (else one violet line)
     const mx5 = modelsOf(curS, w5.tokens.models), ks5 = mx5?.ks ?? null
-    if (mx5) out += modelSteps(pts, mx5, sx, sy, base)
-    else {
-      let path = `M${sx(0)},${sy(0)}`
-      for (let i = 1; i < pts.length; i++) path += ` L${sx(pts[i]![0])},${sy(pts[i - 1]![1])} L${sx(pts[i]![0])},${sy(pts[i]![1])}`
-      out += `<defs>${gradDef('pl', ME, false)}</defs><path d="${path}" fill="none" stroke="url(#pl)" stroke-width="2" stroke-linejoin="round"/>`
-    }
-    // the model behind the line at minute m: the last point at or before it
-    const kAt5 = (m: number) => { if (!ks5) return ''; let k = ks5[0]!; pts.forEach((p, i) => { if (p[0] <= m) k = ks5[i]! }); return k }
+    out += mx5 ? modelSteps(pts, mx5, sx, sy, base) : oneColour('pl', ME, stepPath(pts, sx, sy))
+    const kAt5 = modelAt(ks5, pts)
     const pc5 = ks5 ? colOf(lastModel(ks5)) : ME
     const rw = d.runway(w5)
     if (rw.r > 0 && nowMin < 300) {
       const endM = rw.bad ? Math.min(300, nowMin + rw.leftMs / 60000) : 300
       const endP = Math.min(100, pctNow + (rw.r * (endM - nowMin)) / 60)
-      out += `<path d="M${sx(nowMin)},${sy(pctNow)} L${sx(endM)},${sy(endP)}" fill="none" stroke="${pc5}" stroke-width="2" stroke-dasharray="2 4" stroke-linecap="round"/>`
-      if (rw.bad) out += `<line x1="${sx(endM)}" x2="${sx(endM)}" y1="${sy(100)}" y2="${base}" stroke="${RED}" stroke-dasharray="2 3"/>`
+      out += projection(sx, sy, base, nowMin, pctNow, endM, endP, pc5, rw.bad)
     }
-    out += `<circle cx="${sx(nowMin)}" cy="${sy(pctNow)}" r="4" fill="${pc5}" stroke="${CARD}" stroke-width="2"><title>${esc(`Now · ${pctTxt(pctNow)}`)}</title></circle>`
-    out += label(sx(nowMin) + (nowMin > 200 ? -8 : 8), sy(pctNow) - 8, `${Math.round(pctNow)}% now`, nowMin > 200 ? 'end' : 'start', INK)
+    out += nowMark(sx(nowMin), sy(pctNow), pctNow, nowMin > 200, pc5, `Now · ${pctTxt(pctNow)}`)
     // hours into the window, and the clock time each one falls on
     {
       const st5 = startOf(w5.resetsAt)
@@ -512,14 +548,14 @@ export const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last
           lines.push({ s: `This window ${Math.round(p)}%${k ? ` · ${nameOf(k)}` : ''}`, key: { col: k ? colOf(k) : ME } })
           mk += ring(x, sy(p), ME)
         } else if (rw.r > 0) lines.push({ s: `Projected ${Math.round(Math.min(100, pctNow + (rw.r * (m - nowMin)) / 60))}%`, key: { col: pc5, kind: 'dash' } })
-        if (p50.length) lines.push({ s: `Usual ${Math.round(p50[i]!)}%`, key: { col: HIST } }, { s: `Usual range ${Math.round(p25[i]!)} to ${Math.round(p75[i]!)}%`, key: { col: HIST, kind: 'band' } })
+        lines.push(...usualTips(usual5, i))
         out += hover(hitRect(x - cw / 2, top, cw, base - top), mk, tipBox(x, top, H, lines))
       })
     }
     const usual = past.length >= 3 ? quant(past.map(([ra, ss]) => at(ss, startOf(ra), nowMin)), 0.5) : null
     pace = {
       svg: svgDoc(H, out), alt: `5H window at ${Math.round(pctNow)}%${usual !== null ? `, usual ${Math.round(usual)}% by now` : ''}`,
-      right: rw.bad ? (rw.leftMs <= 0 ? 'Limit reached' : `Runs out in ${dur(rw.leftMs)}`) : usual !== null ? `Usual ${Math.round(usual)}% by now` : `${past.length} past windows`,
+      right: runwayRight(rw, usual !== null ? `Usual ${Math.round(usual)}% by now` : `${past.length} past windows`),
       rightBad: rw.bad,
       legend: [...(mx5 ? legendOf(mx5) : [{ name: 'This window', col: ME }]), ...(past.length >= 3 ? [{ name: 'Usual', col: HIST }, { name: `Usual range: middle half of ${past.length} windows, ${range}D`, col: mix(CARD, HIST, 0.45) }] : []),
         { name: 'Dashed: even pace', col: DIM }],
@@ -537,8 +573,7 @@ export const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last
     // 7D is one colour everywhere (SEVEN), here and behind the 5H windows
     const C7 = SEVEN
     const sx = (dd: number) => x0 + (dd / 7) * (HW - x0 - 4), sy = (p: number) => base - (Math.min(100, p) / 100) * (base - top)
-    const byWin = new Map<string, Sample[]>()
-    for (const s of v.samples) if (s.kind === 'seven_day' && s.resetsAt) byWin.set(s.resetsAt, [...(byWin.get(s.resetsAt) ?? []), s])
+    const byWin = byWindow('seven_day')
     const startOf = (ra: string) => Date.parse(ra) / 1000 - SPAN.seven_day
     const at = (ss: Sample[], st: number, dd: number) => ss.reduce((p, s) => (s.at <= st + dd * DAY ? Math.max(p, s.pct) : p), 0)
     // a past week counts only if its readings start within its first 12 hours:
@@ -547,47 +582,34 @@ export const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last
       .sort((a, b) => Date.parse(a[0]) - Date.parse(b[0])).slice(-12)
     const full = past.filter(([ra, ss]) => Math.min(...ss.map(s => s.at)) - startOf(ra) <= DAY / 2)
     const grid = Array.from({ length: 29 }, (_, i) => i / 4) // every 6 hours
-    let out = [0, 50, 100].map(t => gridLine(x0, sy(t), `${t}%`)).join('')
+    let out = pctGrid(x0, sy)
     const st = startOf(w7.resetsAt)
     const nowD = Math.max(0, Math.min(7, (now / 1000 - st) / DAY))
     const pctNow = d.est(w7)
-    let p25: number[] = [], p50: number[] = [], p75: number[] = []
-    if (full.length >= 3) {
-      const cols = grid.map(dd => full.map(([ra, ss]) => at(ss, startOf(ra), dd)))
-      p25 = cols.map(c => quant(c, 0.25)); p50 = cols.map(c => quant(c, 0.5)); p75 = cols.map(c => quant(c, 0.75))
-      out += `<path d="M${grid.map((dd, i) => `${sx(dd)},${sy(p75[i]!)}`).join(' L')} L${[...grid].reverse().map((dd, i) => `${sx(dd)},${sy(p25[grid.length - 1 - i]!)}`).join(' L')} Z" fill="${HIST}" opacity="0.35"/>`
-      out += `<path d="M${grid.map((dd, i) => `${sx(dd)},${sy(p50[i]!)}`).join(' L')}" fill="none" stroke="${HIST}" stroke-width="2"/>`
-    }
+    const band7 = full.length >= 3 ? usualBand(grid, grid.map(dd => full.map(([ra, ss]) => at(ss, startOf(ra), dd))), sx, sy) : null
+    const usual7 = band7?.u ?? NO_USUAL
+    if (band7) out += band7.svg
     out += `<line x1="${sx(0)}" y1="${sy(0)}" x2="${sx(7)}" y2="${sy(100)}" stroke="${DIM}" stroke-dasharray="4 4"/>`
-    // each reading holds until the next one: a step line
-    const steps = (pts: [number, number][]) => {
-      let path = `M${sx(pts[0]![0])},${sy(pts[0]![1])}`
-      for (let i = 1; i < pts.length; i++) path += ` L${sx(pts[i]![0])},${sy(pts[i - 1]![1])} L${sx(pts[i]![0])},${sy(pts[i]![1])}`
-      return path
-    }
     const lastWk = past[past.length - 1]
     const lastPts = lastWk ? lastWk[1].map(s => [(s.at - startOf(lastWk[0])) / DAY, s.pct] as [number, number]).filter(([dd]) => dd >= 0 && dd <= 7).sort((a, b) => a[0] - b[0]) : []
-    const showLast = !p50.length && lastPts.length >= 2
-    if (showLast) out += `<path d="${steps([...lastPts, [7, lastPts[lastPts.length - 1]![1]]])}" fill="none" stroke="${HIST}" stroke-width="2" stroke-linejoin="round"/>`
+    const showLast = !usual7.p50.length && lastPts.length >= 2
+    if (showLast) out += `<path d="${stepPath([...lastPts, [7, lastPts[lastPts.length - 1]![1]]], sx, sy)}" fill="none" stroke="${HIST}" stroke-width="2" stroke-linejoin="round"/>`
     const ss7 = byWin.get(w7.resetsAt) ?? []
     const curS7 = ss7.filter(s => { const dd = (s.at - st) / DAY; return dd >= 0 && dd <= nowD }).sort((a, b) => a.at - b.at)
     const cur = curS7.map(s => [(s.at - st) / DAY, s.pct] as [number, number])
     const pts7: [number, number][] = [[0, 0], ...cur, [nowD, pctNow]]
     // in model colours like 5H pace; the projection and dot stay blue
     const mx7 = modelsOf(curS7, w7.tokens.models), ks7 = mx7?.ks ?? null
-    out += mx7 ? modelSteps(pts7, mx7, sx, sy, base)
-      : `<defs>${gradDef('p7', C7, false)}</defs><path d="${steps(pts7)}" fill="none" stroke="url(#p7)" stroke-width="2" stroke-linejoin="round"/>`
-    const kAt7 = (dd: number) => { if (!ks7) return ''; let k = ks7[0]!; pts7.forEach((p, i) => { if (p[0] <= dd) k = ks7[i]! }); return k }
+    out += mx7 ? modelSteps(pts7, mx7, sx, sy, base) : oneColour('p7', C7, stepPath(pts7, sx, sy))
+    const kAt7 = modelAt(ks7, pts7)
     const pc7 = ks7 ? colOf(lastModel(ks7)) : C7
     const rw = d.runway(w7)
     if (rw.r > 0 && nowD < 7) {
       const endD = rw.bad ? Math.min(7, nowD + rw.leftMs / 1000 / DAY) : 7
       const endP = Math.min(100, pctNow + rw.r * (endD - nowD) * 24)
-      out += `<path d="M${sx(nowD)},${sy(pctNow)} L${sx(endD)},${sy(endP)}" fill="none" stroke="${pc7}" stroke-width="2" stroke-dasharray="2 4" stroke-linecap="round"/>`
-      if (rw.bad) out += `<line x1="${sx(endD)}" x2="${sx(endD)}" y1="${sy(100)}" y2="${base}" stroke="${RED}" stroke-dasharray="2 3"/>`
+      out += projection(sx, sy, base, nowD, pctNow, endD, endP, pc7, rw.bad)
     }
-    out += `<circle cx="${sx(nowD)}" cy="${sy(pctNow)}" r="4" fill="${pc7}" stroke="${CARD}" stroke-width="2"/>`
-    out += label(sx(nowD) + (nowD > 4.7 ? -8 : 8), sy(pctNow) - 8, `${Math.round(pctNow)}% now`, nowD > 4.7 ? 'end' : 'start', INK)
+    out += nowMark(sx(nowD), sy(pctNow), pctNow, nowD > 4.7, pc7)
     for (let i = 0; i <= 7; i++) out += dayTick(sx(i), H - 2, (st + i * DAY) * 1000, i === 7 ? 'end' : 'middle')
     // hover: one column per 6 hours
     const cw = sx(0.25) - sx(0)
@@ -601,7 +623,7 @@ export const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last
         mk += ring(x, sy(p), C7)
       } else if (rw.r > 0) lines.push({ s: `Projected ${Math.round(Math.min(100, pctNow + rw.r * (dd - nowD) * 24))}%`, key: { col: pc7, kind: 'dash' } })
       lines.push({ s: `Even pace ${Math.round((dd / 7) * 100)}%`, key: { col: DIM, kind: 'dash' } })
-      if (p50.length) lines.push({ s: `Usual ${Math.round(p50[i]!)}%`, key: { col: HIST } }, { s: `Usual range ${Math.round(p25[i]!)} to ${Math.round(p75[i]!)}%`, key: { col: HIST, kind: 'band' } })
+      if (usual7.p50.length) lines.push(...usualTips(usual7, i))
       else if (showLast) {
         const lp = lastPts.filter(q => q[0] <= dd)
         lines.push({ s: lp.length ? `Last week ${Math.round(lp[lp.length - 1]![1])}%` : 'Last week: no reading yet', key: { col: HIST } })
@@ -609,13 +631,13 @@ export const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last
       out += hover(hitRect(x - cw / 2, top, cw, base - top), mk, tipBox(x, top, H, lines))
     })
     const even = (nowD / 7) * 100
-    const usual = p50.length ? quant(full.map(([ra, ss]) => at(ss, startOf(ra), nowD)), 0.5) : null
+    const usual = usual7.p50.length ? quant(full.map(([ra, ss]) => at(ss, startOf(ra), nowD)), 0.5) : null
     pace7 = {
       svg: svgDoc(H, out), alt: `7D window at ${Math.round(pctNow)}%, even pace ${Math.round(even)}% by now${usual !== null ? `, usual ${Math.round(usual)}%` : ''}`,
-      right: rw.bad ? (rw.leftMs <= 0 ? 'Limit reached' : `Runs out in ${dur(rw.leftMs)}`) : usual !== null ? `Usual ${Math.round(usual)}% by now` : `Even pace ${Math.round(even)}% by now`,
+      right: runwayRight(rw, usual !== null ? `Usual ${Math.round(usual)}% by now` : `Even pace ${Math.round(even)}% by now`),
       rightBad: rw.bad,
       legend: [...(mx7 ? legendOf(mx7) : [{ name: 'This week', col: C7 }]),
-        ...(p50.length ? [{ name: 'Usual', col: HIST }, { name: `Usual range: middle half of ${full.length} weeks`, col: mix(CARD, HIST, 0.45) }] : showLast ? [{ name: 'Last week', col: HIST }] : []),
+        ...(usual7.p50.length ? [{ name: 'Usual', col: HIST }, { name: `Usual range: middle half of ${full.length} weeks`, col: mix(CARD, HIST, 0.45) }] : showLast ? [{ name: 'Last week', col: HIST }] : []),
         { name: 'Dashed: even pace', col: DIM }],
     }
     text.push(`7D ${Math.round(pctNow)}% · ${pace7.right}`)
@@ -640,8 +662,7 @@ export const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last
     type W5 = { ra: string; st: number; end: number; pts: [number, number][]; ss: Sample[]; peak: number; per1: number; sure: boolean; models: string[]; outside: number }
     const rows5 = new Map<string, LedgerRow>()
     for (const r of ledger) if (r.kind === 'five_hour' && current(r)) rows5.set(r.resetsAt, r)
-    const reads = new Map<string, Sample[]>()
-    for (const s of v.samples) if (s.kind === 'five_hour' && s.resetsAt) reads.set(s.resetsAt, [...(reads.get(s.resetsAt) ?? []), s])
+    const reads = byWindow('five_hour')
     const all: W5[] = []
     for (const ra of new Set([...rows5.keys(), ...reads.keys()])) {
       const end = Date.parse(ra) / 1000, st = end - SPAN.five_hour, r = rows5.get(ra)
@@ -732,6 +753,7 @@ export const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last
         const lm = v.limitMix?.[w.ra]
         return lm ? Object.entries(lm).map(([m, p]) => [m.toLowerCase(), p] as [string, number]).sort((a, b) => b[1] - a[1]) : []
       }
+      const leadCol = (w: W5) => { const k = sharesOf(w)[0]?.[0]; return k ? modelCol(k) : ME }
       const tipShares = (w: W5): TipLine[] => {
         const sh = sharesOf(w)
         if (!sh.length) return w.models.length ? [w.models.join(' + ')] : []
@@ -748,7 +770,7 @@ export const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last
         `<linearGradient id="wClimb" x1="0" x2="0" y1="1" y2="0"><stop offset="0" stop-color="${ME}" stop-opacity="0.2"/><stop offset="1" stop-color="${ME}" stop-opacity="1"/></linearGradient>` +
         (med ? wave('wFill', 0.8) + wave('wLine', 1) : '') + `</defs>`
       // lanes: grid and labels
-      out += [0, 50, 100].map(t => gridLine(x0, syP(t), `${t}%`)).join('')
+      out += pctGrid(x0, syP)
       if (med) {
         // normal scatter: ±10% around usual, shaded
         const yA = syV(med * 1.1), yB = syV(med * 0.9)
@@ -835,7 +857,7 @@ export const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last
           const cx = sx((a + endT) / 2)
           if (w.per1 > 0 && med) { pts.push([cx, syV(w.per1), w.sure]); dots += dot(cx, w.per1, w.sure) }
           const lines: TipLine[] = [`${stamp(w.st * 1000).replace(/ [A-Z]{2,5}$/, '')} to ${hm(w.end * 1000)}`,
-            { s: `Climbed to ${w.peak}%${w.peak >= 100 ? ' · limit reached' : ''}`, key: { col: ((k?: string) => (k ? modelCol(k) : ME))(sharesOf(w)[0]?.[0]) } },
+            { s: `Climbed to ${w.peak}%${w.peak >= 100 ? ' · limit reached' : ''}`, key: { col: leadCol(w) } },
             ...tip7(endT),
             w.per1 > 0 && med ? { s: `${fmt(w.per1)} (${usd(w.per1)}) per 1% · ${vsTxt(w.per1)}${w.sure ? '' : ' · low confidence'}`, key: { col: colOf(w.per1), kind: w.sure ? 'dot' : 'ring' } }
               : { s: w.end > nowS ? 'Window still open' : 'Too little work to size', key: { col: DIM, kind: 'ring' } },
@@ -871,7 +893,7 @@ export const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last
           const hAll = Math.max(2, (pk / 100) * laneH), bx = x + (cw - bw) / 2
           out += upBar(bx, syP(pk), bw, hAll, CARD) // masks the 7D line behind
           if (gs > 0) {
-            const parts = [...MODEL_ORDER, ...Object.keys(g).filter(k => !MODEL_ORDER.includes(k))].filter(k => (g[k] ?? 0) > 0)
+            const parts = order(g)
             let y = syP(0)
             parts.forEach((m, j) => {
               const h = hAll * (g[m]! / gs); y -= h
@@ -888,11 +910,11 @@ export const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last
           }
         })
         for (const [a, z] of hoverSpans(keys.length)) {
-          const ws = dayWins.slice(a, z + 1).flat(), name = a === z ? longDay(keys[a]!) : `${shortDay(keys[a]!)} to ${shortDay(keys[z]!)}`
+          const ws = dayWins.slice(a, z + 1).flat(), name = spanName(a, z)
           const vals = ws.filter(w => w.per1 > 0).map(w => w.per1), pk = ws.length ? Math.max(...ws.map(w => w.peak)) : 0
           const before = dayOfKey(keys[z]!).setHours(24, 0, 0, 0) / 1000 <= first
           const lines: TipLine[] = before ? [name, 'No data'] : !ws.length ? [name, 'No use'] : [name, `${ws.length} ${ws.length === 1 ? 'window' : 'windows'}`,
-            { s: `Highest climb ${pk}%`, key: { col: ((k?: string) => (k ? modelCol(k) : ME))(sharesOf(ws.find(w => w.peak === pk)!)[0]?.[0]) } },
+            { s: `Highest climb ${pk}%`, key: { col: leadCol(ws.find(w => w.peak === pk)!) } },
             ...tipShares(ws.find(w => w.peak === pk)!),
             ...tip7(Math.min(t1, dayOfKey(keys[z]!).setHours(24, 0, 0, 0) / 1000 - 1)),
             ...(vals.length && med ? [{ s: `${fmt(median(vals))} (${usd(median(vals))}) per 1% (middle) · ${vsTxt(median(vals))}`, key: { col: colOf(median(vals)), kind: 'dot' as const } },
@@ -1083,7 +1105,7 @@ export const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last
     let out = `<defs>${gradDef('rn', ME, true)}</defs>` + [0, max / 2, max].map(t => gridLine(x0, base - sy(t), tick(t))).join(''), hv = ''
     for (const [a, z] of hoverSpans(keys.length)) {
       const cx = x0 + ((a + z + 1) / 2) * sx
-      const name = a === z ? longDay(keys[a]!) : `${shortDay(keys[a]!)} to ${shortDay(keys[z]!)}`
+      const name = spanName(a, z)
       const t = totals.slice(a, z + 1).reduce((p, q) => p + q, 0)
       const r = keys.slice(a, z + 1).reduce((p, k) => p + (D[k]?.r ?? 0), 0)
       hv += hover(hitRect(x0 + a * sx, top, (z - a + 1) * sx, base - top), a === z ? crossX(cx, top, base) : `<rect x="${x0 + a * sx}" y="${top}" width="${(z - a + 1) * sx}" height="${base - top}" fill="${INK}" fill-opacity=".07"/>`,

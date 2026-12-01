@@ -12,7 +12,7 @@ import { manualText } from './manual.js'
 
 // The side pane's id.
 const PANE = 'manapool'
-const BUILD = '2026-12-01.14' // bump on each edit: the store's `loaded` key shows which build is running
+const BUILD = '2026-12-01.15' // bump on each edit: the store's `loaded` key shows which build is running
 const view = atom({ plugin: 'manapool', key: 'view' } as const, null, { shape: 'view-3' })
 const mode = atom({ plugin: 'manapool', key: 'mode' } as const, 'full', { shape: 'mode-3' })
 const lastReply = atom({ plugin: 'manapool', key: 'lastReply' } as const, null, { shape: 'last-3' })
@@ -90,6 +90,8 @@ async function chooseLook($: any, n: LookName) {
 // shortcut: "focused" is the only sign of a hidden panel seen so far (one
 // test, 2026-12-01); if a pane on screen reads focused, ▤ redraws it instead
 // of closing it.  Upgrade if the app ever reports the panel's visibility.
+// When the last reply finished: this session's own record, else the scan's.
+const lastOf = async ($: any, v: View | null) => (await read($, lastReply)) ?? (v?.session?.lastSeen ? v.session.lastSeen * 1000 : null)
 async function togglePane($: any, id: string) {
   const title = id === HPANE ? 'Mana Pool History' : 'Mana Pool'
   const other = id === HPANE ? PANE : HPANE
@@ -545,7 +547,7 @@ export const register: Register = on => {
     await $.ui.open({ id: PANE, title: 'Mana Pool' })
     dirty = true
     const v = await read($, view)
-    const last = (await read($, lastReply)) ?? (v?.session?.lastSeen ? v.session.lastSeen * 1000 : null)
+    const last = await lastOf($, v)
     if (!v || v.wins.length === 0) return { text: 'No limit data yet. Send a message first.' }
     return { text: summaryText(v, last, await $.clock.now()) }
   // A thrown error here would leave the command unanswered (the validator
@@ -641,14 +643,13 @@ export const register: Register = on => {
       )
     }
     const m = await read($, mode)
-    const last = (await read($, lastReply)) ?? (v.session?.lastSeen ? v.session.lastSeen * 1000 : null)
+    const last = await lastOf($, v)
     const now = Date.now()
     const d = derive(v, last, now)
     const wins = [d.w7, d.w5].filter(Boolean) as Win[]
     const tag = (w: Win) => (w.kind === 'five_hour' ? '5H' : '7D')
-    const lab = { size: 'footnote', dimColor: true } as any
-    const note = { size: 'footnote', dimColor: true } as any
-    const spin = (key = 'spin') => (v.refreshing ? <Box flexShrink={0}><Text {...note}>  </Text>{spinner(key)}</Box> : null)
+    const lab = { size: 'footnote', dimColor: true } as any // grey footnote text: labels and notes
+    const spin = (key = 'spin') => (v.refreshing ? <Box flexShrink={0}><Text {...lab}>  </Text>{spinner(key)}</Box> : null)
     const icon = (glyph: string, name: string, onPress: () => void) => <Button key={name} label={glyph} plain dimColor onPress={onPress} />
     const openManual = () => togglePane($, PANE)
     const openHistory = () => togglePane($, HPANE)
@@ -661,12 +662,14 @@ export const register: Register = on => {
     const tw = (s: string) => s.length * (Svg ? 0.72 : 1) // measured: 6.3 px a character at footnote size on the desktop
     const ICONS_W = 11 // the three icon buttons and the 1-cell gaps between them (about 100 px on the desktop)
 
+    // A meter's colours: the gradient's two ends and the empty track, by how full it is.
+    const meter = (frac: number) => {
+      const f = Math.max(0, Math.min(1, frac)), tip = tipOk(f * 100)
+      return { f, from: hexOk(shiftStart(tip)), to: hexOk(shiftEnd(tip)), track: mix(SURFACE, hexOk(tip), 0.24) }
+    }
     // A usage bar: rounded gradient on graphical surfaces, flat blocks in a terminal.
     const bar = (frac: number, W: number, H: number, uid: string) => {
-      const f = Math.max(0, Math.min(1, frac))
-      const tip = tipOk(f * 100)
-      const from = hexOk(shiftStart(tip)), to = hexOk(shiftEnd(tip))
-      const track = mix(SURFACE, hexOk(tip), 0.24)
+      const { f, from, to, track } = meter(frac)
       if (Svg) {
         const px = f <= 0 ? 0 : Math.max(H, f * W)
         const src = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}">` +
@@ -691,10 +694,7 @@ export const register: Register = on => {
     // text over the fill, light over the empty track: 5.5:1 or better in every
     // colour).  The terminal has no Svg: there it is the flat bar plus the number.
     const barIn = (frac: number, label: string, W: number, H: number, uid: string) => {
-      const f = Math.max(0, Math.min(1, frac))
-      const tip = tipOk(f * 100)
-      const from = hexOk(shiftStart(tip)), to = hexOk(shiftEnd(tip))
-      const track = mix(SURFACE, hexOk(tip), 0.24)
+      const { f, from, to, track } = meter(frac)
       if (!Svg) return <Box flexShrink={0}><Box width={8}>{bar(f, W, H, uid)}</Box><Text size="footnote" tabular color={tone(f * 100)}> {label}</Text></Box>
       const px = f <= 0 ? 0 : Math.max(H / 2, f * W)
       const ty = Math.round(H / 2 + 4)
@@ -838,7 +838,6 @@ export const register: Register = on => {
     // FULL
     // One text size for every row (footnote, as in Mini): labels grey, values
     // plain or coloured.  Mixed sizes made each row a different height.
-    const fn = { size: 'footnote', dimColor: true } as any
     const LABW = 14 // label column, in cells
     const Lab = (t: string) => <Box width={LABW} flexShrink={0}><Text {...lab}>{t}</Text></Box>
     const share = d.ses?.share1h
@@ -970,12 +969,12 @@ export const register: Register = on => {
                   <Box flexShrink={0}>
                     <Text {...lab}>{tag(w)}  </Text>
                     <Text size="footnote" weight="medium" tabular dimColor={!!v.refreshing} color={tone(w.pct)}>{est === w.pct ? '' : '~'}{est.toFixed(2)}%</Text>{spin(`spin-${w.kind}`)}
-                    {showPace ? <Text {...fn}>{paceS}</Text> : null}
+                    {showPace ? <Text {...lab}>{paceS}</Text> : null}
                   </Box>
                   <Box flexShrink={1} minWidth={0} justifyContent="flex-end">
                     {rw.bad
                       ? <Text size="footnote" color={RED} wrap="truncate">{rightTxt}</Text>
-                      : <Text {...fn} wrap="truncate">{rightTxt}</Text>}
+                      : <Text {...lab} wrap="truncate">{rightTxt}</Text>}
                   </Box>
                 </Box>
                 {bar(est / 100, Math.round(MW * 8.8), 12, `g${w.kind}`)}
@@ -992,11 +991,11 @@ export const register: Register = on => {
               <Text wrap="truncate">
                 <Text size="footnote" tabular>{P(d.lt.u)}</Text>
                 {/* Next turn: what the next turn here should cost (last 3 turns). */}
-                <Text {...fn}> of 5H · next {d.nextU === null ? 'unpriced' : `~${P(d.nextU)}`} · new session ~{P(d.lt.f)} (</Text>
+                <Text {...lab}> of 5H · next {d.nextU === null ? 'unpriced' : `~${P(d.nextU)}`} · new session ~{P(d.lt.f)} (</Text>
                 <Text size="footnote" tabular>{d.ratio.toFixed(1)}x</Text>
-                <Text {...fn}>) · hand-off: {d.turnsTxt(d.payback)}</Text>
+                <Text {...lab}>) · hand-off: {d.turnsTxt(d.payback)}</Text>
               </Text>
-            ) : <Text {...fn}>no finished turn yet</Text>}
+            ) : <Text {...lab}>no finished turn yet</Text>}
           </Box>
           <Box flexShrink={0} marginLeft={1}>{pill(d.cost, 'cost', false, 16, 0, true)}</Box>
         </Box>
@@ -1006,17 +1005,17 @@ export const register: Register = on => {
           <Box flexShrink={1} minWidth={0}>
             {Lab('Turns')}
             {strip()}
-            <Text {...fn} wrap="truncate">{d.ses ? `${d.ses.turnCount} turn${d.ses.turnCount === 1 ? '' : 's'} · used ${P(d.ses.since5h.units)} of 5H${share !== null && share !== undefined ? ` · ${Math.round(share * 100)}% of last hour's use` : ''}` : 'no turns yet'}</Text>
+            <Text {...lab} wrap="truncate">{d.ses ? `${d.ses.turnCount} turn${d.ses.turnCount === 1 ? '' : 's'} · used ${P(d.ses.since5h.units)} of 5H${share !== null && share !== undefined ? ` · ${Math.round(share * 100)}% of last hour's use` : ''}` : 'no turns yet'}</Text>
           </Box>
           {/* The legend keeps its size; the turn count on the left shortens instead. */}
-          <Box flexShrink={0} marginLeft={1}><Text size="footnote"><Text color={HIST}>■</Text><Text {...fn}> re-reading  </Text><Text color={ME}>■</Text><Text {...fn}> new work</Text></Text></Box>
+          <Box flexShrink={0} marginLeft={1}><Text size="footnote"><Text color={HIST}>■</Text><Text {...lab}> re-reading  </Text><Text color={ME}>■</Text><Text {...lab}> new work</Text></Text></Box>
         </Box>
 
         {/* Context: size, % used, growth and auto-compact, with the Context pill. */}
         <Box justifyContent="space-between">
           <Box flexShrink={1} minWidth={0}>
             {Lab('Context')}
-            <Text {...fn} wrap="truncate">{d.detail.why}</Text>
+            <Text {...lab} wrap="truncate">{d.detail.why}</Text>
           </Box>
           <Box flexShrink={0} marginLeft={1}>{pill(d.detail, 'detail', false, 16, 0, true)}</Box>
         </Box>
@@ -1026,7 +1025,7 @@ export const register: Register = on => {
           {Lab('Cache')}
           <Text wrap="truncate">
             <Text size="footnote" color={d.idle === null ? DIM : d.warm ? WARM : COLD}>{d.idle === null ? 'No reply yet' : d.warm ? 'Active' : d.otherModel ? 'Model changed' : 'Expired'}</Text>
-            <Text {...fn}>
+            <Text {...lab}>
               {d.idle === null ? '' : d.warm
                 ? ` · expires in ${dur(TTL_MS - d.idle)} · after that, ${d.reloadU === null ? 're-cache unpriced' : `next message costs +${P(d.reloadU)} to re-cache`}`
                 : ` · next message ${d.reloadU === null ? `re-caches ${fmt(d.ctxTok)} (unpriced)` : `costs +${P(d.reloadU)} to re-cache ${fmt(d.ctxTok)}`} · a new session caches ${fmt(d.base + d.ho.extra)}`}
@@ -1043,7 +1042,7 @@ export const register: Register = on => {
             <Text wrap="truncate">
               {!showChk ? null : chkLow
                 ? <Text size="footnote" color={RED}>1% of 5H buys {chkCmp}</Text>
-                : <Text><Text size="footnote">normal</Text><Text {...fn}> · 1% of 5H buys {chkCmp}</Text></Text>}
+                : <Text><Text size="footnote">normal</Text><Text {...lab}> · 1% of 5H buys {chkCmp}</Text></Text>}
               {(chk?.outside ?? 0) > 0 ? <Text size="footnote" color={RED}>{showChk ? ' · ' : ''}{chk!.outside}% elsewhere</Text> : null}
             </Text>
           </Box>
@@ -1084,7 +1083,7 @@ export const register: Register = on => {
     started = true
     const { Box, Text, Markdown } = $.ui.resolve(e) as any
     const v = await read($, view)
-    const last = (await read($, lastReply)) ?? (v?.session?.lastSeen ? v.session.lastSeen * 1000 : null)
+    const last = await lastOf($, v)
     const ledger = ((await $.store.get('ledger').catch(() => [])) ?? []) as LedgerRow[]
     if (!v) return <Text dimColor>Reading transcripts...</Text>
     return (

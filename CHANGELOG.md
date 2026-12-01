@@ -5,6 +5,7 @@ All notable changes to Mana Pool. Versions follow `version` in `.claude-plugin/p
 ## Unreleased
 
 - **The mod's code is split into five files.**  `hooks/register.tsx` had grown to about 2,870 lines holding the band, the History charts, the manual, the commands and the refresh logic.  The colours, the numbers, the charts and the manual text now each have a file of their own (`look.ts`, `numbers.ts`, `history.ts`, `manual.ts`), so a change to one can't break another.  Code was moved, not changed: nothing you see or any figure is different.  New tests check that a chosen colour still reaches the band and the History pane, and that the manual and the `/manapool` reply come out whole.
+- **Less repeated code.**  The 5H pace and 7D pace charts drew their usual-range band, step line, projection and "now" marker from two copies of the same code; they now share one.  The band's two meters share their colour logic, and the tests set up the History pane with one helper instead of seven copies.  Every chart was checked against the old code on real data (8 data cases, 2 colours, 3 ranges, 4 widths) and draws exactly the same.
 
 ## 0.7.21 (2026-12-01)
 
