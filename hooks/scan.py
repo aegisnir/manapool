@@ -411,7 +411,7 @@ def win_bounds(kind, resets_at):
 # 4: 5-minute cache writes priced apart (rule-3 rows priced every write as
 #    the 1-hour kind, so the same work read up to 37.5% bigger)
 # 3: exact reading times; 2 had the whole-second cutoff
-# The History pane applies the same filter (register.tsx LEDGER_RULE: keep equal).
+# The History pane applies the same filter (numbers.ts LEDGER_RULE: keep equal).
 RULE = 4
 # The rule a row's "outside" (elsewhere) count was made under.  A row from an
 # older one is rebuilt while its readings and transcripts are on disk, and
@@ -937,7 +937,7 @@ for _l in WIN.values():
 # make a window used partly in the cloud look like a smaller limit (one gap
 # shown twice, as elsewhere and as "buys less").  Rows keep the plain figure
 # (per1, pct, outside), so this is worked out where it is used, old rows too
-# (register.tsx herePts: keep equal).
+# (numbers.ts herePts: keep equal).
 def here_pts(r):
     return (r.get("pct") or 0) - (r.get("outside") or 0)
 

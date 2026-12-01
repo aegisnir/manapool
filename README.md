@@ -115,7 +115,12 @@ It reads `~/.claude/projects/**/*.jsonl` on this computer and keeps token counts
 
 ## Files
 
-- `hooks/register.tsx`: the mod (band, manual and History panes, estimates, alerts)
+- `hooks/register.tsx`: the mod's entry point: saved values, refresh logic, events, commands, and the band and pane drawing
+- `hooks/numbers.ts`: constants, formatting, and the figures behind every row (`derive`)
+- `hooks/look.ts`: colours and the nine looks
+- `hooks/history.ts`: the History pane's charts
+- `hooks/manual.ts`: the manual pane's text
+- `hooks/spinner.tsx`: the refresh spinner in a terminal
 - `hooks/scan.py`: reads the transcripts, adds up tokens, fits weights, keeps the daily history, writes the CSV export
 - `types/index.d.ts`: the mod's saved-state contract
 - `tests/test_scan.py`: tests of the scanner on synthetic transcripts. Run `python3 tests/test_scan.py`. GitHub Actions runs them on macOS, Linux and Windows on every push.

@@ -1,0 +1,311 @@
+// Mana Pool's numbers: constants, formatting, and `derive`, which works out
+// every figure the band, the /manapool reply and the alerts show.  Pure: no
+// `$`, no colours.  Imports nothing from the rest of the mod.
+
+import type { LedgerRow, Sample, Session, Turn, View, Win } from '../types'
+
+// The slash command.
+export const CMD = 'manapool'
+
+// Window lengths in seconds.  Named windows are always there; a kind read
+// from data may not be, so a lookup by name can be undefined.
+type ByKind = { readonly five_hour: number; readonly seven_day: number; readonly [kind: string]: number | undefined }
+export const SPAN: ByKind = { five_hour: 5 * 3600, seven_day: 7 * 86400 }
+// A window's totals when the scan returned none for it: zero, so the band draws.
+export const NO_TOKENS = { input: 0, output: 0, cache_write: 0, cache_read: 0, messages: 0, units: 0, listUnits: 0, models: {} }
+// The prompt cache keeps the conversation for an hour after each reply
+// (Claude Code asks for the 1-hour kind), then the next message pays to reload it.
+export const TTL_MS = 60 * 60 * 1000
+// Weakest first, Haiku to Mythos, as the chart legends (LEGEND_ORDER): the
+// Other models table, the session's per-model figures and the manual's model
+// table.  scan.py prices the same five.
+export const MODELS = ['haiku', 'sonnet', 'opus', 'fable', 'mythos']
+// Units per token at list prices (1 unit = one Sonnet 5.5 input token, $2 per
+// million): input, output, cache write, cache read.  scan.py sends the weights
+// in use (per model version, moved toward your own meter ticks as they build
+// up); this is only the fallback before the first scan.
+export const LISTW: Record<string, number[]> = {
+  mythos: [4, 20, 8, 0.1], fable: [4, 20, 8, 0.1], opus: [2, 10, 4, 0.1], sonnet: [1, 5, 2, 0.05], haiku: [0.05, 0.25, 0.1, 0.005],
+}
+// Saved per-session entries (ses:<id>, alerts:<id>) are dropped after this
+// long unused.  The whole store is capped at 4 MiB by Claude Code.
+export const KEEP_SESSION_MS = 7 * 86400e3
+export const MAX_SESSIONS = 40
+export const MAX_LEDGER = 3000
+// Ledger rows built under an older accounting rule are kept for the record but
+// left out of every chart and comparison: they priced work differently.  Must
+// equal RULE in scan.py (a test checks).
+const LEDGER_RULE = 4
+export const current = (r: LedgerRow) => (r.rule ?? 0) >= LEDGER_RULE
+// Work per 1% counts only the points the work here moved (scan.py here_pts:
+// keep equal).  The points moved elsewhere are in the meter but not in the
+// work, so leaving them in would show a window used partly in the cloud as a
+// smaller limit too.  Rows keep the plain figure, so old rows are corrected
+// here as well.  Under 3 points of work here, a window has no figure.
+export const herePts = (r: LedgerRow) => r.pct - (r.outside ?? 0)
+export const herePer1 = (r: LedgerRow) => (herePts(r) >= 3 && (r.per1 ?? 0) > 0 ? ((r.per1 as number) * r.pct) / herePts(r) : 0)
+// A runway shorter than this raises one system notification per 5H window.
+export const WALL_MS = 30 * 60 * 1000
+
+// ---------------------------------------------------------------------------
+// Formatting
+// ---------------------------------------------------------------------------
+export const fmt = (n: number) =>
+  n >= 1e9 ? `${(n / 1e9).toFixed(1)}B` : n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : `${Math.round(n)}`
+export const dur = (ms: number) => {
+  const m = Math.max(0, Math.floor(ms / 60000))
+  return m >= 1440 ? `${Math.floor(m / 1440)}d ${Math.floor((m % 1440) / 60)}h` : m >= 60 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${m}m`
+}
+export const clock = (ms: number) => new Date(ms).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', timeZoneName: 'short' })
+export const day = (ms: number) =>
+  new Date(ms).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short' })
+export const grp = (n: number) => Math.round(n).toLocaleString('en-US')
+// A share of the 5H limit: two decimals under 0.1, one above.
+export const pctTxt = (x: number) => (x < 0.005 ? '<0.01%' : x < 0.1 ? `${x.toFixed(2)}%` : x >= 100 ? `${Math.round(x)}%` : `${x.toFixed(1)}%`)
+export const cap = (k: string) => k.charAt(0).toUpperCase() + k.slice(1)
+export const keyOf = (id: string) => {
+  const m = (id || '').toLowerCase()
+  // Mythos is priced per version (5, 5.1, 5.2, as Fable); one with no listed
+  // price (Mythos Preview) stays unpriced like any unknown model (scan.py key_of).
+  return m.includes('mythos') ? (['5', '5.1', '5.2'].includes(verOf(id)) ? 'mythos' : '') : m.includes('fable') ? 'fable' : m.includes('opus') ? 'opus' : m.includes('haiku') ? 'haiku' : m.includes('sonnet') ? 'sonnet' : ''
+}
+// "claude-haiku-4-5-20251001" -> "4.5" (same rule as scan.py's ver_of)
+const verOf = (id: string) => {
+  const m = /(?:fable|mythos|opus|sonnet|haiku)-(\d{1,2})(?:-(\d{1,2}))?(?!\d)/.exec((id || '').toLowerCase())
+  return m ? m[1] + (m[2] ? `.${m[2]}` : '') : ''
+}
+export const median = (a: number[]) => {
+  if (a.length === 0) return 0
+  const s = [...a].sort((x, y) => x - y)
+  const n = s.length
+  return n % 2 ? s[(n - 1) / 2]! : (s[n / 2 - 1]! + s[n / 2]!) / 2
+}
+
+// ---------------------------------------------------------------------------
+// The numbers behind every row, worked out once from the saved view so the
+// band, the /manapool text and the alerts always agree.  Pure: no `$`.
+// ---------------------------------------------------------------------------
+export type Pill = { lvl: number; label: string; why: string }
+type Runway = { r: number; text: string; bad: boolean; leftMs: number }
+
+export const derive = (v: View, last: number | null, now: number) => {
+  const w5 = v.wins.find(w => w.kind === 'five_hour')
+  const w7 = v.wins.find(w => w.kind === 'seven_day')
+  const ses: Session | undefined = v.session
+  const W = v.weights ?? LISTW
+  // Weights for a call whose prompt is `prompt` tokens long: past a model's
+  // long-prompt threshold (Haiku 5.5 over 100k) its higher tier applies.
+  const wAt = (k: string, prompt: number) => {
+    const lg = v.long?.[k]
+    return lg && prompt > lg.over ? lg.w : (W[k] ?? LISTW[k] ?? LISTW.sonnet!)
+  }
+  const rate = v.rate ?? 0
+  const ok = rate > 0
+  const pc = (u: number) => u * rate // work units -> % of the 5H limit
+  const turns: Turn[] = ses?.turns ?? []
+  const done = turns.filter(t => !t.live)
+  const lt = done[done.length - 1]
+  // your model: the one Claude Code reports, else the one the last turn ran on.
+  // A reported model with no list price (Mythos today) stays itself: `me` is
+  // '' and every forecast priced on it reads "unpriced" instead of borrowing
+  // the price of whatever model ran before.
+  const curModel = v.model ?? ''
+  const me = keyOf(curModel) || (curModel ? '' : lt?.k || 'sonnet')
+  const curFam = me || (/claude-([a-z]+)/.exec(curModel.toLowerCase())?.[1] ?? curModel.toLowerCase())
+  const meName = cap(curFam)
+
+  // --- the meters: hundredths, pace, runway ---
+  // The meter moves in whole points.  The hundredths estimate how far toward
+  // the next point you are: list units since the last real tick over the size
+  // of the last three real ticks (in the same units).
+  const ticksOf = (w: Win) => v.samples.filter(x => x.kind === w.kind && x.resetsAt === w.resetsAt).sort((a, b) => a.at - b.at)
+  const est = (w: Win) => {
+    const L = ticksOf(w)
+    const useLu = L.length > 0 && L.every(x => typeof x.lu === 'number') && typeof w.tokens.listUnits === 'number'
+    const val = (x: Sample) => (useLu ? (x.lu as number) : (x.fresh ?? 0))
+    const cur = useLu ? (w.tokens.listUnits as number) : w.tokens.input + w.tokens.output + w.tokens.cache_write
+    const sizes: number[] = []
+    for (let i = 1; i < L.length; i++) {
+      const a = L[i - 1]!, b = L[i]!
+      const dp = b.pct - a.pct
+      if (dp > 0 && val(b) > val(a)) sizes.push((val(b) - val(a)) / dp)
+    }
+    const recent = sizes.slice(-3)
+    const per = recent.length ? recent.reduce((a, b) => a + b, 0) / recent.length : w.pct > 0 ? cur / w.pct : 0
+    const lastS = L[L.length - 1]
+    if (!per || !lastS) return w.pct
+    return w.pct + Math.min(0.99, Math.max(0, (cur - val(lastS)) / per))
+  }
+  const HORIZON: ByKind = { five_hour: 3600, seven_day: 86400 }
+  const pace = (w: Win) => { // % per hour over the last hour (5H) or day (7D) of real ticks
+    const nowS = now / 1000
+    const L = ticksOf(w)
+    if (w.kind === 'seven_day') {
+      // 7D: the meter's value 24 hours ago (the last reading at or before
+      // then: a reading holds until the next one), over the full 24 hours.
+      // Measuring from the first reading of the last 24 hours made a busy
+      // morning after time away look like a day's pace packed into a few
+      // hours (a false "runs out in 1d 8h").  A window under a day old is
+      // measured from its start, at 0%.
+      const start = w.resetsAt ? Date.parse(w.resetsAt) / 1000 - SPAN.seven_day : nowS - SPAN.seven_day
+      const from = Math.max(start, nowS - HORIZON.seven_day)
+      const before = L.filter(x => x.at <= from).pop()
+      // No reading from before then (none was taken: no session was open):
+      // the first one after stands in, which can only make the pace lower.
+      const base = from <= start ? 0 : before ? before.pct : (L.find(x => x.at > from)?.pct ?? 0)
+      const hours = (nowS - from) / 3600
+      // Under 3 hours into a window, one whole-point step reads as a day's
+      // pace (1 point in 26 minutes = 55%/day): no pace yet.  From 3 hours a
+      // single step is at most 8%/day, too little to look like running out.
+      if (hours < 3) return 0
+      return Math.max(0, (est(w) - base) / hours)
+    }
+    let i = L.findIndex(x => x.at >= nowS - (HORIZON[w.kind] ?? 0))
+    if (i < 0) i = L.length - 1
+    if (i > 0 && nowS - L[i]!.at < 360) i -= 1 // the anchor must be a few minutes old
+    const start = w.resetsAt ? Date.parse(w.resetsAt) / 1000 - (SPAN[w.kind] ?? 0) : nowS - (SPAN[w.kind] ?? 0)
+    const anchor = i >= 0 ? L[i] : null
+    const hours = (nowS - (anchor ? anchor.at : start)) / 3600
+    if (hours < 0.1) return 0
+    return Math.max(0, (est(w) - (anchor ? anchor.pct : 0)) / hours)
+  }
+  const runway = (w: Win): Runway => {
+    const r = pace(w)
+    const resetMs = w.resetsAt ? Date.parse(w.resetsAt) - now : (SPAN[w.kind] ?? 0) * 1000
+    // At 100% the limit is already reached: "runs out in 0m" said it wrong.
+    if (est(w) >= 100) return { r, text: 'limit reached', bad: true, leftMs: 0 }
+    if (r <= 0) return { r, text: 'no pace yet', bad: false, leftMs: Infinity }
+    const leftMs = ((100 - est(w)) / r) * 3600e3
+    return leftMs >= resetMs ? { r, text: 'lasts until reset', bad: false, leftMs } : { r, text: `runs out in ${dur(leftMs)}`, bad: true, leftMs }
+  }
+
+  // --- cache ---
+  // A prompt cache belongs to one model.  After a switch to another model the
+  // conversation is not cached for it, however recent the last reply was.
+  const idle = last ? now - last : null
+  // Compared by family and version ("haiku-5.5"); by family alone when either
+  // side names no version.
+  const curId = curFam + (verOf(curModel) ? `-${verOf(curModel)}` : '')
+  const cacheId = ses?.lastModel ?? curId
+  const otherModel = idle !== null && (cacheId.includes('-') && curId.includes('-') ? cacheId !== curId : cacheId.split('-')[0] !== curFam)
+  const warm = idle !== null && idle < TTL_MS && !otherModel
+  const ctxTok = v.ctx?.tokens ?? lt?.ctx ?? 0
+  // When the prompt cache is cold, the conversation is written to cache again instead of read.
+  // null = the current model is unpriced.
+  // Fast mode multiplies every price on the model it is on.  Staying on this
+  // model (reload, hand-off note, the new session's start) costs that much
+  // more; scan.py's per-turn figures already carry it.  Another model is
+  // priced at standard speed.
+  const fastX = ses?.fast && cacheId.split('-')[0] === me ? (ses.fastX ?? 2) : 1
+  const wCtx0 = me ? wAt(me, ctxTok) : null
+  const wCtx = wCtx0 ? wCtx0.map(x => x * fastX) : null
+  const reloadU = wCtx ? ctxTok * (wCtx[2]! - wCtx[3]!) : null
+
+  // --- Cost pill: token overhead, break-even and the cache clock ---
+  const base = ses?.base ?? 0
+  const ho = v.handoff ?? { extra: 15000, noteOut: 3000 }
+  const recent = done.slice(-3)
+  const ratio = lt && lt.f > 0 ? lt.u / lt.f : 0
+  const rMed = recent.length ? median(recent.map(t => (t.f > 0 ? t.u / t.f : 1))) : 0
+  const save = recent.length ? median(recent.map(t => t.u - t.f)) : 0
+  // a hand-off costs once: writing the note here, then the new session storing
+  // its starting context (system prompt, tools, note, a few files) in its cache
+  // (the note is written on the current model: unknown when it is unpriced)
+  const noteU = wCtx ? ho.noteOut * wCtx[1]! : null
+  const oneTimeU = noteU !== null ? noteU + (base + ho.extra) * wAt(me, base + ho.extra)[2]! * fastX : null
+  const payback = oneTimeU !== null && save > 0 ? oneTimeU / save : Infinity
+  const histShare = lt && lt.u > 0 ? lt.h / lt.u : 0
+  const turnsTxt = (n: number) => (!me ? 'unpriced' : n === Infinity ? 'no savings yet' : n < 1 ? 'pays back in under a turn' : `pays back in ~${Math.round(n)} turn${Math.round(n) === 1 ? '' : 's'}`)
+  let cost: Pill
+  const costWhy = `turns cost ${rMed.toFixed(1)}x a new session · hand-off ${turnsTxt(payback)}`
+  if (!me) cost = { lvl: 0, label: 'Unpriced', why: `${meName} has no list price yet` }
+  else if (!lt) cost = { lvl: 0, label: 'Keep going', why: 'no finished turn yet' }
+  else if (payback <= 2 && rMed >= 2.5) cost = { lvl: 3, label: 'Hand off', why: costWhy }
+  else if (payback <= 5 && rMed >= 1.5) cost = { lvl: 2, label: 'Consider handoff', why: costWhy }
+  else if (idle !== null && !warm && rMed >= 1.3) cost = { lvl: 1, label: 'Good moment to switch', why: 'the prompt cache expired, so the next message here rewrites the whole conversation to cache anyway' }
+  else cost = { lvl: 0, label: 'Keep going', why: costWhy }
+
+  // --- Context pill (how long the session is getting): context fill, auto-compact, turn count ---
+  const win = v.ctx?.window ?? 0
+  const pctFull = v.ctx?.percent ?? (win > 0 ? (ctxTok / win) * 100 : 0)
+  const compactAt = v.compactAt ?? 0
+  const grow = ses?.grow ?? 0
+  const turnsLeft = compactAt > 0 && grow > 0 ? Math.max(0, (compactAt - ctxTok) / grow) : null
+  // Auto-compacts only: a /compact you ran yourself is a choice, not a warning.
+  const comp = ses?.compactions ?? 0
+  const sumTxt = comp > 0 ? `auto-compacted ${comp === 1 ? 'once' : `${comp} times`}`
+    : turnsLeft !== null ? `auto-compact in ~${Math.max(0, Math.round(turnsLeft))} turns`
+    : compactAt > 0 ? `auto-compact at ${fmt(compactAt)}` : ''
+  const detailWhy = [`${fmt(ctxTok)}`, win > 0 ? `${Math.round(pctFull)}% used` : '', grow > 0 ? `grows ~${fmt(grow)} a turn` : '', sumTxt].filter(Boolean).join(' · ')
+  let detail: Pill
+  if (comp > 0 || (turnsLeft !== null && turnsLeft <= 2)) detail = { lvl: 3, label: 'Hand off', why: detailWhy }
+  else if (pctFull >= 50 || (turnsLeft !== null && turnsLeft <= 5)) detail = { lvl: 2, label: 'Getting long', why: detailWhy }
+  else detail = { lvl: 0, label: 'Fine', why: detailWhy }
+  const worst = detail.lvl > cost.lvl ? detail : cost
+
+  // --- switching models: here (reload this conversation on the other model)
+  // or a new session with a hand-off note; both one-time costs ---
+  // Next turn on your model: the median of your last 3 finished turns, each
+  // re-priced on the model you are on NOW (they may have run on another), plus
+  // re-caching the conversation once when the cache is cold (expired, or
+  // made by another model).
+  const fin = done.slice(-3)
+  const nextU = !me ? null : fin.length ? median(fin.map(t => t.on?.[me] ?? t.u)) + (idle !== null && !warm ? (reloadU ?? 0) : 0) : 0
+  // Per-turn cost on model k: your last 3 turns re-priced on k, either as they
+  // ran here (old conversation re-read) or as they would run in a new session
+  // after a hand-off (scan.py's `on` and `onf`).
+  const perTurn = (k: string, fresh: boolean) =>
+    fin.length ? pc(median(fin.map(t => ((fresh ? t.onf : t.on) ?? {})[k] ?? 0))) : 0
+  // Two ways to another model, each a one-time cost plus a per-turn cost.
+  // switch now: this session changes model, so the whole conversation is
+  // cached on the new model once.  hand off: write a note here, start a new
+  // session on that model, which caches only its small start.
+  // The cheaper path is the one with the lower cost over the next 5 turns.
+  const HORIZON_TURNS = 5
+  const switchRows = MODELS.filter(k => k !== me).map(k => {
+    const nowOnce = pc(ctxTok * wAt(k, ctxTok)[2]!)
+    const nowTurn = perTurn(k, false)
+    // null when the current model is unpriced (its note-writing cost is unknown)
+    const hoOnce = noteU !== null ? pc(noteU + (base + ho.extra) * wAt(k, base + ho.extra)[2]!) : null
+    const hoTurn = perTurn(k, true)
+    const nowTotal = nowOnce + HORIZON_TURNS * nowTurn
+    const hoTotal = hoOnce !== null ? hoOnce + HORIZON_TURNS * hoTurn : null
+    // no pick when the two cannot be compared
+    const pick = hoTotal === null ? '' : nowTotal < 0.05 && hoTotal < 0.05 ? 'tiny' : hoTotal < nowTotal ? 'handoff' : 'now'
+    return { k, nowOnce, nowTurn, hoOnce, hoTurn, pick }
+  })
+
+  // --- this session ---
+  const sesPct = ses ? pc(ses.since5h.units) : 0
+  const allOn = MODELS.map(k => ({ k, pct: ses ? pc(ses.allOn[k] ?? 0) : 0 }))
+
+  return {
+    w5, w7, ses, me, meName, ok, pc, rate, turns, lt, est, pace, runway, idle, warm, otherModel, ctxTok, reloadU, base, ho,
+    ratio, rMed, payback, histShare, turnsTxt, cost, detail, worst, pctFull, compactAt, grow, turnsLeft,
+    switchRows, sesPct, allOn, oneTimeU, nextU, fin,
+  }
+}
+
+// ---------------------------------------------------------------------------
+// The plain-text summary (/manapool): runway and the pills first, so it reads
+// well on a phone over Remote Control.
+// ---------------------------------------------------------------------------
+export const summaryText = (v: View, last: number | null, now: number): string => {
+  const d = derive(v, last, now)
+  const L: string[] = []
+  for (const w of [d.w5, d.w7]) {
+    if (!w) continue
+    const rw = d.runway(w)
+    L.push(`${w.kind === 'five_hour' ? '5H' : '7D'}  ${d.est(w).toFixed(1)}%  ${rw.text}${w.resetsAt ? `  (resets ${w.kind === 'five_hour' ? clock(Date.parse(w.resetsAt)) : day(Date.parse(w.resetsAt))})` : ''}`)
+  }
+  // Points of 5H moved with no work here behind them (scan.py elsewhere_ticks).
+  const else5 = v.check?.outside ?? 0
+  if (else5 > 0) L.push(`Elsewhere  ${else5}% of 5H  (cloud, claude.ai, phone or another computer)`)
+  L.push(`Cost: ${d.cost.label}  (${d.cost.why})`)
+  L.push(`Context: ${d.detail.label}  (${d.detail.why})`)
+  if (d.lt && d.ok) L.push(`Last turn ${pctTxt(d.pc(d.lt.u))} of 5H · in a new session ~${pctTxt(d.pc(d.lt.f))} (${d.ratio.toFixed(1)}x) · ${Math.round(d.histShare * 100)}% re-reading the conversation`)
+  if (d.ses && d.ok) L.push(`This session used ${pctTxt(d.sesPct)} of 5H · ${d.ses.turnCount} turns${d.ses.share1h !== null ? ` · ${Math.round(d.ses.share1h * 100)}% of last hour's use` : ''}`)
+  if (d.idle !== null) L.push(`Prompt cache ${d.warm ? `active, expires in ${dur(TTL_MS - d.idle)}` : d.otherModel ? 'cold (model changed)' : 'expired'}`)
+  return L.join('\n')
+}
+export const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')

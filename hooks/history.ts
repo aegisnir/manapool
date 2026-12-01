@@ -1,0 +1,1111 @@
+// The History pane's charts.  Each chart is one SVG string.  Pure: no `$`.
+// `HW` (chart width) lives here because historyView changes it while drawing.
+
+import type { ByTimeCell, LedgerRow, Sample, View } from '../types'
+import { LISTW, SPAN, cap, current, derive, dur, esc, fmt, herePer1, herePts, keyOf, median, pctTxt } from './numbers.js'
+import { CARD, DIM, DOWN, EMPTY, GRID, HIST, HOVER_CSS, INK, ME, RED, SEVEN, TILE, UP, hexOk, mix, rgb, shiftEnd, shiftStart, tipOk } from './look.js'
+import type { Ok } from './look.js'
+
+// ---------------------------------------------------------------------------
+// History pane.  Charts from the daily history (scan.py keeps it in
+// history.json), the tick log and the ledger.  Each chart is one SVG string,
+// drawn on its own dark card so it reads the same in any app theme.
+// Pure: no `$`.
+// ---------------------------------------------------------------------------
+type HistDay = { m: Record<string, number>; p: Record<string, number>; h: number[]; r: number; n: number; e?: number; s?: number; es?: number }
+// One colour per model, fixed: a colour follows its model, never its rank.
+// Checked as a set of six on every pair against the card (#262626) with the
+// dataviz validator: colour-blind dE >= 10.8, normal vision dE >= 20.
+const MODEL_COL: Record<string, string> = {
+  opus: '#8d7cd5', sonnet: '#a8ceff', fable: '#eac75e', mythos: '#d17746', haiku: '#16b09b', other: '#5f5f5f',
+}
+const MODEL_ORDER = ['opus', 'sonnet', 'fable', 'mythos', 'haiku', 'other'] // bottom of a stack first
+// Legends list models by strength, weakest on the left (scan.py's MODELS,
+// reversed), so a model's key is always in the same place.  Stacks keep
+// MODEL_ORDER: the colours were checked as neighbours in that order.
+const LEGEND_ORDER = ['haiku', 'sonnet', 'opus', 'fable', 'mythos', 'other']
+const byStrength = (a: string, b: string) => {
+  const r = (k: string) => { const i = LEGEND_ORDER.indexOf(k); return i < 0 ? LEGEND_ORDER.length : i }
+  return r(a) - r(b)
+}
+// Chart width inside its card.  Set by historyView from the pane's width, so
+// every chart is drawn at its real size (crisp labels, aligned edges).
+let HW = 408
+const FONT = `font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif"`
+const pad2 = (n: number) => String(n).padStart(2, '0')
+const keyOfDay = (d: Date) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`
+const dayOfKey = (k: string) => new Date(`${k}T12:00:00`)
+const shortDay = (k: string) => dayOfKey(k).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
+const WEEK = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
+const hourTxt = (h: number) => (h === 0 ? '12 AM' : h === 12 ? '12 PM' : h > 12 ? `${h - 12} PM` : `${h} AM`)
+const quant = (a: number[], q: number) => {
+  if (a.length === 0) return 0
+  const s = [...a].sort((x, y) => x - y)
+  const i = (s.length - 1) * q, lo = Math.floor(i), hi = Math.ceil(i)
+  return s[lo]! + (s[hi]! - s[lo]!) * (i - lo)
+}
+// A round axis top: 1, 2, 2.5 or 5 times a power of ten.
+const niceMax = (x: number) => {
+  if (!(x > 0)) return 1
+  const p = 10 ** Math.floor(Math.log10(x))
+  for (const m of [1, 2, 2.5, 5, 10]) if (m * p >= x) return m * p
+  return 10 * p
+}
+// hex -> OKLCH, the inverse of hexOk (same published matrices)
+const okOf = (hex: string): Ok => {
+  const lin = (c: number) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4)
+  const [r = 0, g = 0, b = 0] = rgb(hex).map(v => lin(v / 255))
+  const l = Math.cbrt(0.4122214708 * r + 0.5363329551 * g + 0.0514459929 * b)
+  const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b)
+  const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b)
+  const L = 0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s
+  const A = 1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s
+  const B = 0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s
+  return [L, Math.hypot(A, B), (Math.atan2(B, A) * 180) / Math.PI]
+}
+// The band's gradient on any colour: a deeper, slightly hue-turned base
+// running to a lighter tip.  Vertical bars grow upward, so their base is the bottom.
+const gradDef = (id: string, hex: string, vertical: boolean) => {
+  const o = okOf(hex)
+  const dir = vertical ? 'x1="0" x2="0" y1="1" y2="0"' : 'x1="0" x2="1" y1="0" y2="0"'
+  return `<linearGradient id="${id}" ${dir}><stop offset="0" stop-color="${hexOk(shiftStart(o))}"/><stop offset="1" stop-color="${hexOk(shiftEnd(o))}"/></linearGradient>`
+}
+// Numbers are cut to one decimal (attribute values only, never text): a
+// chart with a hover target per cell runs close to the 131,072-character
+// limit an Svg may have, and a tenth of a pixel is finer than any screen.
+const trim = (body: string) => body.replace(/="([^"]*)"/g, (_m, v: string) => `="${v.replace(/(\d\.\d)\d+/g, '$1')}"`)
+const svgDoc = (h: number, body: string) =>
+  `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${HW + 16} ${h + 16}" width="${HW + 16}" height="${h + 16}">${HOVER_CSS}` +
+  `<rect width="${HW + 16}" height="${h + 16}" rx="10" fill="${CARD}"/><g transform="translate(8 8)" ${FONT} font-size="10">${trim(body)}</g></svg>`
+// Work units as Opus dollars at list price: 1 unit is $2 per million tokens
+// (scan.py), and the 5H windows figures are weighed to the Opus ruler.  Not
+// what a subscription costs; what the same work would cost through the API.
+const usd = (n: number) => `$${(n / 5e5).toFixed(2)}`
+const label = (x: number, y: number, s: string, anchor = 'start', col = DIM) =>
+  `<text x="${x}" y="${y}" text-anchor="${anchor}" fill="${col}">${esc(s)}</text>`
+// A tooltip beside the point (x, y): the first line in ink, the rest dim.  It
+// flips to the left near the right edge and stays inside the chart's height h
+// (the frame clips anything outside).  Width is estimated from the text, as
+// SVG cannot measure it without a script.
+// A line may carry a colour key: a small square (or dash, dot, ring) in the
+// colour of the mark it names, so the tooltip says which line is which.
+type TipKey = { col: string; kind?: 'sq' | 'dash' | 'dot' | 'ring' | 'band' }
+type TipLine = string | { s: string; key: TipKey }
+const tipText = (l: TipLine) => (typeof l === 'string' ? l : l.s)
+const keyMark = (x: number, y: number, k: TipKey) =>
+  k.kind === 'dash' ? `<line x1="${x}" x2="${x + 8}" y1="${y}" y2="${y}" stroke="${k.col}" stroke-width="2" stroke-dasharray="3 2"/>`
+  : k.kind === 'dot' ? `<circle cx="${x + 4}" cy="${y}" r="3.5" fill="${k.col}"/>`
+  : k.kind === 'ring' ? `<circle cx="${x + 4}" cy="${y}" r="3" fill="none" stroke="${k.col}" stroke-width="1.5"/>`
+  : `<rect x="${x}" y="${y - 4}" width="8" height="8" rx="2" fill="${k.col}"${k.kind === 'band' ? ' fill-opacity=".45"' : ''}/>`
+const tipBox = (x: number, y: number, h: number, lines: TipLine[]) => {
+  const keyed = lines.some(l => typeof l !== 'string')
+  const w = Math.max(...lines.map(l => tipText(l).length)) * 5.7 + 16 + (keyed ? 14 : 0), th = lines.length * 13 + 7
+  let tx = x + 10
+  if (tx + w > HW) tx = x - 10 - w
+  tx = Math.max(-6, tx)
+  const ty = Math.max(-6, Math.min(y, h - th + 6))
+  // One text element, a line per tspan; colours come from the classes in HOVER_CSS.
+  // A keyed line starts 14 px in, after its colour key.
+  const ix = (l: TipLine) => tx + 8 + (typeof l === 'string' ? 0 : 14)
+  return `<rect x="${tx}" y="${ty}" width="${w}" height="${th}" rx="5" class="b"/>` +
+    lines.map((l, i) => (typeof l === 'string' ? '' : keyMark(tx + 8, ty + 11.5 + i * 13, l.key))).join('') +
+    `<text x="${ix(lines[0]!)}" y="${ty + 15}">` +
+    lines.map((l, i) => `<tspan${i ? ` x="${ix(l)}" dy="13"` : ''} class="${i ? 'd' : 'i'}">${esc(tipText(l))}</tspan>`).join('') + `</text>`
+}
+// One hover group: `hit` is the invisible area, `marks` (crosshair, ring,
+// outline) and `tip` show while the pointer is over it.  The hidden state is
+// also an attribute, so a surface that drops the <style> block (or draws the
+// chart as a plain image) shows no stray tooltips; the CSS rule outranks it
+// on hover.
+const hover = (hit: string, marks: string, tip: string) => `<g class="h">${hit}<g class="hv" opacity="0">${marks}${tip}</g></g>`
+const hitRect = (x: number, y: number, w: number, h: number) =>
+  `<rect x="${x}" y="${y}" width="${Math.max(1, w)}" height="${Math.max(1, h)}" fill="transparent"/>`
+const crossX = (x: number, y0: number, y1: number) =>
+  `<line x1="${x}" x2="${x}" y1="${y0}" y2="${y1}" class="x"/>`
+const ring = (x: number, y: number, col = INK) =>
+  col === INK ? `<circle cx="${x}" cy="${y}" r="5.5" class="o"/>` : `<circle cx="${x}" cy="${y}" r="5.5" fill="none" stroke="${col}" stroke-width="1.5"/>`
+// Hover targets for a run of n daily bars, as [first, last] index pairs:
+// one per day, or one per week (counted back from today) past 45 days.  At
+// 90 days a bar is about 4 px wide, too thin to aim at, and a tooltip per
+// day doubles the chart's size (see HOVER_CSS).
+const hoverSpans = (n: number) => {
+  const size = n > 45 ? 7 : 1, out: [number, number][] = []
+  for (let e = n - 1; e >= 0; e -= size) out.unshift([Math.max(0, e - size + 1), e])
+  return out
+}
+// A moment for a tooltip: "Sat, Nov 14, 11:00 AM EST" (the computer's own time zone).
+const stamp = (ms: number) =>
+  new Date(ms).toLocaleString('en-US', { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short' })
+const hm = (ms: number) => new Date(ms).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', timeZoneName: 'short' })
+const longDay = (k: string) => dayOfKey(k).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })
+// A two-line axis label: the weekday (or hour) on top, its date (or clock
+// time) under it.  y is the lower line.  Times are the computer's own zone.
+const AXIS2 = 12 // the extra height a chart gives its second axis line
+const tick2 = (x: number, y: number, a: string, b: string, anchor = 'middle') => label(x, y - AXIS2, a, anchor) + label(x, y, b, anchor)
+const dayTick = (x: number, y: number, ms: number, anchor = 'middle') => {
+  const d = new Date(ms)
+  return tick2(x, y, d.toLocaleDateString('en-US', { weekday: 'short' }), d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }), anchor)
+}
+const gridLine = (x0: number, y: number, s: string) =>
+  `<line x1="${x0}" x2="${HW}" y1="${y}" y2="${y}" stroke="${GRID}"/>${label(x0 - 4, y + 3, s, 'end')}`
+// A bar grown up from the baseline: top corners rounded, bottom flat.
+const upBar = (x: number, y: number, w: number, h: number, fill: string, op = 1) => {
+  const r = Math.min(3, w / 2, h)
+  return `<path d="M${x},${y + h} V${y + r} Q${x},${y} ${x + r},${y} H${x + w - r} Q${x + w},${y} ${x + w},${y + r} V${y + h} Z" fill="${fill}"${op < 1 ? ` fill-opacity="${op}"` : ''}/>`
+}
+// A bar grown right from the axis: only its data end rounded.
+const rightBar = (x: number, y: number, w: number, h: number, fill: string) => {
+  const r = Math.min(4, h / 2, w)
+  return `<path d="M${x},${y} H${x + w - r} Q${x + w},${y} ${x + w},${y + r} V${y + h - r} Q${x + w},${y + h} ${x + w - r},${y + h} H${x} Z" fill="${fill}"/>`
+}
+
+export type HistRange = 7 | 30 | 90
+export type Chart = { svg: string; alt: string; right?: string; rightBad?: boolean; legend?: { name: string; col: string; glyph?: string }[]; note?: string }
+type HistView = {
+  ok: boolean; full: boolean; unit: string
+  tiles: { svg: string; alt: string } | null
+  daily: Chart | null; pace: Chart | null; pace7: Chart | null; windows: Chart | null; byTime: Chart | null
+  projects: Chart | null; hours: Chart | null; reread: Chart | null
+  text: string[]  // the same, as plain lines, for a surface without Svg
+}
+
+export const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last: number | null, now: number, width = 424): HistView => {
+  HW = Math.max(300, Math.min(1100, Math.floor(width))) - 16 // the card adds 8 px each side
+  const hist = v.history
+  const w7 = v.wins.find(w => w.kind === 'seven_day')
+  const w5 = v.wins.find(w => w.kind === 'five_hour')
+  // history.json keeps plain list-price units (a fixed yardstick).  The 7D
+  // meter weighs models like 5H does (Fable ~2x Opus per list unit), so at
+  // list prices a Fable day showed at about half its real share of 7D.  Each
+  // day is weighed here at the measured model weights (the same as the band's
+  // costs): model bars by their own weight, and the day's project, hour and
+  // re-reading figures by the day's mix.  Elsewhere has no model; it takes
+  // the current 7D window's mix (f7).
+  const MMw = v.fit?.MM ?? {}
+  const wOf = (name: string) => MMw[name] ?? 1
+  const f7 = w7 && (w7.tokens.listUnits ?? 0) > 0 && w7.tokens.units > 0 ? w7.tokens.units / (w7.tokens.listUnits as number) : 1
+  const D: Record<string, HistDay> = {}
+  for (const [k, b] of Object.entries(hist?.days ?? {})) {
+    const m: Record<string, number> = {}
+    let lu = 0, wu = 0
+    for (const [n, u] of Object.entries(b.m)) { m[n] = u * wOf(n); lu += u; wu += m[n]! }
+    const rr = lu > 0 ? wu / lu : 1
+    const p: Record<string, number> = {}
+    for (const [n, u] of Object.entries(b.p)) p[n] = u * rr
+    D[k] = { ...b, m, p, h: b.h.map(u => u * rr), r: b.r * rr, ...(b.e !== undefined ? { e: b.e * f7 } : {}) }
+  }
+  const today = new Date(now)
+  const keys: string[] = []
+  for (let i = range - 1; i >= 0; i--) keys.push(keyOfDay(new Date(today.getFullYear(), today.getMonth(), today.getDate() - i)))
+  const dayTotal = (b?: HistDay) => (b ? Object.values(b.m).reduce((a, x) => a + x, 0) : 0)
+
+  // Work units -> % of the 7D limit: the current 7D window's highest reading
+  // (its units over its percent, weighed by the window's model mix f7), else
+  // the ledger's finished 7D windows.
+  const tick7 = v.samples.filter(s => s.kind === 'seven_day' && (s.lu ?? 0) > 0 && s.pct >= 3 && (!w7 || s.resetsAt === w7.resetsAt))
+    .sort((a, b) => b.pct - a.pct)[0]
+  const led7 = ledger.filter(r => r.kind === 'seven_day' && herePer1(r) > 0 && current(r)).map(herePer1)
+  // The reading's units are work here only, but its percent also holds use
+  // elsewhere.  Add this 7D window's elsewhere units (by day, from its start
+  // day), or the bars here alone would fill the meter and the hatch would
+  // stack past it: the same gap shown twice.
+  const w7start = w7?.resetsAt ? Date.parse(w7.resetsAt) - 7 * 86400e3 : 0
+  const e7 = w7start ? Object.entries(D).filter(([k]) => dayOfKey(k).getTime() >= new Date(w7start).setHours(0, 0, 0, 0)).reduce((a, [, b]) => a + (b.e ?? 0), 0) : 0
+  const per7 = tick7 ? ((tick7.lu as number) * f7 + e7) / tick7.pct : led7.length ? median(led7) * f7 : 0
+  const unit = per7 > 0 ? '% of 7D' : 'work units'
+  const val = (u: number) => (per7 > 0 ? u / per7 : u)
+  const valTxt = (u: number) => (per7 > 0 ? pctTxt(val(u)) : fmt(u))
+  const tick = (x: number) => (per7 > 0 ? `${+x.toFixed(1)}%` : fmt(x))
+  const d = derive(v, last, now)
+  const text: string[] = []
+
+  // --- tiles: 7D used (with the band's gradient meter), per day left, re-reading ---
+  let tiles: HistView['tiles'] = null
+  {
+    const tw = (HW - 16) / 3, th = 72
+    // One tile: caption, big value, footnote.  `extra` draws between value and footnote.
+    const box = (i: number, k: string, val_: string, sub: string, extra = '') => {
+      const x = i * (tw + 8)
+      return `<rect x="${x}" y="0" width="${tw}" height="${th}" rx="8" fill="${TILE}"/>` +
+        label(x + 10, 16, k) + `<text x="${x + 10}" y="37" fill="${INK}" font-size="18" font-weight="600">${esc(val_)}</text>` +
+        extra + label(x + 10, 63, sub)
+    }
+    const pct7 = w7 ? d.est(w7) : 0
+    const resetMs = w7?.resetsAt ? Date.parse(w7.resetsAt) - now : 0
+    const daysLeft = resetMs / 86400e3
+    const tip = tipOk(pct7)
+    const mw = tw - 20, mx = 10, mf = Math.max(0, Math.min(1, pct7 / 100)) * mw
+    const meter = `<defs><linearGradient id="t7" x1="0" x2="1" y1="0" y2="0"><stop offset="0" stop-color="${hexOk(shiftStart(tip))}"/><stop offset="1" stop-color="${hexOk(shiftEnd(tip))}"/></linearGradient></defs>` +
+      `<rect x="${mx}" y="44" width="${mw}" height="4" rx="2" fill="${mix(CARD, hexOk(tip), 0.24)}"/>` +
+      (mf > 0 ? `<rect x="${mx}" y="44" width="${Math.max(4, mf)}" height="4" rx="2" fill="url(#t7)"/>` : '')
+    const resetTxt = w7?.resetsAt ? new Date(Date.parse(w7.resetsAt)).toLocaleString('en-US', { weekday: 'short', hour: 'numeric', minute: '2-digit' }) : ''
+    const leftPct = Math.max(0, 100 - pct7)
+    const perDay = daysLeft >= 1 ? leftPct / daysLeft : leftPct
+    const wk = keys.slice(-7).map(k => D[k]).filter(Boolean) as HistDay[]
+    const wkTot = wk.reduce((a, b) => a + dayTotal(b), 0), wkR = wk.reduce((a, b) => a + b.r, 0)
+    const rr = wkTot > 0 ? wkR / wkTot : 0
+    if (w7) {
+      const body = box(0, '7D used', `${Math.round(pct7)}%`, resetTxt ? `Resets ${resetTxt}` : '', meter) +
+        box(1, 'Per day left', `~${perDay < 10 ? perDay.toFixed(1) : Math.round(perDay)}%`, daysLeft >= 1 ? `${daysLeft.toFixed(1)} days to reset` : 'until reset') +
+        box(2, 'Re-reading', `${Math.round(rr * 100)}%`, 'of work, 7 days')
+      tiles = { svg: svgDoc(th, body), alt: `7D used ${Math.round(pct7)}%, about ${perDay.toFixed(1)}% per day left, ${Math.round(rr * 100)}% re-reading` }
+      text.push(`7D ${Math.round(pct7)}% · ~${perDay.toFixed(1)}% per day left · re-reading ${Math.round(rr * 100)}%`)
+    }
+  }
+
+  // --- Daily: stacked bars by model ---
+  let daily: Chart | null = null
+  const present = MODEL_ORDER.filter(m => keys.some(k => (D[k]?.m[m] ?? 0) > 0))
+  {
+    // 7D: every day labelled with its weekday and date; 30D and 90D: a date every few days
+    const two = keys.length <= 7
+    const H = 132 + (two ? AXIS2 : 0), x0 = 34, top = 12, base = H - 16 - (two ? AXIS2 : 0)
+    const totals = keys.map(k => dayTotal(D[k]))
+    // Elsewhere (scan.py elsewhere_ticks): meter movement with no work on this
+    // computer behind it.  Hatched on top of the day's bar, so it reads as not
+    // a model, and its legend entry names it (identity never by colour alone).
+    const elsew = keys.map(k => D[k]?.e ?? 0)
+    const anyElse = elsew.some(e => e > 0)
+    const tall = totals.map((t, i) => t + elsew[i]!)
+    const max = niceMax(val(Math.max(...tall, 0)) * 1.08)
+    const sy = (x: number) => base - (x / max) * (base - top)
+    const sx = (HW - x0) / keys.length, gap = sx > 6 ? 2 : 1, bw = Math.max(1, sx - gap)
+    let out = `<defs>${present.map(m => gradDef(`d${m}`, MODEL_COL[m]!, true)).join('')}` +
+      `<pattern id="dElse" width="4" height="4" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">` +
+      `<rect width="4" height="4" fill="${CARD}"/><line x1="0" y1="0" x2="0" y2="4" stroke="${DIM}" stroke-width="1.5"/></pattern></defs>`
+    out += [0, max / 2, max].map(t => gridLine(x0, sy(t), tick(t))).join('')
+    let peak = -1, hv = ''
+    tall.forEach((t, i) => { if (t > 0 && (peak < 0 || t > tall[peak]!)) peak = i })
+    keys.forEach((k, i) => {
+      const b = D[k]
+      const x = x0 + i * sx + gap / 2
+      const parts = present.map(m => [m, b?.m[m] ?? 0] as const).filter(p => p[1] > 0)
+      let y = base, segs = ''
+      const e = elsew[i]!
+      parts.forEach(([m, u], j) => {
+        const h = (val(u) / max) * (base - top)
+        y -= h
+        const isTop = j === parts.length - 1 && !(e > 0)
+        // a 1px surface gap between stacked segments
+        segs += isTop ? upBar(x, y, bw, Math.max(0.5, h - (j > 0 ? 1 : 0)), `url(#d${m})`)
+          : `<rect x="${x}" y="${y + 1}" width="${bw}" height="${Math.max(0.5, h - 1)}" fill="url(#d${m})"/>`
+      })
+      if (e > 0) {
+        // at least 2.5 px tall, so a small amount still shows its hatching
+        const h = Math.max(2.5, (val(e) / max) * (base - top))
+        y -= h
+        segs += upBar(x, y, bw, Math.max(0.5, h - (parts.length ? 1 : 0)), 'url(#dElse)')
+      }
+      out += segs
+    })
+    // hover: the whole column (or week, see hoverSpans), so a thin or empty
+    // day is easy to point at
+    for (const [a, z] of hoverSpans(keys.length)) {
+      const cx = x0 + ((a + z + 1) / 2) * sx
+      const name = a === z ? longDay(keys[a]!) : `${shortDay(keys[a]!)} to ${shortDay(keys[z]!)}`
+      const sum = totals.slice(a, z + 1).reduce((p, q) => p + q, 0)
+      const parts = present.map(m => [m, keys.slice(a, z + 1).reduce((p, k) => p + (D[k]?.m[m] ?? 0), 0)] as const).filter(q => q[1] > 0)
+      const calls = keys.slice(a, z + 1).reduce((p, k) => p + (D[k]?.n ?? 0), 0)
+      const es = elsew.slice(a, z + 1).reduce((p, q) => p + q, 0)
+      // Elsewhere only shows between two meter readings, so a day with none
+      // (no session open here, or before Mana Pool kept readings) is "not
+      // measured", never a quiet zero.  A day that caught use from while no
+      // session was open says since when (scan.py "es").
+      const unmeasured = keys.slice(a, z + 1).filter(k => !((D[k]?.s ?? 0) > 0)).length
+      const since = a === z && D[keys[a]!]?.es ? ` since ${new Date(D[keys[a]!]!.es! * 1000).toLocaleDateString('en-US', { weekday: 'short' })}` : ''
+      const elseLine = [...(es > 0 ? [`Elsewhere ${valTxt(es)}${since}`] : []),
+        ...(unmeasured === z - a + 1 ? ['Elsewhere not measured'] : unmeasured > 0 ? [`Elsewhere not measured on ${unmeasured} ${unmeasured === 1 ? 'day' : 'days'}`] : [])]
+      hv += hover(hitRect(x0 + a * sx, top, (z - a + 1) * sx, base - top), a === z ? crossX(cx, top, base) : `<rect x="${x0 + a * sx}" y="${top}" width="${(z - a + 1) * sx}" height="${base - top}" fill="${INK}" fill-opacity=".07"/>`,
+        tipBox(cx, top, H, sum + es > 0 ? [name, `${valTxt(sum + es)}${per7 > 0 && sum > 0 ? ` · ${fmt(sum)} units here` : ''}`,
+          ...[...parts].reverse().map(([m, u]) => `${cap(m)} ${valTxt(u)}`), ...elseLine, `${calls} calls`] : [name, 'No work here', ...elseLine]))
+    }
+    if (peak >= 0) out += label(x0 + peak * sx + sx / 2, sy(val(tall[peak]!)) - 4, valTxt(tall[peak]!).replace('~', ''), 'middle', INK)
+    const every = two ? 1 : Math.ceil(keys.length / 5)
+    keys.forEach((k, i) => {
+      if ((keys.length - 1 - i) % every) return
+      const x = x0 + i * sx + sx / 2
+      out += two ? dayTick(x, H - 2, dayOfKey(k).getTime()) : label(x, H - 2, shortDay(k), 'middle')
+    })
+    out += hv
+    const sum = totals.reduce((a, b) => a + b, 0)
+    const esum = elsew.reduce((a, b) => a + b, 0)
+    daily = {
+      svg: svgDoc(H, out), alt: `Daily work over ${range} days, ${valTxt(sum)} in all${esum > 0 ? `, plus ${valTxt(esum)} elsewhere` : ''}`,
+      right: unit === '% of 7D' ? '% of 7D per day' : 'work units per day',
+      legend: [...[...present].sort(byStrength).map(m => ({ name: cap(m), col: MODEL_COL[m]! })), ...(anyElse ? [{ name: 'Elsewhere', col: DIM, glyph: '▨' }] : [])],
+    }
+    text.push(`Daily (${range}D): ${keys.slice(-7).map(k => `${shortDay(k)} ${valTxt(dayTotal(D[k]))}`).join(' · ')}`)
+    const e7 = elsew.slice(-7).reduce((a, b) => a + b, 0)
+    if (e7 > 0) text.push(`Elsewhere (7 days): ${valTxt(e7)}`)
+  }
+
+  // --- Model colours for the pace lines (0.7.11) ---
+  // Each reading of the current window carries every model's tokens since the
+  // window started (scan.py sample_of).  The change from the reading before is
+  // the work behind that tick; weighed at the weights in use, its biggest
+  // share names the tick.  A tick with no work here (use elsewhere, or 7D's
+  // rounding overnight) is 'else'.  The line keeps the meter's own heights:
+  // the models only choose the colour.
+  const WT = v.weights ?? LISTW
+  const unitsOf = (ms: Record<string, number[]>) => {
+    const o: Record<string, number> = {}
+    for (const [id, t] of Object.entries(ms)) {
+      const k = keyOf(id) || 'other', w = WT[k] ?? LISTW[k] ?? LISTW.sonnet!
+      o[k] = (o[k] ?? 0) + t.reduce((a, x, i) => a + (x || 0) * w[i]!, 0)
+    }
+    return o
+  }
+  // The work each model added between two readings (only models that added any)
+  const gainOf = (a: Record<string, number>, b: Record<string, number>) => {
+    const o: Record<string, number> = {}
+    for (const [k, u] of Object.entries(b)) { const dd = u - (a[k] ?? 0); if (dd > 0) o[k] = dd }
+    return o
+  }
+  // The model that added the most, or 'else' when none added any
+  const leadOf = (g: Record<string, number>) => {
+    let best = 'else', most = 0
+    for (const [k, u] of Object.entries(g)) if (u > most) { most = u; best = k }
+    return best
+  }
+  const colOf = (k: string) => (k === 'else' ? DIM : MODEL_COL[k] ?? MODEL_COL.other!)
+  const nameOf = (k: string) => (k === 'else' ? 'Elsewhere' : cap(k))
+  const modelCol = colOf // 5H windows has its own colOf (limit colours)
+  // The model behind each point of a step line: pts[0] is the window's start,
+  // the last point the live estimate (its work: the window's live totals).
+  // ks: the model that did most of the work behind each point.  sh: the work
+  // each model did behind it (0.7.14), so a band can show a model that helped
+  // but never led, such as a short Sonnet session beside a long Fable one.
+  // tot: the window's live work per model, for the legend's shares.
+  // null when a reading has no per-model figures (readings from before 0.7.1):
+  // the chart then keeps its single colour.
+  type Mix = { ks: string[]; sh: Record<string, number>[]; tot: Record<string, number> }
+  const modelsOf = (ss: Sample[], live: Record<string, { input: number; output: number; cache_write: number; cache_read: number }> | undefined): Mix | null => {
+    if (!ss.length || ss.some(s => !s.models) || !live) return null
+    let prev: Record<string, number> = {}
+    const sh = ss.map(s => { const u = unitsOf(s.models!); const g = gainOf(prev, u); prev = u; return g })
+    const tot = unitsOf(Object.fromEntries(Object.entries(live).map(([id, t]) => [id, [t.input, t.output, t.cache_write, t.cache_read]])))
+    const gNow = gainOf(prev, tot)
+    // the live point only moves past the last reading when there was work since
+    const shAll = [sh[0]!, ...sh, leadOf(gNow) === 'else' ? sh[sh.length - 1]! : gNow]
+    return { ks: shAll.map(leadOf), sh: shAll, tot }
+  }
+  const r1 = (n: number) => Math.round(n * 10) / 10
+  // A step line in model colours, with the area under each flat stretch
+  // filled by the rise before it, down to 0%: bands of time.  The line takes
+  // the model that did most of that rise; the band under it is split by each
+  // model's share of the rise (0.7.14), stacked in Daily's order, so a model
+  // that never led still shows.  A stretch is the work that last moved the
+  // meter (an idle night stays the evening's models, never the next
+  // morning's).  Each model's bands are one fill path and runs of one line
+  // colour one line path, so the chart stays inside the pane's size limits
+  // however many readings there are.
+  const modelSteps = (pts: [number, number][], mx: Mix, sx: (n: number) => number, sy: (p: number) => number, base: number, op = 0.3, lw = 2) => {
+    const { ks, sh } = mx
+    type Piece = { k: string; d: string }
+    const lines: Piece[] = [], fills: Record<string, string> = {}
+    const addLine = (k: string, x1: number, y1: number, x2: number, y2: number) => {
+      const l = lines[lines.length - 1]
+      if (l && l.k === k) l.d += ` L${x2},${y2}`
+      else lines.push({ k, d: `M${x1},${y1} L${x2},${y2}` })
+    }
+    const order = (g: Record<string, number>) => [...MODEL_ORDER, ...Object.keys(g).filter(k => !MODEL_ORDER.includes(k))].filter(k => g[k])
+    for (let i = 1; i < pts.length; i++) {
+      const [xa, pa] = pts[i - 1]!, [xb, pb] = pts[i]!, kFlat = ks[i - 1]!, kRise = ks[i]!
+      addLine(kFlat, sx(xa), sy(pa), sx(xb), sy(pa))
+      if (pb !== pa) addLine(kRise, sx(xb), sy(pa), sx(xb), sy(pb))
+      if (pa <= 0) continue
+      // the band: one layer per model, bottom up, its height that model's share
+      const g = sh[i - 1]!, sum = Object.values(g).reduce((a, b) => a + b, 0)
+      const layers: [string, number][] = sum > 0 ? order(g).map(k => [k, g[k]! / sum]) : [[kFlat, 1]]
+      const x1 = r1(sx(xa)), x2 = r1(sx(xb)), h = base - sy(pa)
+      let y = base
+      for (const [k, f] of layers) {
+        const y2 = y - h * f
+        if (y - y2 >= 0.05) fills[k] = (fills[k] ?? '') + `M${x1},${r1(y)}H${x2}V${r1(y2)}H${x1}Z`
+        y = y2
+      }
+    }
+    const area = Object.entries(fills).map(([k, d]) => `<path d="${d}" fill="${colOf(k)}" fill-opacity="${op}"/>`).join('')
+    return area + lines.map(l => `<path d="${l.d}" fill="none" stroke="${colOf(l.k)}" stroke-width="${lw}" stroke-linejoin="round" stroke-linecap="round"/>`).join('')
+  }
+  // The legend (0.7.14): every model that did work here this window, with its
+  // share of that work (at the weights in use), weakest model first (was
+  // biggest share first), then Elsewhere when a rise had no work here.  A
+  // model that never led a rise still gets its entry.
+  const legendOf = (mx: Mix) => {
+    const sum = Object.values(mx.tot).reduce((a, b) => a + b, 0)
+    const ms = Object.entries(mx.tot).filter(([, u]) => u > 0).sort((a, b) => byStrength(a[0], b[0]))
+      .map(([k, u]) => { const p = (u / sum) * 100; return { name: `${nameOf(k)} ${p < 1 ? '<1' : Math.round(p)}%`, col: colOf(k) } })
+    return mx.ks.includes('else') ? [...ms, { name: nameOf('else'), col: modelCol('else') }] : ms
+  }
+  // The projection and the "now" dot take the last model that did work here
+  // (0.7.12): the pace ahead is that model's.  Elsewhere is skipped; a window
+  // with no work here at all stays grey.
+  const lastModel = (ks: string[]) => [...ks].reverse().find(k => k !== 'else') ?? 'else'
+
+  // --- 5H pace: this window against the usual range of past windows ---
+  // "Usual" follows the range buttons: the past windows that started in the
+  // last 7, 30 or 90 days (5H readings are kept 120 days).
+  let pace: Chart | null = null
+  if (w5?.resetsAt) {
+    const H = 124 + AXIS2, x0 = 34, top = 8, base = H - 16 - AXIS2
+    const sx = (m: number) => x0 + (m / 300) * (HW - x0 - 4), sy = (p: number) => base - (Math.min(100, p) / 100) * (base - top)
+    const byWin = new Map<string, Sample[]>()
+    for (const s of v.samples) if (s.kind === 'five_hour' && s.resetsAt) byWin.set(s.resetsAt, [...(byWin.get(s.resetsAt) ?? []), s])
+    const startOf = (ra: string) => Date.parse(ra) / 1000 - SPAN.five_hour
+    const at = (ss: Sample[], st: number, m: number) => ss.reduce((p, s) => (s.at <= st + m * 60 ? Math.max(p, s.pct) : p), 0)
+    const past = [...byWin.entries()].filter(([ra, ss]) => ra !== w5.resetsAt && Date.parse(ra) <= now && ss.length >= 2 && Math.max(...ss.map(s => s.pct)) >= 2
+        && startOf(ra) * 1000 >= now - range * 86400e3)
+      .sort((a, b) => Date.parse(a[0]) - Date.parse(b[0]))
+    const grid = Array.from({ length: 31 }, (_, i) => i * 10)
+    let out = [0, 50, 100].map(t => gridLine(x0, sy(t), `${t}%`)).join('')
+    const nowMin = Math.max(0, Math.min(300, (now / 1000 - startOf(w5.resetsAt)) / 60))
+    const pctNow = d.est(w5)
+    let p25: number[] = [], p50: number[] = [], p75: number[] = []
+    if (past.length >= 3) {
+      const cols = grid.map(m => past.map(([ra, ss]) => at(ss, startOf(ra), m)))
+      p25 = cols.map(c => quant(c, 0.25)); p50 = cols.map(c => quant(c, 0.5)); p75 = cols.map(c => quant(c, 0.75))
+      out += `<path d="M${grid.map((m, i) => `${sx(m)},${sy(p75[i]!)}`).join(' L')} L${[...grid].reverse().map((m, i) => `${sx(m)},${sy(p25[grid.length - 1 - i]!)}`).join(' L')} Z" fill="${HIST}" opacity="0.35"/>`
+      out += `<path d="M${grid.map((m, i) => `${sx(m)},${sy(p50[i]!)}`).join(' L')}" fill="none" stroke="${HIST}" stroke-width="2"/>`
+    }
+    // even pace: 100% at reset, the same reference line 7D pace has.  No
+    // tooltip line for it (31 of them cost ~5k of the pane's size budget).
+    out += `<line x1="${sx(0)}" y1="${sy(0)}" x2="${sx(300)}" y2="${sy(100)}" stroke="${DIM}" stroke-dasharray="4 4"/>`
+    const curS = (byWin.get(w5.resetsAt) ?? []).filter(s => { const m = (s.at - startOf(w5.resetsAt!)) / 60; return m >= 0 && m <= nowMin }).sort((a, b) => a.at - b.at)
+    const cur = curS.map(s => [(s.at - startOf(w5.resetsAt!)) / 60, s.pct] as [number, number])
+    const pts: [number, number][] = [[0, 0], ...cur, [nowMin, pctNow]]
+    // each reading holds until the next one: a step line, in model colours
+    // when the readings say which model moved the meter (else one violet line)
+    const mx5 = modelsOf(curS, w5.tokens.models), ks5 = mx5?.ks ?? null
+    if (mx5) out += modelSteps(pts, mx5, sx, sy, base)
+    else {
+      let path = `M${sx(0)},${sy(0)}`
+      for (let i = 1; i < pts.length; i++) path += ` L${sx(pts[i]![0])},${sy(pts[i - 1]![1])} L${sx(pts[i]![0])},${sy(pts[i]![1])}`
+      out += `<defs>${gradDef('pl', ME, false)}</defs><path d="${path}" fill="none" stroke="url(#pl)" stroke-width="2" stroke-linejoin="round"/>`
+    }
+    // the model behind the line at minute m: the last point at or before it
+    const kAt5 = (m: number) => { if (!ks5) return ''; let k = ks5[0]!; pts.forEach((p, i) => { if (p[0] <= m) k = ks5[i]! }); return k }
+    const pc5 = ks5 ? colOf(lastModel(ks5)) : ME
+    const rw = d.runway(w5)
+    if (rw.r > 0 && nowMin < 300) {
+      const endM = rw.bad ? Math.min(300, nowMin + rw.leftMs / 60000) : 300
+      const endP = Math.min(100, pctNow + (rw.r * (endM - nowMin)) / 60)
+      out += `<path d="M${sx(nowMin)},${sy(pctNow)} L${sx(endM)},${sy(endP)}" fill="none" stroke="${pc5}" stroke-width="2" stroke-dasharray="2 4" stroke-linecap="round"/>`
+      if (rw.bad) out += `<line x1="${sx(endM)}" x2="${sx(endM)}" y1="${sy(100)}" y2="${base}" stroke="${RED}" stroke-dasharray="2 3"/>`
+    }
+    out += `<circle cx="${sx(nowMin)}" cy="${sy(pctNow)}" r="4" fill="${pc5}" stroke="${CARD}" stroke-width="2"><title>${esc(`Now · ${pctTxt(pctNow)}`)}</title></circle>`
+    out += label(sx(nowMin) + (nowMin > 200 ? -8 : 8), sy(pctNow) - 8, `${Math.round(pctNow)}% now`, nowMin > 200 ? 'end' : 'start', INK)
+    // hours into the window, and the clock time each one falls on
+    {
+      const st5 = startOf(w5.resetsAt)
+      for (let h = 0; h <= 5; h++) out += tick2(sx(h * 60), H - 2, `${h}h`, new Date((st5 + h * 3600) * 1000).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }), h === 5 ? 'end' : 'middle')
+    }
+    // hover: one column per 10 minutes
+    {
+      const ss = byWin.get(w5.resetsAt) ?? [], st = startOf(w5.resetsAt), cw = sx(10) - sx(0)
+      grid.forEach((m, i) => {
+        const x = sx(m), lines: TipLine[] = [`${Math.floor(m / 60)}h ${pad2(m % 60)}m · ${hm((st + m * 60) * 1000)}`]
+        let mk = crossX(x, top, base)
+        if (m <= nowMin) {
+          const p = m >= nowMin - 5 ? pctNow : at(ss, st, m)
+          const k = kAt5(m)
+          lines.push({ s: `This window ${Math.round(p)}%${k ? ` · ${nameOf(k)}` : ''}`, key: { col: k ? colOf(k) : ME } })
+          mk += ring(x, sy(p), ME)
+        } else if (rw.r > 0) lines.push({ s: `Projected ${Math.round(Math.min(100, pctNow + (rw.r * (m - nowMin)) / 60))}%`, key: { col: pc5, kind: 'dash' } })
+        if (p50.length) lines.push({ s: `Usual ${Math.round(p50[i]!)}%`, key: { col: HIST } }, { s: `Usual range ${Math.round(p25[i]!)} to ${Math.round(p75[i]!)}%`, key: { col: HIST, kind: 'band' } })
+        out += hover(hitRect(x - cw / 2, top, cw, base - top), mk, tipBox(x, top, H, lines))
+      })
+    }
+    const usual = past.length >= 3 ? quant(past.map(([ra, ss]) => at(ss, startOf(ra), nowMin)), 0.5) : null
+    pace = {
+      svg: svgDoc(H, out), alt: `5H window at ${Math.round(pctNow)}%${usual !== null ? `, usual ${Math.round(usual)}% by now` : ''}`,
+      right: rw.bad ? (rw.leftMs <= 0 ? 'Limit reached' : `Runs out in ${dur(rw.leftMs)}`) : usual !== null ? `Usual ${Math.round(usual)}% by now` : `${past.length} past windows`,
+      rightBad: rw.bad,
+      legend: [...(mx5 ? legendOf(mx5) : [{ name: 'This window', col: ME }]), ...(past.length >= 3 ? [{ name: 'Usual', col: HIST }, { name: `Usual range: middle half of ${past.length} windows, ${range}D`, col: mix(CARD, HIST, 0.45) }] : []),
+        { name: 'Dashed: even pace', col: DIM }],
+    }
+    text.push(`5H ${Math.round(pctNow)}% · ${pace.right}`)
+  }
+
+  // --- 7D pace: this week against even pace and past weeks ---
+  // Drawn like 5H pace.  With 3+ past weeks it shows their middle half as a
+  // band; until then last week as a grey line.  The even-pace line (100% at
+  // reset) is always there: it is what "Per day left" in the tiles spreads out.
+  let pace7: Chart | null = null
+  if (w7?.resetsAt) {
+    const H = 124 + AXIS2, x0 = 34, top = 8, base = H - 16 - AXIS2, DAY = 86400
+    // 7D is one colour everywhere (SEVEN), here and behind the 5H windows
+    const C7 = SEVEN
+    const sx = (dd: number) => x0 + (dd / 7) * (HW - x0 - 4), sy = (p: number) => base - (Math.min(100, p) / 100) * (base - top)
+    const byWin = new Map<string, Sample[]>()
+    for (const s of v.samples) if (s.kind === 'seven_day' && s.resetsAt) byWin.set(s.resetsAt, [...(byWin.get(s.resetsAt) ?? []), s])
+    const startOf = (ra: string) => Date.parse(ra) / 1000 - SPAN.seven_day
+    const at = (ss: Sample[], st: number, dd: number) => ss.reduce((p, s) => (s.at <= st + dd * DAY ? Math.max(p, s.pct) : p), 0)
+    // a past week counts only if its readings start within its first 12 hours:
+    // one picked up mid-week would read 0% for the days before
+    const past = [...byWin.entries()].filter(([ra, ss]) => ra !== w7.resetsAt && Date.parse(ra) <= now && ss.length >= 2)
+      .sort((a, b) => Date.parse(a[0]) - Date.parse(b[0])).slice(-12)
+    const full = past.filter(([ra, ss]) => Math.min(...ss.map(s => s.at)) - startOf(ra) <= DAY / 2)
+    const grid = Array.from({ length: 29 }, (_, i) => i / 4) // every 6 hours
+    let out = [0, 50, 100].map(t => gridLine(x0, sy(t), `${t}%`)).join('')
+    const st = startOf(w7.resetsAt)
+    const nowD = Math.max(0, Math.min(7, (now / 1000 - st) / DAY))
+    const pctNow = d.est(w7)
+    let p25: number[] = [], p50: number[] = [], p75: number[] = []
+    if (full.length >= 3) {
+      const cols = grid.map(dd => full.map(([ra, ss]) => at(ss, startOf(ra), dd)))
+      p25 = cols.map(c => quant(c, 0.25)); p50 = cols.map(c => quant(c, 0.5)); p75 = cols.map(c => quant(c, 0.75))
+      out += `<path d="M${grid.map((dd, i) => `${sx(dd)},${sy(p75[i]!)}`).join(' L')} L${[...grid].reverse().map((dd, i) => `${sx(dd)},${sy(p25[grid.length - 1 - i]!)}`).join(' L')} Z" fill="${HIST}" opacity="0.35"/>`
+      out += `<path d="M${grid.map((dd, i) => `${sx(dd)},${sy(p50[i]!)}`).join(' L')}" fill="none" stroke="${HIST}" stroke-width="2"/>`
+    }
+    out += `<line x1="${sx(0)}" y1="${sy(0)}" x2="${sx(7)}" y2="${sy(100)}" stroke="${DIM}" stroke-dasharray="4 4"/>`
+    // each reading holds until the next one: a step line
+    const steps = (pts: [number, number][]) => {
+      let path = `M${sx(pts[0]![0])},${sy(pts[0]![1])}`
+      for (let i = 1; i < pts.length; i++) path += ` L${sx(pts[i]![0])},${sy(pts[i - 1]![1])} L${sx(pts[i]![0])},${sy(pts[i]![1])}`
+      return path
+    }
+    const lastWk = past[past.length - 1]
+    const lastPts = lastWk ? lastWk[1].map(s => [(s.at - startOf(lastWk[0])) / DAY, s.pct] as [number, number]).filter(([dd]) => dd >= 0 && dd <= 7).sort((a, b) => a[0] - b[0]) : []
+    const showLast = !p50.length && lastPts.length >= 2
+    if (showLast) out += `<path d="${steps([...lastPts, [7, lastPts[lastPts.length - 1]![1]]])}" fill="none" stroke="${HIST}" stroke-width="2" stroke-linejoin="round"/>`
+    const ss7 = byWin.get(w7.resetsAt) ?? []
+    const curS7 = ss7.filter(s => { const dd = (s.at - st) / DAY; return dd >= 0 && dd <= nowD }).sort((a, b) => a.at - b.at)
+    const cur = curS7.map(s => [(s.at - st) / DAY, s.pct] as [number, number])
+    const pts7: [number, number][] = [[0, 0], ...cur, [nowD, pctNow]]
+    // in model colours like 5H pace; the projection and dot stay blue
+    const mx7 = modelsOf(curS7, w7.tokens.models), ks7 = mx7?.ks ?? null
+    out += mx7 ? modelSteps(pts7, mx7, sx, sy, base)
+      : `<defs>${gradDef('p7', C7, false)}</defs><path d="${steps(pts7)}" fill="none" stroke="url(#p7)" stroke-width="2" stroke-linejoin="round"/>`
+    const kAt7 = (dd: number) => { if (!ks7) return ''; let k = ks7[0]!; pts7.forEach((p, i) => { if (p[0] <= dd) k = ks7[i]! }); return k }
+    const pc7 = ks7 ? colOf(lastModel(ks7)) : C7
+    const rw = d.runway(w7)
+    if (rw.r > 0 && nowD < 7) {
+      const endD = rw.bad ? Math.min(7, nowD + rw.leftMs / 1000 / DAY) : 7
+      const endP = Math.min(100, pctNow + rw.r * (endD - nowD) * 24)
+      out += `<path d="M${sx(nowD)},${sy(pctNow)} L${sx(endD)},${sy(endP)}" fill="none" stroke="${pc7}" stroke-width="2" stroke-dasharray="2 4" stroke-linecap="round"/>`
+      if (rw.bad) out += `<line x1="${sx(endD)}" x2="${sx(endD)}" y1="${sy(100)}" y2="${base}" stroke="${RED}" stroke-dasharray="2 3"/>`
+    }
+    out += `<circle cx="${sx(nowD)}" cy="${sy(pctNow)}" r="4" fill="${pc7}" stroke="${CARD}" stroke-width="2"/>`
+    out += label(sx(nowD) + (nowD > 4.7 ? -8 : 8), sy(pctNow) - 8, `${Math.round(pctNow)}% now`, nowD > 4.7 ? 'end' : 'start', INK)
+    for (let i = 0; i <= 7; i++) out += dayTick(sx(i), H - 2, (st + i * DAY) * 1000, i === 7 ? 'end' : 'middle')
+    // hover: one column per 6 hours
+    const cw = sx(0.25) - sx(0)
+    grid.forEach((dd, i) => {
+      const x = sx(dd), lines: TipLine[] = [stamp((st + dd * DAY) * 1000)]
+      let mk = crossX(x, top, base)
+      if (dd <= nowD) {
+        const p = dd >= nowD - 0.1 ? pctNow : at(ss7, st, dd)
+        const k = kAt7(dd)
+        lines.push({ s: `This week ${Math.round(p)}%${k ? ` · ${nameOf(k)}` : ''}`, key: { col: k ? colOf(k) : C7 } })
+        mk += ring(x, sy(p), C7)
+      } else if (rw.r > 0) lines.push({ s: `Projected ${Math.round(Math.min(100, pctNow + rw.r * (dd - nowD) * 24))}%`, key: { col: pc7, kind: 'dash' } })
+      lines.push({ s: `Even pace ${Math.round((dd / 7) * 100)}%`, key: { col: DIM, kind: 'dash' } })
+      if (p50.length) lines.push({ s: `Usual ${Math.round(p50[i]!)}%`, key: { col: HIST } }, { s: `Usual range ${Math.round(p25[i]!)} to ${Math.round(p75[i]!)}%`, key: { col: HIST, kind: 'band' } })
+      else if (showLast) {
+        const lp = lastPts.filter(q => q[0] <= dd)
+        lines.push({ s: lp.length ? `Last week ${Math.round(lp[lp.length - 1]![1])}%` : 'Last week: no reading yet', key: { col: HIST } })
+      }
+      out += hover(hitRect(x - cw / 2, top, cw, base - top), mk, tipBox(x, top, H, lines))
+    })
+    const even = (nowD / 7) * 100
+    const usual = p50.length ? quant(full.map(([ra, ss]) => at(ss, startOf(ra), nowD)), 0.5) : null
+    pace7 = {
+      svg: svgDoc(H, out), alt: `7D window at ${Math.round(pctNow)}%, even pace ${Math.round(even)}% by now${usual !== null ? `, usual ${Math.round(usual)}%` : ''}`,
+      right: rw.bad ? (rw.leftMs <= 0 ? 'Limit reached' : `Runs out in ${dur(rw.leftMs)}`) : usual !== null ? `Usual ${Math.round(usual)}% by now` : `Even pace ${Math.round(even)}% by now`,
+      rightBad: rw.bad,
+      legend: [...(mx7 ? legendOf(mx7) : [{ name: 'This week', col: C7 }]),
+        ...(p50.length ? [{ name: 'Usual', col: HIST }, { name: `Usual range: middle half of ${full.length} weeks`, col: mix(CARD, HIST, 0.45) }] : showLast ? [{ name: 'Last week', col: HIST }] : []),
+        { name: 'Dashed: even pace', col: DIM }],
+    }
+    text.push(`7D ${Math.round(pctNow)}% · ${pace7.right}`)
+  }
+
+  // --- 5H windows: each window's climb, and how much work 1% bought in it ---
+  // Replaces Limit size (0.7.8).  Two lanes on one real timeline:
+  //   top:    how far each 5H window climbed (7D: its readings as steps;
+  //           30D and 90D: each day's highest climb as a bar)
+  //   bottom: work per 1% in each window at the measured model weights
+  //           (scan.py _limitSize), against the usual figure (the median of
+  //           every solid window).  A waveform joins the dots, filled to the
+  //           usual line: green above (a bigger limit), red below (a smaller one).
+  // Hollow dots used under 15% here: a rough figure, so the line through them
+  // is dashed and the fill skips them.  Windows under 8 points have no figure.
+  let windows: Chart | null = null
+  {
+    const SAT = 0.1                          // full colour 10% from usual
+    const adj = v.limitSize
+    const DAY = 86400
+    // Every 5H window known: its readings (kept 120 days) and its ledger row.
+    type W5 = { ra: string; st: number; end: number; pts: [number, number][]; ss: Sample[]; peak: number; per1: number; sure: boolean; models: string[]; outside: number }
+    const rows5 = new Map<string, LedgerRow>()
+    for (const r of ledger) if (r.kind === 'five_hour' && current(r)) rows5.set(r.resetsAt, r)
+    const reads = new Map<string, Sample[]>()
+    for (const s of v.samples) if (s.kind === 'five_hour' && s.resetsAt) reads.set(s.resetsAt, [...(reads.get(s.resetsAt) ?? []), s])
+    const all: W5[] = []
+    for (const ra of new Set([...rows5.keys(), ...reads.keys()])) {
+      const end = Date.parse(ra) / 1000, st = end - SPAN.five_hour, r = rows5.get(ra)
+      // the climb, thinned to one point per 5 minutes (the last, so the highest):
+      // every reading as a step would make the 7D drawing too big for the pane
+      const thin = new Map<number, Sample>()
+      for (const x of (reads.get(ra) ?? []).sort((a, b) => a.at - b.at)) thin.set(Math.floor((x.at - st) / 300), x)
+      const ss = [...thin.values()], pts = ss.map(x => [x.at, x.pct] as [number, number])
+      const peak = Math.max(r?.pct ?? 0, ...pts.map(q => q[1]))
+      if (peak <= 0) continue
+      const per1 = r ? (adj ? (adj[ra] ?? 0) : herePer1(r)) : 0
+      all.push({ ra, st, end, pts, ss, peak, per1, sure: !!r && herePts(r) >= 15, models: r?.models ?? [], outside: r?.outside ?? 0 })
+    }
+    all.sort((a, b) => a.st - b.st)
+    if (all.length) {
+      // Room on the right for the $ scale: the chart draws 34 px narrower and
+      // HW is put back before the card is written (svgDoc uses the full width).
+      const HW_FULL = HW
+      HW -= 34
+      const nowS = now / 1000
+      const t1 = nowS, t0 = range === 7 ? nowS - 7 * DAY : dayOfKey(keys[0]!).setHours(0, 0, 0, 0) / 1000
+      const inR = all.filter(w => w.end > t0 && w.st < t1)
+      const solid = all.filter(w => w.sure && w.per1 > 0)
+      const med = solid.length ? median(solid.map(w => w.per1)) : 0
+      const first = all[0]!.st
+      // Scale: from the lowest to the highest solid dot on show, never narrower
+      // than usual ±15% (so a calm week's small wobble isn't blown up).  A
+      // hollow dot outside it sits on the edge; its tooltip has the number.
+      const shown = inR.filter(w => w.sure && w.per1 > 0).map(w => w.per1)
+      const lo = med ? Math.min(med * 0.85, ...shown) : 0, hi = med ? Math.max(med * 1.15, ...shown) : 1
+      const two = range === 7 // weekday and date under every day
+      const x0 = 38, top = 8, laneH = 120, gap = 26, dotTop = top + laneH + gap, dotH = 112, base = dotTop + dotH, H = base + 18 + (two ? AXIS2 : 0), pad = 5
+      const sx = (t: number) => x0 + ((t - t0) / (t1 - t0)) * (HW - x0)
+      const syP = (p: number) => top + laneH - (Math.min(100, p) / 100) * laneH
+      const syV = (x: number) => base - pad - ((Math.min(hi, Math.max(lo, x)) - lo) / (hi - lo || 1)) * (dotH - 2 * pad)
+      const colOf = (x: number) => (med ? mix(DIM, x >= med ? UP : DOWN, Math.min(1, Math.abs(x - med) / med / SAT)) : DIM)
+      const vsTxt = (x: number) => { const p = Math.round((x / med - 1) * 100); return `${p >= 0 ? '+' : '−'}${Math.abs(p)}% vs usual` }
+      // A climb's strength: as today up to 50%, then stronger until solid at
+      // 100%, so a window near the limit stands out without a second colour
+      // (red is kept for "smaller limit").  One decimal, as trim() keeps.
+      const climbOp = (pk: number) => (0.5 + 0.5 * Math.min(1, Math.max(0, (pk - 50) / 50))).toFixed(1)
+      // Model colours (0.7.15), as Daily: each window's climb split by the
+      // models that did the work behind it, read from the per-model figures its
+      // readings carry (cumulative since the window started): the open
+      // window's full figures, or a finished one's "u" (0.7.16: scan.py sends
+      // finished readings slimmed, with each family's work in thousands of
+      // units).  A window whose readings have neither (before 0.7.1, over 91
+      // days old, or readings gone) stays violet.
+      const mixOf = (w: W5): Mix | null => {
+        if (!w.ss.length) return null
+        const cum = w.ss.every(s => s.models) ? (s: Sample) => unitsOf(s.models!) : w.ss.every(s => s.u) ? (s: Sample) => s.u! : null
+        if (!cum) return null
+        let prev: Record<string, number> = {}
+        const sh = w.ss.map(s => { const u = cum(s); const g = gainOf(prev, u); prev = u; return g })
+        const shAll = [sh[0]!, ...sh, sh[sh.length - 1]!]
+        return { ks: shAll.map(leadOf), sh: shAll, tot: prev }
+      }
+      // A step climb in model colours, compact: one fill and one line path per
+      // colour.  The stretch after reading i takes ks[i] (the model behind the
+      // rise into it); a run of stretches in one colour is one shape, its
+      // outline starting with the rise into the run.
+      const runSteps = (pts: [number, number][], ks: string[], sx: (t: number) => number, sy: (p: number) => number, base: number, op: number) => {
+        const fill: Record<string, string> = {}, line: Record<string, string> = {}
+        const X = (i: number) => r1(sx(pts[i]![0])), Y = (i: number) => r1(sy(pts[i]![1]))
+        let i = 0
+        while (i < pts.length - 1) {
+          const k = ks[i]!
+          let e = i
+          while (e + 1 < pts.length - 1 && ks[e + 1] === k) e++
+          // stretches i..e (each from point j to j+1 at point j's height)
+          let top = ''
+          for (let j = i; j <= e; j++) top += `V${Y(j)}H${X(j + 1)}`
+          fill[k] = (fill[k] ?? '') + `M${X(i)},${r1(base)}${top}V${r1(base)}Z`
+          line[k] = (line[k] ?? '') + `M${X(i)},${i > 0 ? Y(i - 1) : r1(base)}${top}`
+          i = e + 1
+        }
+        return Object.entries(fill).map(([k, d]) => `<path d="${d}" fill="${modelCol(k)}" fill-opacity="${op}"/>`).join('') +
+          Object.entries(line).map(([k, d]) => `<path d="${d}" fill="none" stroke="${modelCol(k)}" stroke-width="1.5" stroke-linejoin="round"/>`).join('')
+      }
+      // the models seen on show, for the legend; 'else' when a rise had no work here
+      const seen = new Set<string>()
+      // Each model's share of a window's work, biggest first, for tooltips
+      // (0.7.17): from its readings when they have per-model figures, else
+      // the ledger's mix (scan.py _limitMix, mixed windows only).
+      const sharesOf = (w: W5): [string, number][] => {
+        const tot = mixOf(w)?.tot ?? {}, sum = Object.values(tot).reduce((a, b) => a + b, 0)
+        if (sum > 0) return Object.entries(tot).filter(([, u]) => u > 0).map(([k, u]) => [k, (u / sum) * 100] as [string, number]).sort((a, b) => b[1] - a[1])
+        const lm = v.limitMix?.[w.ra]
+        return lm ? Object.entries(lm).map(([m, p]) => [m.toLowerCase(), p] as [string, number]).sort((a, b) => b[1] - a[1]) : []
+      }
+      const tipShares = (w: W5): TipLine[] => {
+        const sh = sharesOf(w)
+        if (!sh.length) return w.models.length ? [w.models.join(' + ')] : []
+        return sh.map(([k, p]) => ({ s: `${nameOf(k)} ${p < 1 ? '<1' : Math.round(p)}%`, key: { col: modelCol(k) } }))
+      }
+      // Gradient stops as percentages and one-decimal opacities: trim() cuts
+      // every number in an attribute to one decimal, so 0.064 would become 0.0.
+      const off = (y: number) => `${(Math.min(1, Math.max(0, (y - dotTop) / dotH)) * 100).toFixed(1)}%`
+      const wave = (id: string, a: number) => `<linearGradient id="${id}" gradientUnits="userSpaceOnUse" x1="0" x2="0" y1="${dotTop}" y2="${base}">` +
+        `<stop offset="${off(syV(med * (1 + SAT)))}" stop-color="${UP}" stop-opacity="${a}"/><stop offset="${off(syV(med))}" stop-color="${UP}" stop-opacity="0.1"/>` +
+        `<stop offset="${off(syV(med))}" stop-color="${DOWN}" stop-opacity="0.1"/><stop offset="${off(syV(med * (1 - SAT)))}" stop-color="${DOWN}" stop-opacity="${a}"/></linearGradient>`
+      let out = `<defs><pattern id="wIdle" width="4" height="4" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="4" stroke="${GRID}" stroke-width="1.5"/></pattern>` +
+        `<pattern id="wNone" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="6" stroke="${HIST}" stroke-width="1" stroke-opacity="0.6"/></pattern>` +
+        `<linearGradient id="wClimb" x1="0" x2="0" y1="1" y2="0"><stop offset="0" stop-color="${ME}" stop-opacity="0.2"/><stop offset="1" stop-color="${ME}" stop-opacity="1"/></linearGradient>` +
+        (med ? wave('wFill', 0.8) + wave('wLine', 1) : '') + `</defs>`
+      // lanes: grid and labels
+      out += [0, 50, 100].map(t => gridLine(x0, syP(t), `${t}%`)).join('')
+      if (med) {
+        // normal scatter: ±10% around usual, shaded
+        const yA = syV(med * 1.1), yB = syV(med * 0.9)
+        out += `<rect x="${x0}" y="${yA}" width="${HW - x0}" height="${yB - yA}" fill="${HIST}" fill-opacity="0.2"/>`
+        // units on the left; on the right the same figure in Opus dollars
+        out += [lo, med, hi].map(t => (t === med || Math.abs(syV(t) - syV(med)) >= 11 ? gridLine(x0, syV(t), fmt(t)) + label(HW + 4, syV(t) + 3, usd(t))
+          : `<line x1="${x0}" x2="${HW}" y1="${syV(t)}" y2="${syV(t)}" stroke="${GRID}"/>`)).join('')
+        out += `<line x1="${x0}" x2="${HW}" y1="${syV(med)}" y2="${syV(med)}" stroke="${DIM}" stroke-dasharray="4 4"/>`
+      }
+      out += label(x0, top + laneH + 17, '▲ Climb of each window') + label(HW, top + laneH + 17, 'Work per 1% ▼', 'end')
+      // before the first known window: nothing kept
+      if (first > t0) {
+        const xa = sx(Math.min(first, t1))
+        out += `<rect x="${x0}" y="${top}" width="${xa - x0}" height="${base - top}" fill="url(#wNone)"/>`
+        if (xa - x0 > 70) out += label((x0 + xa) / 2, top + laneH / 2, 'No data', 'middle')
+      }
+      // 7D behind the climbs, in SEVEN dark grey on the same 0-100% scale: its readings as
+      // steps, dropping to 0 where a 7D window resets.  Thinned to one reading
+      // per 30 minutes (7D) or 6 hours (30D, 90D): the History pane stops
+      // redrawing past ~250k characters in all (see HOVER_CSS).
+      const s7 = v.samples.filter(q => q.kind === 'seven_day' && q.resetsAt).sort((a, b) => a.at - b.at)
+      const p7: [number, number][] = []
+      {
+        const bucket = range === 7 ? 1800 : 21600, th = new Map<number, Sample>()
+        let pre: Sample | undefined
+        for (const q of s7) { if (q.at < t0) { pre = q; continue } if (q.at > t1) break; th.set(Math.floor(q.at / bucket), q) }
+        let ra = ''
+        for (const q of [...(pre ? [pre] : []), ...th.values()]) {
+          const st7 = Date.parse(q.resetsAt!) / 1000 - SPAN.seven_day
+          if (ra && q.resetsAt !== ra && st7 > t0) p7.push([st7, p7[p7.length - 1]![1]], [st7, 0])
+          ra = q.resetsAt!
+          p7.push([Math.max(t0, q.at), q.pct])
+        }
+      }
+      // the 7D reading at a moment, for tooltips
+      const at7 = (t: number) => { let p: number | null = null; for (const [a, b] of p7) { if (a > t) break; p = b } return p }
+      let back7 = ''
+      if (p7.length) {
+        let d7 = `M${sx(p7[0]![0])},${syP(p7[0]![1])}`
+        for (const [t, p] of p7.slice(1)) d7 += ` H${sx(t)} V${syP(p)}`
+        d7 += ` H${sx(t1)}`
+        back7 = `<path d="${d7} V${syP(0)} H${sx(p7[0]![0])} Z" fill="${SEVEN}" fill-opacity="0.2"/><path d="${d7}" fill="none" stroke="${SEVEN}" stroke-width="1.5" stroke-linejoin="round"/>`
+      }
+      const tip7 = (t: number): TipLine[] => { const p = at7(t); return p === null ? [] : [{ s: `7D ${Math.round(p)}%`, key: { col: SEVEN } }] }
+      // the waveform's points, in time order: [x, y, solid]
+      const pts: [number, number, boolean][] = []
+      let dots = '', hv = ''
+      const dot = (cx: number, x: number, sure: boolean, r = 4) => {
+        const c = colOf(x), cy = syV(x)
+        return `<circle cx="${cx}" cy="${cy}" r="${r}" fill="${sure ? c : CARD}" stroke="${sure ? CARD : c}" stroke-width="${sure ? 2 : 1.5}"/>`
+      }
+      if (range === 7) {
+        // idle stretches between windows (over an hour): hatched in the climb lane
+        let prev = Math.max(t0, first)
+        for (const w of inR) { if (w.st - prev > 3600) out += `<rect x="${sx(prev)}" y="${top}" width="${sx(w.st) - sx(prev)}" height="${laneH}" fill="url(#wIdle)"/>`; prev = Math.max(prev, Math.min(t1, w.end)) }
+        if (t1 - prev > 3600) out += `<rect x="${sx(prev)}" y="${top}" width="${sx(t1) - sx(prev)}" height="${laneH}" fill="url(#wIdle)"/>`
+        out += back7
+        for (const w of inR) {
+          // a step climb from 0, held until the window resets, then back to 0
+          const a = Math.max(t0, w.st), endT = Math.min(t1, w.end)
+          let d = `M${sx(a)},${syP(0)}`
+          for (const [t, p] of w.pts) d += ` H${sx(Math.max(t0, t))} V${syP(p)}`
+          if (!w.pts.length) d += ` V${syP(w.peak)}` // readings gone: the ledger's top reading
+          d += ` H${sx(endT)}`
+          const mx = w.pts.length ? mixOf(w) : null
+          // an opaque card-coloured silhouette first, so the 7D line behind
+          // never shows through the translucent climb
+          out += `<path d="${d} V${syP(0)} Z" fill="${CARD}"/>`
+          if (mx) {
+            // Each run of rises led by one model is one shape in its colour,
+            // a little stronger as the window nears 100% (0.7.18).  5H pace's
+            // per-reading split bands made this chart pass the 131,072
+            // characters an Svg may have once every past window had model
+            // figures, and the app then drew no History pane at all.  The
+            // minority models are in the tooltip.
+            const ptsW: [number, number][] = [[a, 0], ...w.pts.map(([t, p]) => [Math.max(t0, t), p] as [number, number]), [endT, w.pts[w.pts.length - 1]![1]]]
+            out += runSteps(ptsW, mx.ks, sx, syP, syP(0), +(+climbOp(w.peak) * 0.7).toFixed(1))
+            if (endT < t1) out += `<line x1="${sx(endT)}" x2="${sx(endT)}" y1="${syP(ptsW[ptsW.length - 1]![1])}" y2="${syP(0)}" stroke="${modelCol(lastModel(mx.ks))}" stroke-width="1.5"/>`
+            mx.ks.forEach(k => seen.add(k))
+          } else {
+            out += `<path d="${d} V${syP(0)} Z" fill="url(#wClimb)" fill-opacity="${climbOp(w.peak)}"/><path d="${d}${endT < t1 ? ` V${syP(0)}` : ''}" fill="none" stroke="${ME}" stroke-width="1.5" stroke-linejoin="round"/>`
+            seen.add('violet')
+          }
+          const cx = sx((a + endT) / 2)
+          if (w.per1 > 0 && med) { pts.push([cx, syV(w.per1), w.sure]); dots += dot(cx, w.per1, w.sure) }
+          const lines: TipLine[] = [`${stamp(w.st * 1000).replace(/ [A-Z]{2,5}$/, '')} to ${hm(w.end * 1000)}`,
+            { s: `Climbed to ${w.peak}%${w.peak >= 100 ? ' · limit reached' : ''}`, key: { col: ((k?: string) => (k ? modelCol(k) : ME))(sharesOf(w)[0]?.[0]) } },
+            ...tip7(endT),
+            w.per1 > 0 && med ? { s: `${fmt(w.per1)} (${usd(w.per1)}) per 1% · ${vsTxt(w.per1)}${w.sure ? '' : ' · low confidence'}`, key: { col: colOf(w.per1), kind: w.sure ? 'dot' : 'ring' } }
+              : { s: w.end > nowS ? 'Window still open' : 'Too little work to size', key: { col: DIM, kind: 'ring' } },
+            // Mixed windows: each model's share of the limit used (scan.py
+            // _limitMix), so a Fable-heavy window is plain on hover.
+            ...tipShares(w),
+            ...(w.outside > 0 ? [`${w.outside}% elsewhere`] : [])]
+          const xa = sx(a), xb = sx(endT)
+          hv += hover(hitRect(xa, top, Math.max(3, xb - xa), base - top), `<rect x="${xa}" y="${top}" width="${Math.max(3, xb - xa)}" height="${base - top}" fill="${INK}" fill-opacity="0.1"/>`, tipBox((xa + xb) / 2, top, H, lines))
+        }
+        // a tick at each midnight; each day's weekday and date centred on its
+        // part of the timeline (left out when too little of the day is on show)
+        for (let t = new Date(t0 * 1000).setHours(0, 0, 0, 0) / 1000; t < t1; t = new Date((t + DAY * 1.5) * 1000).setHours(0, 0, 0, 0) / 1000) {
+          const a = Math.max(t0, t), z = Math.min(t1, new Date((t + DAY * 1.5) * 1000).setHours(0, 0, 0, 0) / 1000)
+          if (t >= t0) out += `<line x1="${sx(t)}" x2="${sx(t)}" y1="${base}" y2="${base + 3}" stroke="${DIM}"/>`
+          if (sx(z) - sx(a) >= 34) out += dayTick((sx(a) + sx(z)) / 2, H - 2, t * 1000)
+        }
+      } else {
+        // 30D and 90D: a column per day; the day's highest climb as a bar, the
+        // middle of its windows' work per 1% as a dot, a line for their range
+        const cw = (HW - x0) / keys.length, bw = Math.max(1.5, cw - (cw > 6 ? 2 : 1))
+        const dayWins = keys.map(k => { const a = dayOfKey(k).setHours(0, 0, 0, 0) / 1000; return all.filter(w => w.st >= a && w.st < a + DAY) })
+        out += back7
+        keys.forEach((k, i) => {
+          const a = dayOfKey(k).setHours(0, 0, 0, 0) / 1000, x = x0 + i * cw, ws = dayWins[i]!
+          if (a + DAY <= first) return
+          if (!ws.length) { out += `<rect x="${x}" y="${top}" width="${cw}" height="${laneH}" fill="url(#wIdle)"/>`; return }
+          const pk = Math.max(...ws.map(w => w.peak))
+          // the bar split by the models behind that day's highest window, in
+          // Daily's order with Daily's 1px gap between segments
+          const top1 = ws.find(w => w.peak === pk)!, mx = mixOf(top1)
+          const g = mx ? mx.tot : {}, gs = Object.values(g).reduce((p, q) => p + q, 0)
+          const hAll = Math.max(2, (pk / 100) * laneH), bx = x + (cw - bw) / 2
+          out += upBar(bx, syP(pk), bw, hAll, CARD) // masks the 7D line behind
+          if (gs > 0) {
+            const parts = [...MODEL_ORDER, ...Object.keys(g).filter(k => !MODEL_ORDER.includes(k))].filter(k => (g[k] ?? 0) > 0)
+            let y = syP(0)
+            parts.forEach((m, j) => {
+              const h = hAll * (g[m]! / gs); y -= h
+              out += parts.length - 1 === j ? upBar(bx, y, bw, Math.max(0.5, h - (j > 0 ? 1 : 0)), modelCol(m), +climbOp(pk))
+                : `<rect x="${bx}" y="${y + 1}" width="${bw}" height="${Math.max(0.5, h - 1)}" fill="${modelCol(m)}" fill-opacity="${climbOp(pk)}"/>`
+              seen.add(m)
+            })
+          } else { out += upBar(bx, syP(pk), bw, hAll, ME, +climbOp(pk)); seen.add('violet') }
+          const vals = ws.filter(w => w.per1 > 0).map(w => w.per1)
+          if (vals.length && med) {
+            const m = median(vals), cx = x + cw / 2, sure = ws.some(w => w.sure && w.per1 > 0)
+            if (vals.length > 1) out += `<line x1="${cx}" x2="${cx}" y1="${syV(Math.max(...vals))}" y2="${syV(Math.min(...vals))}" stroke="${colOf(m)}" stroke-width="1.5" stroke-opacity="0.6"/>`
+            pts.push([cx, syV(m), sure]); dots += dot(cx, m, sure, cw > 8 ? 3.5 : 2.5)
+          }
+        })
+        for (const [a, z] of hoverSpans(keys.length)) {
+          const ws = dayWins.slice(a, z + 1).flat(), name = a === z ? longDay(keys[a]!) : `${shortDay(keys[a]!)} to ${shortDay(keys[z]!)}`
+          const vals = ws.filter(w => w.per1 > 0).map(w => w.per1), pk = ws.length ? Math.max(...ws.map(w => w.peak)) : 0
+          const before = dayOfKey(keys[z]!).setHours(24, 0, 0, 0) / 1000 <= first
+          const lines: TipLine[] = before ? [name, 'No data'] : !ws.length ? [name, 'No use'] : [name, `${ws.length} ${ws.length === 1 ? 'window' : 'windows'}`,
+            { s: `Highest climb ${pk}%`, key: { col: ((k?: string) => (k ? modelCol(k) : ME))(sharesOf(ws.find(w => w.peak === pk)!)[0]?.[0]) } },
+            ...tipShares(ws.find(w => w.peak === pk)!),
+            ...tip7(Math.min(t1, dayOfKey(keys[z]!).setHours(24, 0, 0, 0) / 1000 - 1)),
+            ...(vals.length && med ? [{ s: `${fmt(median(vals))} (${usd(median(vals))}) per 1% (middle) · ${vsTxt(median(vals))}`, key: { col: colOf(median(vals)), kind: 'dot' as const } },
+              ...(vals.length > 1 ? [{ s: `Range ${fmt(Math.min(...vals))} to ${fmt(Math.max(...vals))}`, key: { col: DIM } }] : [])] : [])]
+          const xa = x0 + a * cw, wd = (z - a + 1) * cw
+          hv += hover(hitRect(xa, top, wd, base - top), `<rect x="${xa}" y="${top}" width="${wd}" height="${base - top}" fill="${INK}" fill-opacity="0.1"/>`, tipBox(xa + wd / 2, top, H, lines))
+        }
+        const every = Math.ceil(keys.length / 6)
+        // the last label ends at the edge instead of running off it
+        keys.forEach((k, i) => { if ((keys.length - 1 - i) % every === 0) { const x = x0 + i * cw + cw / 2; out += x > HW - 16 ? label(HW, H - 2, shortDay(k), 'end') : label(x, H - 2, shortDay(k), 'middle') } })
+      }
+      // The waveform: a smooth line through every dot (each step eases across,
+      // so it never overshoots one), dashed and faint where it touches a hollow
+      // dot; the fill, down to the usual line, follows the solid dots only.
+      if (med && pts.length > 1) {
+        const step = (p: [number, number, boolean], q: [number, number, boolean]) => { const xm = (p[0] + q[0]) / 2; return ` C${xm},${p[1]} ${xm},${q[1]} ${q[0]},${q[1]}` }
+        const sol = pts.filter(p => p[2]), yM = syV(med)
+        if (sol.length > 1) {
+          let f = `M${sol[0]![0]},${sol[0]![1]}`
+          for (let i = 1; i < sol.length; i++) f += step(sol[i - 1]!, sol[i]!)
+          out += `<path d="${f} L${sol[sol.length - 1]![0]},${yM} L${sol[0]![0]},${yM} Z" fill="url(#wFill)"/>`
+        }
+        let line = '', guess = ''
+        for (let i = 1; i < pts.length; i++) {
+          const seg = `M${pts[i - 1]![0]},${pts[i - 1]![1]}` + step(pts[i - 1]!, pts[i]!)
+          if (pts[i - 1]![2] && pts[i]![2]) line += seg; else guess += seg
+        }
+        if (line) out += `<path d="${line}" fill="none" stroke="url(#wLine)" stroke-width="2" stroke-linecap="round"/>`
+        if (guess) out += `<path d="${guess}" fill="none" stroke="url(#wLine)" stroke-width="1.2" stroke-opacity="0.5" stroke-dasharray="3 3"/>`
+      }
+      out += dots + hv
+      // Header: the trend, as Limit size had it (15% or more counts as a change)
+      const conf = solid.map(w => w.per1)
+      let right = `${inR.length} windows`
+      if (conf.length >= 8) {
+        const recent = median(conf.slice(-3)), chg = med > 0 ? (recent - med) / med : 0
+        right = Math.abs(chg) < 0.15 ? `Steady · usual ${fmt(med)} per 1%` : `${chg < 0 ? 'Down' : 'Up'} ${Math.round(Math.abs(chg) * 100)}% lately`
+      } else if (med) right += ` · usual ${fmt(med)} per 1%`
+      const hot = inR.filter(w => w.peak >= 90).length
+      HW = HW_FULL
+      windows = {
+        svg: svgDoc(H, out), alt: `${inR.length} 5H windows over ${range} days${hot ? `, ${hot} reached 90%` : ''}${med ? `, usual ${fmt(med)} work units per 1%` : ''}`,
+        right, rightBad: right.startsWith('Down'),
+        legend: [...[...LEGEND_ORDER, ...[...seen].filter(k => k !== 'else' && k !== 'violet' && !LEGEND_ORDER.includes(k))].filter(k => seen.has(k)).map(k => ({ name: nameOf(k), col: modelCol(k) })),
+          ...(seen.has('else') ? [{ name: nameOf('else'), col: modelCol('else') }] : []),
+          ...(seen.has('violet') ? [{ name: range === 7 ? 'Window climb' : 'Highest climb that day', col: ME }] : []), ...(p7.length ? [{ name: '7D', col: SEVEN }] : []),
+          { name: 'Bigger limit', col: UP, glyph: '●' }, { name: 'Smaller limit', col: DOWN, glyph: '●' }, { name: 'Under 15% used', col: DIM, glyph: '○' },
+          ...(range === 7 ? [] : [{ name: 'Range that day', col: DIM, glyph: '│' }]),
+          ...(med ? [{ name: `Usual ${fmt(med)}`, col: DIM, glyph: '┄' }, { name: 'Normal ±10%', col: mix(CARD, HIST, 0.5) }] : []),
+          { name: 'No use', col: DIM, glyph: '▨' }],
+      }
+      text.push(`5H windows: ${right}`)
+    }
+  }
+
+  // --- Limit by time: work per 1% of 5H by weekday and 4-hour block ---
+  // From scan.py's by_time(): every kept tick (180 days, so the range buttons
+  // do not change it), model-adjusted.  Each cell against the usual figure
+  // (all kept ticks pooled).  Same rules as 5H windows (0.7.13): green a
+  // bigger limit, red a smaller one, faint at usual and full colour at 10%
+  // off; the header names a slot only at 15%+ off.  A cell is an outline only,
+  // too little data to trust its colour, when it pools under BT_MIN_DAYS days
+  // or its 90% range is wider than 15%.  The range is measured between days
+  // (scan.py), since ticks from one session are not separate evidence.
+  let byTime: Chart | null = null
+  {
+    const bt = v.byTime
+    const SAT = 0.1, TREND = 0.15, BT_MIN_DAYS = 3  // as 5H windows: full colour 10% off, header from 15%
+    // older scans have no per-cell days: judge those by their range alone
+    const weak = (c: ByTimeCell) => (c.days ?? BT_MIN_DAYS) < BT_MIN_DAYS || c.err / c.per1 > 0.15
+    if (bt && bt.per1 > 0 && bt.grid?.some(r => r.some(Boolean))) {
+      const blocks = bt.grid[0]!.length, bh = 24 / blocks
+      // Each row pools every matching weekday in the kept ticks, so its right
+      // edge says how many days went in (scan.py by_time "days"), not a date.
+      const days = bt.days, dw = days ? 40 : 0
+      const x0 = 32, cell = (HW - x0 - dw) / blocks, ch = 13, H = 7 * (ch + 2) + 14
+      let out = '', hv = ''
+      bt.grid.forEach((row, r) => {
+        const y = r * (ch + 2)
+        out += label(x0 - 6, y + 10, WEEK[r]!, 'end')
+        if (days) out += label(HW, y + 10, `${days[r] ?? 0} ${days[r] === 1 ? 'day' : 'days'}`, 'end')
+        row.forEach((c, b) => {
+          const x = x0 + b * cell + 1, w = cell - 2
+          if (!c) { out += `<rect x="${x}" y="${y}" width="${w}" height="${ch}" rx="2" fill="${EMPTY}"/>`; return }
+          const diff = c.per1 / bt.per1 - 1, thin = weak(c)
+          const col = mix(EMPTY, diff >= 0 ? UP : DOWN, 0.1 + 0.9 * Math.min(1, Math.abs(diff) / SAT))
+          out += thin
+            ? `<rect x="${x + 0.75}" y="${y + 0.75}" width="${w - 1.5}" height="${ch - 1.5}" rx="2" fill="none" stroke="${col}" stroke-width="1.5"/>`
+            : `<rect x="${x}" y="${y}" width="${w}" height="${ch}" rx="2" fill="${col}"/>`
+          const sign = diff >= 0.005 ? '+' : diff <= -0.005 ? '−' : ''
+          hv += hover(hitRect(x, y, w, ch), `<rect x="${x - 1}" y="${y - 1}" width="${w + 2}" height="${ch + 2}" rx="3" class="o"/>`,
+            tipBox(x + w / 2, y + ch + 4, H, [`${WEEK[r]} ${hourTxt(b * bh)} to ${hourTxt(((b + 1) * bh) % 24)}`,
+              `${sign}${Math.abs(Math.round(diff * 100))}% vs usual`, `${fmt(c.per1)} work units per 1%`,
+              `${c.n} ticks${c.days ? ` over ${c.days} ${c.days === 1 ? 'day' : 'days'}` : ''}, ${c.pct}% moved`,
+              `Likely range ±${Math.round((c.err / c.per1) * 100)}%${thin ? ', too little data to judge' : ''}`]))
+        })
+      })
+      for (let b = 0; b < blocks; b += blocks > 6 ? 2 : 1) out += label(x0 + b * cell + 1, H - 1, hourTxt(b * bh).replace(' ', '').toLowerCase())
+      // the strongest trustworthy cell, for the header
+      let best: { d: number; name: string } | null = null
+      bt.grid.forEach((row, r) => row.forEach((c, b) => {
+        if (!c || weak(c)) return
+        const d_ = c.per1 / bt.per1 - 1
+        if (!best || Math.abs(d_) > Math.abs(best.d)) best = { d: d_, name: `${WEEK[r]} ${hourTxt(b * bh).replace(' ', '').toLowerCase()}` }
+      }))
+      const b_ = best as { d: number; name: string } | null
+      const right = (b_ && Math.abs(b_.d) >= TREND ? `${b_.name} ${b_.d > 0 ? '+' : '−'}${Math.round(Math.abs(b_.d) * 100)}%` : `${bt.ticks} ticks · no clear pattern yet`)
+      byTime = {
+        svg: svgDoc(H, out + hv), alt: `Work per 1% of 5H by weekday and ${bh}-hour block against the usual figure of ${bt.ticks} ticks`, right,
+        legend: [{ name: 'Smaller limit', col: DOWN }, { name: 'Bigger limit', col: UP }, { name: 'Outline: too little data', col: DIM }],
+      }
+      text.push(`Limit by time: ${right}`)
+    }
+  }
+
+  // --- Projects: where the work went ---
+  let projects: Chart | null = null
+  {
+    const P: Record<string, number> = {}
+    for (const k of keys) for (const [p, u] of Object.entries(D[k]?.p ?? {})) P[p] = (P[p] ?? 0) + u
+    const all = Object.entries(P).sort((a, b) => b[1] - a[1])
+    if (all.length) {
+      const topN = all.slice(0, 5), rest = all.slice(5).reduce((a, b) => a + b[1], 0)
+      const rows = rest > 0 ? [...topN, ['Other', rest] as [string, number]] : topN
+      const rowH = 22, H = rows.length * rowH, lx = 126
+      const max = Math.max(...rows.map(r => r[1]))
+      let out = `<defs>${gradDef('pj', ME, false)}${gradDef('po', MODEL_COL.other!, false)}</defs>`, hv = ''
+      const sum = all.reduce((a, b) => a + b[1], 0)
+      rows.forEach(([name, u], i) => {
+        const y = i * rowH + 4, w = Math.max(2, (u / max) * (HW - lx - 52))
+        const nm = name.length > 20 ? name.slice(0, 19) + '…' : name
+        out += `<text x="0" y="${y + 11}" fill="${INK}" font-size="11">${esc(nm)}</text>` +
+          rightBar(lx, y, w, 14, name === 'Other' && i === rows.length - 1 && rest > 0 ? 'url(#po)' : 'url(#pj)') +
+          `<text x="${lx + w + 6}" y="${y + 11}" fill="${DIM}" font-size="11">${esc(valTxt(u))}</text>`
+        const isRest = name === 'Other' && i === rows.length - 1 && rest > 0
+        hv += hover(hitRect(-4, y - 3, HW + 4, rowH), `<rect x="-4" y="${y - 3}" width="${HW + 4}" height="${rowH}" rx="4" fill="${INK}" fill-opacity=".07"/>`,
+          tipBox(lx + w + 40, y - 3, Math.max(H, 48), [isRest ? `Other (${all.length - 5} folders)` : name, `${valTxt(u)} · ${Math.round((u / sum) * 100)}% of work`, `${fmt(u)} work units`]))
+      })
+      out += hv
+      projects = { svg: svgDoc(Math.max(H, 48), out), alt: `Top projects: ${rows.map(r => `${r[0]} ${valTxt(r[1])}`).join(', ')}`, right: `${unit}, ${range} days` }
+      text.push(`Projects: ${rows.slice(0, 3).map(r => `${r[0]} ${valTxt(r[1])}`).join(' · ')}`)
+    }
+  }
+
+  // --- Hours: weekday x hour, one hue by strength ---
+  let hours: Chart | null = null
+  {
+    const M = WEEK.map(() => Array(24).fill(0) as number[])
+    for (const k of keys) {
+      const b = D[k]
+      if (!b) continue
+      const wd = (dayOfKey(k).getDay() + 6) % 7 // Monday first
+      b.h.forEach((u, h) => { M[wd]![h] = M[wd]![h]! + u })
+    }
+    const max = Math.max(...M.flat())
+    if (max > 0) {
+      const x0 = 32, cell = (HW - x0) / 24, ch = 13, H = 7 * (ch + 2) + 14
+      let out = '', hv = ''
+      const all = M.flat().reduce((a, b) => a + b, 0)
+      M.forEach((row, r) => {
+        out += label(x0 - 6, r * (ch + 2) + 10, WEEK[r]!, 'end')
+        row.forEach((u, h) => {
+          const t = u / max, x = x0 + h * cell + 1, y = r * (ch + 2)
+          out += `<rect x="${x}" y="${y}" width="${cell - 2}" height="${ch}" rx="2" fill="${t < 0.02 ? EMPTY : ME}" fill-opacity="${t < 0.02 ? 1 : (0.18 + t * 0.82).toFixed(2)}"/>`
+          // 0.7.19: Hours was the pane's biggest chart (168 tooltips).  An
+          // empty cell gets none (it only said "No work"), and the hover
+          // target outlines itself on hover (class k in HOVER_CSS) instead of
+          // carrying a second outline shape.
+          if (u > 0) hv += hover(`<rect x="${x - 1}" y="${y - 1}" width="${cell}" height="${ch + 2}" rx="3" fill="transparent" class="k"/>`, '',
+            tipBox(x + cell / 2, y + ch + 4, H, [`${WEEK[r]} ${hourTxt(h)} to ${hourTxt((h + 1) % 24)}`, valTxt(u),
+              `${fmt(u)} work units · ${Math.round((u / all) * 100)}% of ${range} days`]))
+        })
+      })
+      out += hv
+      for (const h of [0, 6, 12, 18]) out += label(x0 + h * cell + 1, H - 1, hourTxt(h).replace(' ', '').toLowerCase())
+      hours = { svg: svgDoc(H, out), alt: 'Work by weekday and hour of day', right: 'by hour, local time', legend: [{ name: 'Less', col: mix(CARD, ME, 0.3) }, { name: 'More', col: ME }] }
+    }
+  }
+
+  // --- Re-reading: per day, re-reading (grey) under new work (accent) ---
+  let reread: Chart | null = null
+  {
+    const H = 100, x0 = 34, top = 8, base = H - 16
+    const totals = keys.map(k => dayTotal(D[k]))
+    const max = niceMax(val(Math.max(...totals, 0)) * 1.05)
+    const sy = (x: number) => (x / max) * (base - top)
+    const sx = (HW - x0) / keys.length, gap = sx > 6 ? 2 : 1, bw = Math.max(1, sx - gap)
+    let out = `<defs>${gradDef('rn', ME, true)}</defs>` + [0, max / 2, max].map(t => gridLine(x0, base - sy(t), tick(t))).join(''), hv = ''
+    for (const [a, z] of hoverSpans(keys.length)) {
+      const cx = x0 + ((a + z + 1) / 2) * sx
+      const name = a === z ? longDay(keys[a]!) : `${shortDay(keys[a]!)} to ${shortDay(keys[z]!)}`
+      const t = totals.slice(a, z + 1).reduce((p, q) => p + q, 0)
+      const r = keys.slice(a, z + 1).reduce((p, k) => p + (D[k]?.r ?? 0), 0)
+      hv += hover(hitRect(x0 + a * sx, top, (z - a + 1) * sx, base - top), a === z ? crossX(cx, top, base) : `<rect x="${x0 + a * sx}" y="${top}" width="${(z - a + 1) * sx}" height="${base - top}" fill="${INK}" fill-opacity=".07"/>`,
+        tipBox(cx, top, H, t > 0
+          ? [name, `Re-reading ${Math.round((r / t) * 100)}% · ${valTxt(r)}`, `New work ${valTxt(t - r)}`, `Total ${valTxt(t)}`]
+          : [name, 'No work']))
+    }
+    keys.forEach((k, i) => {
+      const b = D[k], t = totals[i]!
+      if (!b || t <= 0) return
+      const hh = sy(val(b.r)), nh = sy(val(t - b.r)), x = x0 + i * sx + gap / 2
+      out += `<rect x="${x}" y="${base - hh}" width="${bw}" height="${hh}" fill="${HIST}"/>` + upBar(x, base - hh - nh, bw, Math.max(0.5, nh - 1), 'url(#rn)')
+    })
+    out += label(x0 + 2, H - 2, shortDay(keys[0]!)) + label(HW, H - 2, 'Today', 'end') + hv
+    const R = keys.reduce((a, k) => a + (D[k]?.r ?? 0), 0), T = totals.reduce((a, b) => a + b, 0)
+    if (T > 0) {
+      reread = {
+        svg: svgDoc(H, out), alt: `${Math.round((R / T) * 100)}% of work re-reading the conversation over ${range} days`, right: `${Math.round((R / T) * 100)}% of work`,
+        legend: [{ name: 'Re-reading the conversation', col: HIST }, { name: 'New work', col: ME }],
+      }
+    }
+  }
+
+  return { ok: Object.keys(D).length > 0, full: !!hist?.full, unit, tiles, daily, pace, pace7, windows, byTime, projects, hours, reread, text }
+}

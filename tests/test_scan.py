@@ -518,10 +518,10 @@ for rule, n in ((3, 0), (RULE_NOW, 1)):
             {"samples": [], "ledger": [dict(gone, rule=rule)]})
     check(f"limit check counts a rule-{rule} row it cannot rebuild", d["_check"]["n"], n)
 
-# 27. The History pane's limit chart uses the same rule (register.tsx).
-reg = open(os.path.join(os.path.dirname(os.path.abspath(SCAN)), "register.tsx")).read()
+# 27. The History pane's limit chart uses the same rule (numbers.ts).
+reg = open(os.path.join(os.path.dirname(os.path.abspath(SCAN)), "numbers.ts")).read()
 m_ = re.search(r"LEDGER_RULE = (\d+)", reg)
-check("register.tsx LEDGER_RULE equals scan.py RULE", int(m_.group(1)) if m_ else None, RULE_NOW)
+check("numbers.ts LEDGER_RULE equals scan.py RULE", int(m_.group(1)) if m_ else None, RULE_NOW)
 
 # 28. A transcript rewritten in place at the same size, past the first 4 KB,
 #     is read again (1,000 -> 2,000 input tokens).

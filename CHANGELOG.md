@@ -2,6 +2,10 @@
 
 All notable changes to Mana Pool. Versions follow `version` in `.claude-plugin/plugin.json`. To update an installed copy: `claude plugin update manapool@manapool` from a shell; the new version loads in the next session.
 
+## Unreleased
+
+- **The mod's code is split into five files.**  `hooks/register.tsx` had grown to about 2,870 lines holding the band, the History charts, the manual, the commands and the refresh logic.  The colours, the numbers, the charts and the manual text now each have a file of their own (`look.ts`, `numbers.ts`, `history.ts`, `manual.ts`), so a change to one can't break another.  Code was moved, not changed: nothing you see or any figure is different.  New tests check that a chosen colour still reaches the band and the History pane, and that the manual and the `/manapool` reply come out whole.
+
 ## 0.7.21 (2026-12-01)
 
 - **Colours.**  The History pane's cards and greys come in Runenir's nine gemstone colours: Onyx, Amethyst, Sapphire, Turquoise, Emerald, Citrine, Sunstone, Ruby and Rose Quartz.  Pick one from the Colour menu in the pane's header or with `/manapool colour <name>`; the choice is kept.  The side panel itself keeps the app's colour.  Onyx, plain grey, is the default, so the pane sits on any app theme (it was Runenir's violet-tinted Amethyst for everyone).  Each keeps Amethyst's lightness and turns only the hue, so text contrast is the same in all nine (APCA Lc 95 text, 47 to 48 captions).  Model colours, green and red don't change.

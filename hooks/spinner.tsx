@@ -3,7 +3,7 @@
 // 6 times a second, and every redraw replaced the band's buttons, so a click
 // that landed between two frames did nothing.  Here only this one cell redraws,
 // and the buttons beside it stay put.  The desktop app draws an animated SVG
-// instead (SPIN_SVG in register.tsx), which needs no redraws at all.
+// instead (SPIN_SVG in look.ts), which needs no redraws at all.
 import type { ClientModule } from 'claude-code'
 
 const FR = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'

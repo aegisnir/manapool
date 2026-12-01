@@ -533,3 +533,70 @@ for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) {
     }
   }
 }
+
+
+// Safety net for the register.tsx split (2026-12-01).  Colours live in one
+// file and are read by others; these prove a chosen look still reaches both
+// the band and the History pane, and that the manual and /manapool reply
+// still come out whole.
+const RUBY = { card: '#130808', ink: '#f5e9ea', dim: '#a29898', hist: '#736969', sep: '#4e4545', tipBg: '#3c3333' }
+// The same roles in Onyx (the default look) and Amethyst (the values the
+// greys hold before any look is applied): neither may show under Ruby.
+const NOT_RUBY = ['#0b0b0b', '#ececec', '#9a9a9a', '#6b6b6b', '#474747', '#353535',
+  '#0b0a14', '#edebf4', '#9b99a1', '#6c6a72', '#48464d', '#36343b']
+const seedLook = (on: any, keys: Record<string, [string, unknown]>) =>
+  on('state.get', (_: unknown, e: any) => {
+    const k = keys[e.key]
+    return k ? { value: { value: { shape: k[0], value: k[1] }, version: 1 } } : { value: { value: undefined, version: 0 } }
+  })
+
+test('colour: Ruby reaches the desktop band', async ($, on) => {
+  seedLook(on, { view: ['view-3', viewOf(12, 30, { check: CHECK, session: SESSION })], look: ['look-1', 'ruby'] })
+  const ui = await $.ui.mount(BAND('desktop'))
+  const all = JSON.stringify(await ui.findAll({} as any))
+  for (const c of [RUBY.ink, RUBY.dim, RUBY.hist, RUBY.sep]) expect(all).toContain(c)
+  for (const c of NOT_RUBY) expect(all).not.toContain(c)
+  await ui.unmount()
+})
+
+test('colour: Ruby reaches the History pane, tooltips included', async ($, on) => {
+  const d = new Date(), key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+  const ra = iso(NOW + 3 * 86400e3)
+  const hist = viewOf(12, 10, {
+    wins: [{ kind: 'seven_day', pct: 10, resetsAt: ra, tokens: { ...tok, units: 100000, listUnits: 100000 } }],
+    samples: [{ at: NOW / 1000 - 600, kind: 'seven_day', pct: 10, lu: 100000, resetsAt: ra }],
+    history: { full: true, days: { [key]: { m: { opus: 100000 }, p: { x: 100000 }, h: Array(24).fill(0), r: 0, n: 1 } } },
+  })
+  seedLook(on, { hist: ['hist-1', hist], range: ['range-1', 7], look: ['look-1', 'ruby'] })
+  on('store.get', () => ({ value: [] }))
+  const ui = await $.ui.mount({ plugin: 'manapool', component: 'Pane', requestId: 'manapool-history', surface: 'desktop',
+    props: { title: 'Mana Pool History', isFocused: false, bodyColumns: 60, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} } } as any)
+  const src = ((await ui.findAll({ type: 'Svg' })) as any[]).map(x => String(x.props?.source ?? x.source ?? '')).join('\n')
+  expect(src).toContain(RUBY.card)   // the chart cards
+  expect(src).toContain(RUBY.tipBg)  // the tooltip box, from the rebuilt hover CSS
+  for (const c of NOT_RUBY) expect(src).not.toContain(c)
+  await ui.unmount()
+})
+
+test('the manual pane draws the whole manual', async ($, on) => {
+  seed(on, viewOf(12, 30, { check: CHECK, session: SESSION }))
+  on('store.get', () => ({ value: [] }))
+  const ui = await $.ui.mount({ plugin: 'manapool', component: 'Pane', requestId: 'manapool', surface: 'desktop',
+    props: { title: 'Mana Pool', isFocused: false, bodyColumns: 60, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} } } as any)
+  const all = JSON.stringify(await ui.findAll({} as any))
+  expect(all).toContain('# Mana Pool: user manual')
+  expect(all).toContain('/manapool history')
+  await ui.unmount()
+})
+
+test('/manapool answers with the plain-text summary', async ($, on) => {
+  on('ui.open', () => ({ value: { isPlaced: true } })); on('clock.now', () => ({ value: Date.now() }))
+  seed(on, viewOf(12, 30, { check: CHECK, session: SESSION }))
+  const r: any = await ($ as any).command.run({ command: 'manapool', args: '' })
+  const text = String(r?.text)
+  expect(text).toMatch(/^5H {2}\d/m)
+  expect(text).toMatch(/^7D {2}\d/m)
+  expect(text).toMatch(/^Elsewhere {2}3% of 5H/m)
+  expect(text).toMatch(/^Cost: /m)
+  expect(text).toMatch(/^Context: /m)
+})
