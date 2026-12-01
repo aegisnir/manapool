@@ -3,6 +3,7 @@
 // leave them, draws the band above the prompt, and reads its words back.
 // No scan runs: nothing here reads transcripts or starts Python.
 import { expect, test } from 'claude-code/testing'
+import type { Mounted } from 'claude-code/testing'
 import { lookFromScene, lookOf } from '../hooks/look.js'
 
 const NOW = Date.now()
@@ -447,7 +448,9 @@ for (const size of ['mini', 'full'] as const) {
 // ⊕/⊖ is never lost to a redraw.  Terminal: its own region on its own clock.
 test('terminal: the spinner turns in its own region', async ($, on) => {
   seed(on, viewOf(12, 30, { refreshing: true }))
-  const ui = await $.ui.mount(BAND('terminal'))
+  // Typed as a terminal drawing: `advance` (a Client's clock) exists only on
+  // surfaces whose tables have a Client, and BAND's surface is a variable.
+  const ui = (await $.ui.mount(BAND('terminal'))) as Mounted<'terminal'>
   // the header's spinner region (each 7D/5H percent has its own too)
   const glyph = async () => (await ui.find({ type: 'Text', in: 'spin' } as any))?.text
   expect(await ui.find({ type: 'Client' } as any)).toBeDefined()
