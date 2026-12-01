@@ -52,8 +52,8 @@ export let DIM = '#9b99a1'       // caption grey (follows the look: setLook)
 // frames, each shown for 160 ms by a CSS animation the SVG runs by itself, so
 // the band never redraws to turn it.  Negative delays start every frame mid-
 // cycle at once.  Where animation does not run, or with Reduce Motion, the
-// first frame stays.
-export const SPIN_SVG = (() => {
+// first frame stays.  Drawn in the caption grey, so setLook rebuilds it.
+const spinSvg = () => {
   const FR = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏', n = FR.length, ms = 160
   const frames = [...FR].map((g, k) =>
     `<text class="f${k === 0 ? ' f0' : ''}" x="0" y="10" style="animation-delay:-${((n - k) % n) * ms}ms">${g}</text>`).join('')
@@ -62,7 +62,34 @@ export const SPIN_SVG = (() => {
     `@keyframes s{0%{opacity:1}${100 / n}%,100%{opacity:0}}` +
     `@media (prefers-reduced-motion:reduce){.f{animation:none}}</style>` +
     `<g font-family="Menlo, 'Apple Symbols', monospace" font-size="11" fill="${DIM}">${frames}</g></svg>`
-})()
+}
+export let SPIN_SVG = spinSvg()
+// The Sync switch: Runenir's switch (the -nir UI library, proof/switches,
+// "Plain" look).  A 42 x 24 pill and an 18 px white knob inset 3 px.  Off: a
+// grey track (white at 11%) pressed into the surface (a shadow along the top
+// inside edge, a faint 7% rim).  On: a flat fill in the accent, no glow.
+// `from` (the value before a click, given only right after one) slides the
+// knob 18 px in 200 ms (--runenir-duration-switch) on --runenir-ease-out,
+// moving only transform and opacity; Reduce Motion skips the slide.  The pane
+// draws it; the click lands on the invisible region over it (switch.tsx).
+export const switchSvg = (on: boolean, fill: string, from?: boolean) => {
+  const slide = from !== undefined && from !== on
+  const anim = (name: string, a: string, b: string) => slide
+    ? `.${name}{animation:${name} 200ms cubic-bezier(.23,1,.32,1) both}@keyframes ${name}{from{${a}}to{${b}}}` : ''
+  const offOp = on ? 0 : 1, onOp = on ? 1 : 0
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 42 24" width="42" height="24">` +
+    `<style>${anim('k', `transform:translateX(${on ? -18 : 18}px)`, 'transform:none')}` +
+    `${anim('f', `opacity:${offOp}`, `opacity:${onOp}`)}${anim('o', `opacity:${onOp}`, `opacity:${offOp}`)}` +
+    `@media (prefers-reduced-motion:reduce){.k,.f,.o{animation:none}}</style>` +
+    // the inner shadow along the top edge: a ring around the pill, blurred and nudged down 1 px, clipped to the pill
+    `<defs><clipPath id="p"><rect width="42" height="24" rx="12"/></clipPath>` +
+    `<filter id="i" x="-20%" y="-50%" width="140%" height="200%"><feGaussianBlur stdDeviation="1"/><feOffset dy="1"/></filter></defs>` +
+    `<rect width="42" height="24" rx="12" fill="#fff" fill-opacity=".11"/>` +
+    `<g class="o" opacity="${offOp}"><g clip-path="url(#p)"><path filter="url(#i)" fill="#000" fill-opacity=".45" fill-rule="evenodd" d="M-6-6H48V30H-6Z M12 0H30A12 12 0 0 1 30 24H12A12 12 0 0 1 12 0Z"/></g>` +
+    `<rect x=".5" y=".5" width="41" height="23" rx="11.5" fill="none" stroke="#fff" stroke-opacity=".07"/></g>` +
+    `<rect class="f" width="42" height="24" rx="12" fill="${fill}" opacity="${onOp}"/>` +
+    `<circle class="k" cx="${on ? 30 : 12}" cy="12" r="9" fill="#fff"/></svg>`
+}
 // Pill levels: 0 green, 1 blue (an opportunity), 2 amber, 3 red.  Pills follow
 // Runenir's badge rule: the level sits in the pill's tint and edge, and the
 // words are main text (APCA Lc 87 to 89, where coloured words were 43 to 66).
@@ -116,6 +143,15 @@ export const LOOKS = {
   rosequartz: ['Rose Quartz', '#12080d #1d1016 #26161d #40383b #f3e9ee #a1989b #72696c #51464b #4d4548 #3b3336 #534b4e'],
 } as const
 export type LookName = keyof typeof LOOKS
+// The Sync switch's "on" fill in each look: Runenir's --runenir-accent-fill
+// (the accent at OKLCH lightness 0.65 at most) for the accent the Runenir
+// theme mod gives each colour (runenir-claude-theme presets.ts: Runenir's
+// #a48bff turned to each hue; Onyx's slate #94a3b8), so the switch matches
+// the Claude theme.  Worked out once with the same OKLab maths as hexOk.
+export const SWITCH_ON: Record<LookName, string> = {
+  onyx: '#8290a5', amethyst: '#9278eb', sapphire: '#0099e6', turquoise: '#00a892', emerald: '#00ac6f',
+  citrine: '#bb8400', sunstone: '#dd691e', ruby: '#e25d6b', rosequartz: '#d65e9d',
+}
 export const LOOK_NAMES = Object.keys(LOOKS) as LookName[]
 export const DEFAULT_LOOK: LookName = 'onyx'
 // "rose quartz", "Rose-Quartz" and "rosequartz" all name the same look.
@@ -123,6 +159,19 @@ export const toLook = (s: unknown): LookName | undefined => {
   const k = String(s ?? '').toLowerCase().replace(/[\s_-]/g, '')
   return (LOOK_NAMES as string[]).includes(k) ? (k as LookName) : undefined
 }
+// Sync with Runenir: the Runenir theme mod's nine colours have the same names
+// as Mana Pool's looks, so the two can share one colour.
+// Runenir names its backdrop scene `runenir-<colour>` (runenir-theme's
+// register.tsx, apply()).  Any other scene, or none, is not Runenir's.
+export const lookFromScene = (scene: unknown): LookName | undefined => {
+  const m = /^runenir-(.+)$/.exec(String(scene ?? ''))
+  return m ? toLook(m[1]) : undefined
+}
+// The look to draw: with sync on, the last colour Runenir set; otherwise (or
+// before Runenir has set one) Mana Pool's own.  `synced` is the caller's
+// "sync is on and Runenir is here this session".
+export const lookOf = (own: unknown, seen: unknown, synced: boolean): LookName =>
+  (synced ? toLook(seen) : undefined) ?? toLook(own) ?? DEFAULT_LOOK
 // Points every grey at the chosen look.  Called at the top of each render
 // (band and History pane), before any colour is read; rendering is
 // synchronous after that, so nothing sees a half-switched look.
@@ -132,6 +181,7 @@ export const toLook = (s: unknown): LookName | undefined => {
 export const setLook = (n: LookName) => {
   ;[CARD, TILE, EMPTY, GRID, INK, DIM, HIST, SEVEN, SEP, TIP_BG, TIP_LINE] = LOOKS[n][1].split(' ') as [string, string, string, string, string, string, string, string, string, string, string]
   HOVER_CSS = hoverCss()
+  SPIN_SVG = spinSvg()
 }
 // Hover.  The pane draws each chart in a sandboxed frame that runs CSS but no
 // scripts (Svg isInteractive), so the crosshair and tooltip are CSS :hover

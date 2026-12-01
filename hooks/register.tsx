@@ -4,7 +4,7 @@ import type { Register } from 'claude-code'
 import type { Check, LedgerRow, Sample, Session, View, Win } from '../types'
 import { CMD, KEEP_SESSION_MS, MAX_LEDGER, MAX_SESSIONS, NO_TOKENS, SPAN, TTL_MS, WALL_MS, cap, clock, derive, dur, esc, fmt, pctTxt, summaryText } from './numbers.js'
 import type { Pill } from './numbers.js'
-import { COLD, DEFAULT_LOOK, DIM, HIST, INK, LOOKS, LOOK_NAMES, LVL, ME, RED, SEP, SPIN_SVG, SURFACE, WARM, hexOk, mix, setLook, shiftEnd, shiftStart, tipOk, toLook, tone } from './look.js'
+import { COLD, DEFAULT_LOOK, DIM, HIST, INK, LOOKS, LOOK_NAMES, LVL, ME, RED, SEP, SPIN_SVG, SURFACE, SWITCH_ON, WARM, switchSvg, hexOk, lookFromScene, lookOf, mix, setLook, shiftEnd, shiftStart, tipOk, toLook, tone } from './look.js'
 import type { LookName } from './look.js'
 import { historyView } from './history.js'
 import type { Chart, HistRange } from './history.js'
@@ -12,15 +12,25 @@ import { manualText } from './manual.js'
 
 // The side pane's id.
 const PANE = 'manapool'
-const BUILD = '2026-12-01.15' // bump on each edit: the store's `loaded` key shows which build is running
+const BUILD = '2026-12-01.18' // bump on each edit: the store's `loaded` key shows which build is running
 const view = atom({ plugin: 'manapool', key: 'view' } as const, null, { shape: 'view-3' })
 const mode = atom({ plugin: 'manapool', key: 'mode' } as const, 'full', { shape: 'mode-3' })
 const lastReply = atom({ plugin: 'manapool', key: 'lastReply' } as const, null, { shape: 'last-3' })
 const busyAtom = atom({ plugin: 'manapool', key: 'busy' } as const, false, { shape: 'busy-3' })
 const rangeAtom = atom({ plugin: 'manapool', key: 'range' } as const, 30, { shape: 'range-1' })
-// The chosen look (see LOOKS).  The atom redraws the band and History pane
-// when it changes; the store keeps the choice for later sessions.
+// Theme.  Four values; the atoms redraw the band and History pane when they
+// change, and the store keeps the first three for later sessions.
+// - look: Mana Pool's own colour (see LOOKS), used with sync off or without Runenir.
+// - runenir: the last colour the Runenir theme mod set ('' = none seen).  The
+//   store keeps it: a Mana Pool reload does not make Runenir set it again.
+// - sync: Sync with Runenir, on by default.  On, and with Runenir here, the
+//   two share one colour: picking one in Mana Pool runs /runenir, and a
+//   /runenir pick reaches Mana Pool through the theme.set hook.
+// - runenirHere: Runenir is loaded in this session (session-only).
 const lookAtom = atom({ plugin: 'manapool', key: 'look' } as const, 'onyx', { shape: 'look-1' })
+const runenirAtom = atom({ plugin: 'manapool', key: 'runenir' } as const, '', { shape: 'runenir-1' })
+const syncAtom = atom({ plugin: 'manapool', key: 'sync' } as const, true, { shape: 'sync-1' })
+const runenirHereAtom = atom({ plugin: 'manapool', key: 'runenirHere' } as const, false, { shape: 'runenirhere-1' })
 // The History pane's own copy of the numbers.  The desktop app can lose a
 // redraw of a pane this heavy (about 200k characters of charts) when another
 // redraw lands while it is still drawing: the old drawing stays up with dead
@@ -72,11 +82,51 @@ type IO = {
   lastReply: () => Promise<number | null>
 }
 
-// Picks a look: the atom redraws the band and History pane now, the store
-// remembers it for the next session.  Used by the dots and /manapool colour.
-async function chooseLook($: any, n: LookName) {
+// The theme as it stands: each value, and the look to draw.  Read while
+// drawing, so the band and pane redraw when any of them changes.
+async function themeNow($: any) {
+  const own = toLook(await read($, lookAtom)) ?? DEFAULT_LOOK
+  const seen = toLook(await read($, runenirAtom))
+  const sync = (await read($, syncAtom)) !== false
+  const here = (await read($, runenirHereAtom)) === true
+  // Synced: sync is on and Runenir is here to share with.
+  const synced = sync && here
+  return { own, seen, sync, here, synced, look: lookOf(own, seen, synced) }
+}
+// Picks a colour (the Theme menu; /manapool theme when not synced).  Mana Pool's own colour
+// always changes, so it is ready if sync is turned off.  Synced, Runenir
+// changes too: /runenir is run as if typed (its reply shows in the chat, and it
+// waits until Claude is idle).  Mana Pool shows the colour at once rather than
+// waiting for Runenir's theme to come back through the theme.set hook; if
+// Runenir refuses, Mana Pool goes back to Runenir's colour and says why.
+async function pickLook($: any, n: LookName, synced: boolean) {
   await update($, lookAtom, () => n)
   await $.store.set('look', n).catch(() => undefined)
+  if (!synced) return
+  const before = await read($, runenirAtom)
+  await update($, runenirAtom, () => n)
+  // Not awaited: the command runs once the session is idle, and a menu pick
+  // must not wait for that.
+  $.command.run({ command: 'runenir', args: n }).catch(async (err: unknown) => {
+    await update($, runenirAtom, () => before).catch(() => undefined)
+    $.ui.toast(`Runenir did not change: ${String((err as Error)?.message ?? err).slice(0, 120)}`)
+  })
+}
+// The Sync switch's last change, so the redraw right after a click slides the
+// knob (switchSvg's `from`) and later redraws don't replay the slide.
+// shortcut: module-level, so a reload forgets it (the switch then just shows
+// the saved value, unanimated).
+let syncSlide = { from: true, at: 0 }
+// Turns Sync with Runenir on or off, and remembers it.  Turning it off keeps
+// the colour on screen (it becomes Mana Pool's own), so nothing jumps.
+async function setSync($: any, turnOn: boolean, showing: LookName) {
+  syncSlide = { from: !turnOn, at: Date.now() }
+  if (!turnOn) {
+    await update($, lookAtom, () => showing)
+    await $.store.set('look', showing).catch(() => undefined)
+  }
+  await update($, syncAtom, () => turnOn)
+  await $.store.set('sync', turnOn).catch(() => undefined)
 }
 // The band's ▤ and ⓘ: each opens or closes its own pane, and opening one
 // closes the other, so only one Mana Pool pane is open at a time.
@@ -413,6 +463,33 @@ export const register: Register = on => {
     }
   }
 
+  // Sync with Runenir: watch every theme the session is given (any mod's
+  // $.theme.set passes through here) and note Runenir's colour from its scene
+  // name.  It never changes the theme: the call goes on untouched first, so a
+  // failure here cannot stop a theme being set.  No .catch on purpose: a
+  // hook that throws here is skipped and the theme goes on as asked (validate
+  // lists it as "gating hook without .catch").  Kept inline (see the band).
+  // shortcut: knows Runenir only by its scene name (`runenir-<colour>`); if
+  // Runenir ever renames its scenes, Sync stays on the last colour seen.
+  on('theme.set', async ($, e, next) => {
+    const result = await next(e)
+    const seen = lookFromScene((e.backdrop as { scene?: unknown } | undefined)?.scene)
+    if (seen) {
+      await update($, runenirHereAtom, () => true).catch(() => undefined)
+      await update($, runenirAtom, () => seen).catch(() => undefined)
+      await $.store.set('runenir', seen).catch(() => undefined)
+    }
+    return result
+  })
+
+  // The Sync switch's click (switch.tsx posts { sync }).  Saves it; the pane
+  // then redraws and hands the switch the saved value.  Kept inline.
+  on('ui.message', async ($, e, next) => {
+    if (e.element !== 'sync' || typeof (e.data as { sync?: unknown })?.sync !== 'boolean') return next(e)
+    await setSync($, (e.data as { sync: boolean }).sync, (await themeNow($)).look)
+    return {}
+  })
+
   on('session.start', async ($, e, next) => {
     // A failure here must not stop the band loading.
     await $.command.register({ name: CMD, description: 'Mana Pool: limit runway, turn cost, hand-off advice and the limit audit' }).catch(() => undefined)
@@ -422,9 +499,18 @@ export const register: Register = on => {
     try { version = String(JSON.parse(String(await $.fs.read(`${$.plugin.root}/.claude-plugin/plugin.json`))).version ?? '') } catch { /* no label */ }
     // Load stamp: which build is running, so a reload can be confirmed from the store.
     await $.store.set('loaded', { build: BUILD, at: await $.clock.now() } as any).catch(() => undefined)
-    // The look chosen in an earlier session (the store outlives the session).
+    // The theme from earlier sessions (the store outlives the session): Mana
+    // Pool's own colour, the last Runenir colour seen, and Sync (absent = on).
     const savedLook = toLook(await $.store.get('look').catch(() => undefined))
     if (savedLook) await update($, lookAtom, () => savedLook).catch(() => undefined)
+    const savedSeen = toLook(await $.store.get('runenir').catch(() => undefined))
+    if (savedSeen) await update($, runenirAtom, () => savedSeen).catch(() => undefined)
+    if ((await $.store.get('sync').catch(() => undefined)) === false) await update($, syncAtom, () => false).catch(() => undefined)
+    // Is Runenir here?  Its /runenir command says so even when Runenir set its
+    // theme before this hook ran, or this is a Mana Pool reload.  If Runenir
+    // starts after this, its theme.set marks it here instead.
+    const cmds = await $.command.list().catch(() => [] as { name: string }[])
+    if (cmds.some((c: { name: string }) => c.name === 'runenir')) await update($, runenirHereAtom, () => true).catch(() => undefined)
     const io: IO = {
       usage: () => $.session.usage(),
       usageBreak: () => $.session.usage({ breakdown: 'summary' }),
@@ -517,15 +603,29 @@ export const register: Register = on => {
     // The panes' close and the band's ⊖/⊕ as commands, for when a click does
     // nothing: some terminals drop mouse input, and a desktop side pane's own
     // close mark has been seen to do nothing.  (From aueibu's fork.)
-    // /manapool colour lists the looks; /manapool colour ruby picks one.
-    if (/^colou?r\b/.test(arg)) {
-      const typed = arg.replace(/^colou?r\s*/, '')
-      const cur = toLook(await read($, lookAtom)) ?? DEFAULT_LOOK
-      if (!typed) return { text: `Mana Pool colour\n${LOOK_NAMES.map(n => `${n === cur ? '●' : '○'} ${LOOKS[n][0]}`).join('\n')}\n\n/manapool colour <name> to change` }
+    // /manapool theme lists the colours; /manapool theme ruby picks one (while
+    // synced it points to /runenir instead); /manapool theme sync [on|off]
+    // works the Sync button.  (Was `colour` until 0.8.1; no alias, by choice.)
+    if (/^theme\b/.test(arg)) {
+      const typed = arg.replace(/^theme\s*/, '')
+      const t = await themeNow($)
+      const onOff = (b: boolean) => (b ? 'On' : 'Off')
+      const syncLine = t.here ? `Sync with Runenir: ${onOff(t.sync)}` : 'Sync with Runenir: Runenir not installed'
+      if (!typed) return { text: `Mana Pool theme\n${LOOK_NAMES.map(n => `${n === t.look ? '●' : '○'} ${LOOKS[n][0]}`).join('\n')}\n${syncLine}\n\n/manapool theme <name> to change\n/manapool theme sync on|off` }
+      const m = /^sync(?:\s+(on|off))?$/.exec(typed)
+      if (m) {
+        const turnOn = m[1] !== 'off'
+        await setSync($, turnOn, t.look)
+        return { text: t.here ? `Sync with Runenir: ${onOff(turnOn)}` : `Sync with Runenir: ${onOff(turnOn)} (Runenir not installed)` }
+      }
       const want = toLook(typed)
-      if (!want) return { text: `No colour "${typed}".  Options: ${LOOK_NAMES.map(n => LOOKS[n][0]).join(', ')}` }
-      await chooseLook($, want)
-      return { text: `Mana Pool colour: ${LOOKS[want][0]}` }
+      if (!want) return { text: `No theme "${typed}".  Options: ${LOOK_NAMES.map(n => LOOKS[n][0]).join(', ')}, sync on, sync off` }
+      // Synced, /runenir is the way: a command can't run another command
+      // (the engine refuses, as the second would wait on the first), and
+      // changing only Mana Pool would break the sync.  /runenir changes both.
+      if (t.synced) return { text: `Sync with Runenir is on: /runenir ${want} changes both.` }
+      await pickLook($, want, false)
+      return { text: `Mana Pool theme: ${LOOKS[want][0]}` }
     }
     if (arg === 'close') {
       await $.ui.close({ id: PANE }).catch(() => undefined)
@@ -610,7 +710,7 @@ export const register: Register = on => {
   // module loading (2026-11-06), the same trap as passing `$` to a helper.
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     started = true
-    setLook(toLook(await read($, lookAtom)) ?? DEFAULT_LOOK)
+    setLook((await themeNow($)).look)
     const v = await read($, view)
     if (e.props.hasSurvey || !v) return next(e)
     const { Box, Text, Button, Client, Svg: SvgEl } = $.ui.resolve(e) as any
@@ -1097,9 +1197,9 @@ export const register: Register = on => {
   // The History pane: charts of past use (see historyView).
   on('ui.render', { component: 'Pane', requestId: HPANE }, async ($, e) => {
     started = true
-    const { Box, Text, Button, Select, Svg } = $.ui.resolve(e) as any
-    const look = toLook(await read($, lookAtom)) ?? DEFAULT_LOOK
-    setLook(look)
+    const { Box, Text, Button, Select, Svg, Client } = $.ui.resolve(e) as any
+    const theme = await themeNow($)
+    setLook(theme.look)
     // Reads histAtom, not `view` or `lastReply`: see histAtom for why.
     const v = await read($, histAtom)
     if (!v) return <Text dimColor>Reading transcripts…</Text>
@@ -1119,9 +1219,28 @@ export const register: Register = on => {
     // desktop draws every Button as its own native button with the label as
     // text (children's colours are dropped), so nine of them crowded the header.
     const lookPick = (
-      <Select key="look" label="Colour" value={look}
+      <Select key="look" label="Theme" value={theme.look}
         options={LOOK_NAMES.map(n => ({ value: n, label: LOOKS[n][0] }))}
-        onSelect={(val: string) => chooseLook($, toLook(val) ?? DEFAULT_LOOK)} />
+        onSelect={(val: string) => pickLook($, toLook(val) ?? DEFAULT_LOOK, theme.synced)} />
+    )
+    // Sync with Runenir.  Only when Runenir is here: without it there is
+    // nothing to sync.  On the desktop, Runenir's switch: drawn here as an SVG
+    // (switchSvg), with an invisible region over it that takes the click
+    // (switch.tsx, which posts a ui.message).  Elsewhere (a terminal draws no
+    // SVG), a button, highlighted when on, like the range buttons.
+    const sliding = Date.now() - syncSlide.at < 600
+    const syncButton = !theme.here ? null : e.surface === 'desktop' ? (
+      <Box key="syncwrap" position="relative" columnGap={1} alignItems="center">
+        <Svg source={switchSvg(theme.sync, SWITCH_ON[theme.look], sliding ? syncSlide.from : undefined)}
+          alt={`Sync with Runenir: ${theme.sync ? 'On' : 'Off'}`} width={42} height={24} />
+        <Text>Sync</Text>
+        <Box position="absolute" top={0} left={0} right={0} bottom={0}>
+          <Client key="sync" module="./switch.tsx" props={{ on: theme.sync }} width="100%" height="100%" />
+        </Box>
+      </Box>
+    ) : (
+      <Button key="sync" label="Sync" {...(theme.sync ? { variant: 'primary' } : { plain: true, dimColor: true })}
+        onPress={() => setSync($, !theme.sync, theme.look)} />
     )
     const pick = (r: HistRange) => (
       <Button key={`range${r}`} label={`${r}D`} {...(r === range ? { variant: 'primary' } : { plain: true, dimColor: true })}
@@ -1170,7 +1289,10 @@ export const register: Register = on => {
         <Box justifyContent="space-between" alignItems="center">
           <Text weight="semibold">History</Text>
           <Box columnGap={2} alignItems="center" flexWrap="wrap" justifyContent="flex-end">
-            {lookPick}
+            <Box columnGap={1} alignItems="center">
+              {lookPick}
+              {syncButton}
+            </Box>
             <Box columnGap={1}>{([7, 30, 90] as HistRange[]).map(pick)}</Box>
           </Box>
         </Box>

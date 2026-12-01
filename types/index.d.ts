@@ -108,8 +108,14 @@ declare module 'claude-code' {
       range: Shaped<7 | 30 | 90>
       // The History pane's copy of `view`, written at most every 5 minutes.
       hist: Shaped<View | null>
-      // The chosen look's name (look.ts LOOKS), e.g. 'onyx'.
+      // Mana Pool's own colour: a look's name (look.ts LOOKS), e.g. 'onyx'.
       look: Shaped<string>
+      // The last colour the Runenir theme mod set, as a look's name ('' = none).
+      runenir: Shaped<string>
+      // Sync with Runenir (default on).
+      sync: Shaped<boolean>
+      // Runenir is loaded in this session.
+      runenirHere: Shaped<boolean>
     }
   }
 }

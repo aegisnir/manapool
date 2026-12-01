@@ -2,6 +2,13 @@
 
 All notable changes to Mana Pool. Versions follow `version` in `.claude-plugin/plugin.json`. To update an installed copy: `claude plugin update manapool@manapool` from a shell; the new version loads in the next session.
 
+## 0.8.1 (2026-12-01)
+
+- **Sync with Runenir.**  With the [Runenir](https://github.com/aegisnir/runenir-claude-theme) theme mod installed, Mana Pool and the Claude theme share one colour, both ways.  Pick a colour in the History pane's Theme menu and Mana Pool runs `/runenir <colour>` for you (Runenir's reply shows in the chat, and it waits until Claude is idle).  Type `/runenir ruby` and Mana Pool turns Ruby too, about a second later.  Sync is on by default; the **Sync** switch beside the Theme menu (Runenir's switch; a button in a terminal) or `/manapool theme sync off` turns it off, keeping the colour on screen.  Without Runenir there is no Sync switch and Mana Pool keeps its own colour.  Mana Pool watches the theme Runenir hands the app and changes nothing in it.  Runenir needs no change.
+- **"Colour" is now "Theme".**  The menu is **Theme**, and the command is `/manapool theme` (`/manapool theme ruby`, `/manapool theme sync on|off`).  `/manapool colour` is gone, with no alias.  A colour picked before stays picked.  While synced, `/manapool theme ruby` answers that `/runenir ruby` changes both: a command can't run another command.
+- **The refresh spinner follows the colour.**  It was drawn once at startup in Amethyst's grey and kept it whatever colour was picked.
+- **Tests** for Sync on, off and without Runenir (band, menu, switch, terminal button and command), which scene names count as Runenir's, and the spinner's colour.
+
 ## 0.8.0 (2026-12-01)
 
 - **Model weights are measured on whole 5H windows.**  Each window's points are matched to its work on each model, so a window that mixes models counts too.  Up to 0.7.21 only single ticks done 85%+ on one model counted.  On 82 real windows, predicting each window from the ones before it, the error drops from 7.3% to 6.5%, and on the newest third from 10.0% to 8.8%, where the old rule lagged behind Fable's rising weight.  Today's weights against Opus: Fable 2.51x (was 2.36x), Sonnet 1.47x (was 1.41x), Mythos 2.74x (was 2.34x).  Past windows' work per 1% moves by 0.6% (median; at most 6%).

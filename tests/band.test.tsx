@@ -3,6 +3,7 @@
 // leave them, draws the band above the prompt, and reads its words back.
 // No scan runs: nothing here reads transcripts or starts Python.
 import { expect, test } from 'claude-code/testing'
+import { lookFromScene, lookOf } from '../hooks/look.js'
 
 const NOW = Date.now()
 const iso = (ms: number) => new Date(ms).toISOString()
@@ -525,6 +526,171 @@ test('colour: Ruby reaches the History pane, tooltips included', async ($, on) =
   expect(src).toContain(RUBY.card)   // the chart cards
   expect(src).toContain(RUBY.tipBg)  // the tooltip box, from the rebuilt hover CSS
   for (const c of NOT_RUBY) expect(src).not.toContain(c)
+  await ui.unmount()
+})
+
+// 0.8.1: the spinner was built once at load, so it kept Amethyst's grey
+// whatever the look.  It now follows the look like every other grey.
+test('colour: the desktop spinner follows the look', async ($, on) => {
+  seedState(on, { view: ['view-3', viewOf(12, 30, { check: CHECK, session: SESSION, refreshing: true })], look: ['look-1', 'ruby'] })
+  const ui = await $.ui.mount(BAND('desktop'))
+  const svgs = ((await ui.findAll({ type: 'Svg' })) as any[]).map(x => String(x.props?.source ?? x.source ?? ''))
+  const spin = svgs.find(x => x.includes('⠋'))
+  expect(spin).toBeDefined()
+  expect(spin).toContain(RUBY.dim)
+  expect(spin).not.toContain('#9b99a1') // Amethyst's caption grey
+  await ui.unmount()
+})
+
+// Sync with Runenir (0.8.1): on by default; with Runenir here the look is
+// the last colour Runenir set, else Mana Pool's own.
+const V = () => ['view-3', viewOf(12, 30, { check: CHECK, session: SESSION })] as [string, unknown]
+test('Sync draws the colour Runenir set', async ($, on) => {
+  seedState(on, { view: V(), look: ['look-1', 'sapphire'], runenir: ['runenir-1', 'ruby'], runenirHere: ['runenirhere-1', true] })
+  const ui = await $.ui.mount(BAND('desktop'))
+  const all = JSON.stringify(await ui.findAll({} as any))
+  for (const c of [RUBY.ink, RUBY.dim, RUBY.hist, RUBY.sep]) expect(all).toContain(c)
+  for (const c of NOT_RUBY) expect(all).not.toContain(c)
+  await ui.unmount()
+})
+
+for (const [name, keys] of [
+  ['Sync off', { sync: ['sync-1', false], runenirHere: ['runenirhere-1', true] }],
+  ['Without Runenir', {}],
+] as const) {
+  test(`${name}: Mana Pool keeps its own colour`, async ($, on) => {
+    seedState(on, { view: V(), look: ['look-1', 'onyx'], runenir: ['runenir-1', 'ruby'], ...(keys as any) })
+    const ui = await $.ui.mount(BAND('desktop'))
+    const all = JSON.stringify(await ui.findAll({} as any))
+    expect(all).toContain('#ececec') // Onyx's text
+    for (const c of [RUBY.ink, RUBY.dim]) expect(all).not.toContain(c)
+    await ui.unmount()
+  })
+}
+
+// The theme.set hook can't be raised from a test (the kit's `$` has no
+// `theme` noun), so its two decisions are tested here directly: which scenes
+// are Runenir's, and which look is drawn.
+test("Runenir's scene names map to looks; others do not", () => {
+  expect(lookFromScene('runenir-ruby')).toBe('ruby')
+  expect(lookFromScene('runenir-rosequartz')).toBe('rosequartz')
+  expect(lookFromScene('runenir-plaid')).toBeUndefined()
+  expect(lookFromScene('lagoon')).toBeUndefined()
+  expect(lookFromScene(undefined)).toBeUndefined()
+  expect(lookOf('sapphire', 'ruby', true)).toBe('ruby')      // synced: Runenir's
+  expect(lookOf('sapphire', '', true)).toBe('sapphire')      // synced, none seen yet: own
+  expect(lookOf('sapphire', 'ruby', false)).toBe('sapphire') // not synced: own
+  expect(lookOf('nonsense', '', false)).toBe('onyx')
+})
+
+// The theme command and the menu, synced and not.  `look` and `sync` are left
+// to the kit's own state so the writes land (a seeded read refuses writes);
+// `runs` collects the /runenir commands Mana Pool runs for you.
+const themeHarness = (on: any, here: boolean, extra: Record<string, [string, unknown]> = {}) => {
+  const stored: any[] = [], runs: any[] = []
+  on('store.set', (_: unknown, e: any) => { stored.push(e); return { value: undefined } })
+  on('command.run', (_: unknown, e: any) => { runs.push(e); return { value: { text: 'ok' } } })
+  const keep: Record<string, [string, unknown]> = { runenir: ['runenir-1', 'ruby'], runenirHere: ['runenirhere-1', here], ...extra }
+  // A seeded value stands in only until the mod writes that key (version 0 =
+  // never written), so its writes land and are read back.
+  on('state.get', async (_: unknown, e: any, next: any) => {
+    const r: any = await next(e)
+    const k = keep[e.key]
+    const ver = r?.value?.version ?? r?.version ?? 0
+    return k && !ver ? { value: { value: { shape: k[0], value: k[1] }, version: 0 } } : r
+  })
+  return { stored, runs }
+}
+const syncButton = async (ui: any) =>
+  ((await ui.findAll({ type: 'Button' } as any)) as any[]).find(b => b.props?.label === 'Sync')
+const runTheme = async ($: any, args: string) => String(((await $.command.run({ command: 'manapool', args })) as any)?.text)
+
+// Synced, the command points to /runenir: a command can't run another
+// command (the engine refuses: the second would wait on the first).
+test('/manapool theme, synced: lists, and points a pick to /runenir', async ($, on) => {
+  const { stored, runs } = themeHarness(on, true)
+  const list = await runTheme($, 'theme')
+  expect(list).toMatch(/^Mana Pool theme$/m)
+  expect(list).toMatch(/^● Ruby$/m)
+  expect(list).toMatch(/^Sync with Runenir: On$/m)
+  expect(await runTheme($, 'theme rose quartz')).toBe('Sync with Runenir is on: /runenir rosequartz changes both.')
+  expect(runs.filter(r => r.command === 'runenir')).toEqual([])
+  expect(stored.filter(x => x.key === 'look')).toEqual([])
+  expect(await runTheme($, 'theme plaid')).toMatch(/^No theme "plaid"\.  Options: Onyx, /)
+})
+
+test('/manapool theme sync off keeps the colour and stops driving Runenir', async ($, on) => {
+  const { stored, runs } = themeHarness(on, true)
+  expect(await runTheme($, 'theme sync off')).toBe('Sync with Runenir: Off')
+  // the colour on screen (Runenir's Ruby) becomes Mana Pool's own
+  expect(stored.filter(x => x.key === 'look').map(x => x.value)).toEqual(['ruby'])
+  expect(stored.filter(x => x.key === 'sync').map(x => x.value)).toEqual([false])
+  expect(await runTheme($, 'theme')).toMatch(/^● Ruby$/m)
+  expect(await runTheme($, 'theme citrine')).toBe('Mana Pool theme: Citrine')
+  expect(runs.filter(r => r.command === 'runenir')).toEqual([])
+  expect(await runTheme($, 'theme sync')).toBe('Sync with Runenir: On')
+})
+
+test('/manapool theme without Runenir picks for Mana Pool alone', async ($, on) => {
+  const { runs } = themeHarness(on, false)
+  const list = await runTheme($, 'theme')
+  expect(list).toMatch(/^● Onyx$/m)
+  expect(list).toMatch(/^Sync with Runenir: Runenir not installed$/m)
+  expect(await runTheme($, 'theme ruby')).toBe('Mana Pool theme: Ruby')
+  expect(runs.filter(r => r.command === 'runenir')).toEqual([])
+})
+
+const openThemePane = (ui$: any) => ui$.mount({ plugin: 'manapool', component: 'Pane', requestId: 'manapool-history', surface: 'desktop',
+  props: { title: 'Mana Pool History', isFocused: false, bodyColumns: 60, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} } } as any)
+
+test('History pane: Theme menu and Sync button, synced', async ($, on) => {
+  on('store.get', () => ({ value: [] }))
+  const { stored, runs } = themeHarness(on, true, { hist: ['hist-1', viewOf(12, 10)], range: ['range-1', 7] })
+  const ui: any = await openThemePane($.ui)
+  const menu: any = await ui.find({ type: 'Select' } as any)
+  expect(menu?.props?.label).toBe('Theme')
+  expect(menu?.props?.value).toBe('ruby')
+  expect(menu?.props?.options?.length).toBe(9)
+  // On the desktop, Sync is Runenir's switch (switch.tsx), not a button.
+  expect(await syncButton(ui)).toBeUndefined()
+  // The switch is the pane's SVG; the click lands on the Client over it.
+  const sw = async () => ((await ui.findAll({ type: 'Svg' })) as any[]).find(x => String(x.props?.alt).startsWith('Sync with Runenir'))?.props
+  expect((await sw())?.alt).toBe('Sync with Runenir: On')
+  expect((await sw())?.source).toContain('#e25d6b') // on: Runenir's accent fill for Ruby
+  expect((await sw())?.source).not.toContain('@keyframes') // no slide without a click
+  await ui.select({ key: 'look', value: 'emerald' })
+  expect(runs.filter(r => r.command === 'runenir').map(r => r.args)).toEqual(['emerald'])
+  expect((await ui.find({ type: 'Select' } as any))?.props?.value).toBe('emerald') // shown at once
+  await ui.pointer({ type: 'down', x: 1, y: 0, button: 'left', in: 'sync' })
+  await ui.pointer({ type: 'up', x: 1, y: 0, button: 'left', in: 'sync' })
+  expect(stored.filter(x => x.key === 'sync').map(x => x.value)).toEqual([false])
+  expect((await sw())?.alt).toBe('Sync with Runenir: Off')
+  expect((await sw())?.source).toContain('@keyframes k') // the knob slides after a click
+  // after one click it takes the keyboard: Return flips it back
+  await ui.key({ key: 'return', in: 'sync' })
+  expect(stored.filter(x => x.key === 'sync').map(x => x.value)).toEqual([false, true])
+  await ui.unmount()
+})
+
+test('History pane in a terminal: Sync is a button', async ($, on) => {
+  on('store.get', () => ({ value: [] }))
+  const { stored } = themeHarness(on, true, { hist: ['hist-1', viewOf(12, 10)], range: ['range-1', 7] })
+  const ui: any = await $.ui.mount({ plugin: 'manapool', component: 'Pane', requestId: 'manapool-history', surface: 'terminal',
+    props: { title: 'Mana Pool History', isFocused: false, bodyColumns: 60, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} } } as any)
+  expect((await syncButton(ui))?.props?.variant).toBe('primary')
+  await ui.press({ key: 'sync' })
+  expect(stored.filter(x => x.key === 'sync').map(x => x.value)).toEqual([false])
+  expect((await syncButton(ui))?.props?.variant).toBeUndefined()
+  await ui.unmount()
+})
+
+test('History pane: no Sync button without Runenir', async ($, on) => {
+  on('store.get', () => ({ value: [] }))
+  const { runs } = themeHarness(on, false, { hist: ['hist-1', viewOf(12, 10)], range: ['range-1', 7] })
+  const ui: any = await openThemePane($.ui)
+  expect(await syncButton(ui)).toBeUndefined()
+  await ui.select({ key: 'look', value: 'emerald' })
+  expect(runs).toEqual([])
   await ui.unmount()
 })
 
