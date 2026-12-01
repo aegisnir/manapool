@@ -230,7 +230,7 @@ test('History: a Fable day shows at its weighed share of 7D', async ($, on) => {
   const view = viewOf(12, 10, {
     wins: [{ kind: 'seven_day', pct: 10, resetsAt: ra, tokens: { ...tok, units: 100000, listUnits: 100000 } }],
     samples: [{ at: NOW / 1000 - 600, kind: 'seven_day', pct: 10, lu: 100000, resetsAt: ra }],
-    fit: { source: 'fit-models', ticks: 0, K: [1, 1, 1, 1], MM: { fable: 2, opus: 1 }, model_ticks: {} },
+    fit: { source: 'fit-windows', ticks: 0, K: [1, 1, 1, 1], MM: { fable: 2, opus: 1 }, model_windows: {} },
     history: { full: true, days: { [key]: { m: { fable: 100000 }, p: { x: 100000 }, h: Array(24).fill(0), r: 0, n: 1 } } },
   })
   const ui = await openHistory($, on, view)
@@ -536,6 +536,34 @@ test('the manual pane draws the whole manual', async ($, on) => {
   const all = JSON.stringify(await ui.findAll({} as any))
   expect(all).toContain('# Mana Pool: user manual')
   expect(all).toContain('/manapool history')
+  await ui.unmount()
+})
+
+test('the manual shows the model weights measured on windows', async ($, on) => {
+  // _fit as scan.py 0.8.0 left it on real data (2026-12-01), trimmed to three models
+  const fit = {
+    source: 'fit-windows', ticks: 20, K: [1, 1, 1, 1], windows: 82, anchor: 'opus', kept: 1933,
+    per1: { units: 958000, lo: 936000, hi: 980000 },
+    MM: { mythos: 2.611, fable: 2.506, opus: 1, sonnet: 1.471, haiku: 1 },
+    model_windows: { mythos: 3, fable: 25, opus: 76, sonnet: 8, haiku: 0 },
+    measured: {
+      fable: { x: 2.51, windows: 25, used: 2.506, trust: 1, lo: 2.4, hi: 2.619 },
+      opus: { x: 1, windows: 76, used: 1, trust: 1, lo: 1, hi: 1 },
+      mythos: { x: 2.737, windows: 3, used: 2.611, trust: 0.95, lo: 2.036, hi: 3.345 },
+    },
+  }
+  seed(on, viewOf(12, 30, { check: CHECK, session: SESSION, fit }))
+  on('store.get', () => ({ value: [] }))
+  const ui = await $.ui.mount({ plugin: 'manapool', component: 'Pane', requestId: 'manapool', surface: 'desktop',
+    props: { title: 'Mana Pool', isFocused: false, bodyColumns: 60, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} } } as any)
+  const all = JSON.stringify(await ui.findAll({} as any))
+  expect(all).toContain('| Model | Measured | Windows | Used in costs | 90% range |')
+  expect(all).toContain('| Fable | 2.51x | 25 | 2.51x | 2.40x to 2.62x |')
+  expect(all).toContain('| Mythos | 2.74x | 3 | 2.61x | 2.04x to 3.35x |')
+  expect(all).toContain('| Haiku | - | 0 | 1.00x | needs 2 windows |')
+  expect(all).toContain('| Opus | Reference | 76 | 1.00x | - |')
+  expect(all).toContain('1% of 5H = 958k units of Opus work ($1.92 at Opus list price), 90% range 936k to 980k.')
+  expect(all).toContain('82 windows measured.')
   await ui.unmount()
 })
 

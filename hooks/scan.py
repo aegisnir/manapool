@@ -1140,30 +1140,39 @@ for (kind_, ra), lst in WIN.items():
 # "Fable costs more" explain the meter equally well, and adding K did not
 # predict held-out windows better.  K stays at 1.0 until that changes; the
 # manual and README say so (see "How accurate").
-fit = {"source": "list", "ticks": len(ticks), "K": [1, 1, 1, 1], "MM": dict(MM), "model_ticks": {}}
+fit = {"source": "list", "ticks": len(ticks), "K": [1, 1, 1, 1], "MM": dict(MM), "model_windows": {}}
 usable = [t for t in ticks if sum(t[1]) > 0]
 # ---------------------------------------------------------------------------
 # Model multipliers: how much each model moves the 5H meter per list-price
-# unit, relative to your average tick (1.0x = what its list price says).
-# Self-correcting, so it gets better on its own as ticks come in:
-# - Pooled, not per tick.  A model's rate is all its meter movement divided by
-#   all its work, over ticks done 85%+ on that model.  One tick carries up to
-#   a reply of slop, so single ticks scatter widely (a fast model like Fable
-#   ticks every 1 to 3 minutes); adding them up averages that out.
-# - Blended toward list price while the evidence is thin.  The measured value
-#   is pulled toward 1.0x by how uncertain it is (starting belief: within
-#   about 2x of list).  More ticks, less uncertainty, closer to the measured
-#   value.  No on/off threshold, so nothing jumps.
-# - Recent ticks count more (30-day half-life), so if Anthropic changes how
-#   the plan weighs a model, the estimate follows within weeks.
+# unit, against Opus (Opus = 1.0x; 1.0x = what its list price says).
+# Self-correcting, so it gets better on its own as the meter ticks:
+# - Measured on whole 5H windows (0.8.0), not single ticks.  Each window's
+#   points are matched to its work on each model: a weighted least-squares
+#   fit, so a window that mixes models counts too.  One tick carries up to a
+#   reply of slop and most move exactly 1 point; a window adds them up.  Up
+#   to 0.7.21 only ticks done 85%+ on one model counted, and the weights
+#   lagged when the plan changed (2026-12-01 replay on 82 windows: each
+#   window predicted from the ones before it missed by 7.3% with ticks, 6.5%
+#   with windows).
+# - Before a model has a weight of its own (see MIN_SHARE) it is priced like
+#   its same-price sibling when that one is measured (Mythos like Fable:
+#   SIBLING), else like Opus (1.0x).  Once measured it starts from that same
+#   figure and is pulled toward its measured value by how certain the
+#   measurement is (starting belief: within about 2x).  The pull is weak on
+#   purpose: a few points already move it most of the way, so a model priced
+#   like Opus with no sibling can still step at its second window.
+# - Recent windows count more (30-day half-life), so the weights lean toward
+#   recent use.  How fast they follow a real change in the plan is untested
+#   (2026-12-01: 26 days of data cannot test a 30-day half-life).
 # - Ticks are kept in ticks.json for 180 days, so the estimate survives
 #   Claude Code deleting transcripts after about 30 days.  A tick rebuilt
 #   from fewer calls than the kept copy (one of its transcripts was deleted)
-#   does not replace it: the kept copy is the complete one.
-# Measured on units with the token-type weights K already applied, so a model
-# whose work is mostly cache reads is not given a second adjustment for what
-# K already accounts for.  Ticks keep their three token groups, not one total,
-# so the current K applies to old ticks too.
+#   does not replace it: the kept copy is the complete one.  A tick finds its
+#   window through its reading; 5H readings are kept 120 days, so older ticks
+#   (weighing under 1/16 by then) drop out of the fit.
+# Measured on units with the token-type weights K already applied.  Ticks
+# keep their three token groups, not one total, so the current K applies to
+# old ticks too.
 # ---------------------------------------------------------------------------
 TICKS_FILE = os.path.join(data_dir, "ticks.json") if data_dir else ""
 TICK_V = 2  # 2: [start, end, % moved, {model: [output, write+input, read]}, calls]; 1 kept list totals only
@@ -1172,8 +1181,19 @@ SEVEN_KEEP_DAYS = 120  # 7D readings in the tick log
 FIVE_KEEP_DAYS = 120   # 5H readings too: the History pane's 5H windows chart draws 90 days of climbs
 HALF_LIFE_DAYS = 30
 PRIOR_SD = math.log(2)   # starting belief: a model's weight is within ~2x of list
-TICK_SD_FLOOR = 0.4      # a single tick is at least ~40% off (one reply of slop)
-DOMINANT = 0.85          # a tick counts for a model when 85%+ of its work was on it
+TICK_SD_FLOOR = 0.4      # a single tick is at least ~40% off (one reply of slop): Limit by time
+# A model gets a weight of its own with 0.2%+ of the (recent-weighted) work
+# and 10%+ of the work in 2+ windows.  Low on purpose: a model just picked up
+# (Mythos on 2026-12-01: 0.5% of the work, 3 windows, 9 ticks) must not fall
+# back to 1.0x, which would price it like Opus.  Thin evidence is handled by
+# the blending toward list below, not by these bars.
+MIN_SHARE = 0.002
+MAIN_SHARE = 0.10
+MIN_WINDOWS = 2
+POINT_SD = 0.5           # the meter shows whole points: a rate from P points is at least ~0.5/sqrt(P) off
+# Same list price per version (see PRICES): until measured, priced like the
+# sibling instead of like Opus, and once measured, pulled toward it.
+SIBLING = {"mythos": "fable"}
 
 
 def tick_merge(fresh):
@@ -1222,64 +1242,140 @@ all_ticks = tick_merge(usable)
 # out too (the tick log keeps them; this is decided again every scan).
 _else_ends = {t for _, t in ELSE_5H}
 all_ticks = [t for t in all_ticks if t[1] not in _else_ends]
-pool = {k: [] for k in MODELS}  # per model: (weight, % moved, K-weighted units)
-ref_y = ref_x = 0.0
-for a, b, dp, groups, _n in all_ticks:
-    # output, write+input, read, each times its token-type factor
-    pm = {k: g[0] * K[1] + g[1] * K[2] + g[2] * K[3] for k, g in groups.items()}
-    tot = sum(pm.values())
-    if tot <= 0 or dp <= 0:
-        continue
-    wt = 0.5 ** (max(0.0, now - b) / 86400 / HALF_LIFE_DAYS)
-    ref_y += wt * dp
-    ref_x += wt * tot
-    k, v = max(pm.items(), key=lambda kv: kv[1])
-    if k in pool and v / tot >= DOMINANT:
-        pool[k].append((wt, dp, tot))
-ref = ref_y / ref_x if ref_x > 0 else 0.0
-# Anchor: every model is measured against Opus (Opus = 1.0x), not against the
-# average of whatever was used recently.  Against the average, every weight
-# moved whenever the mix moved: on two weeks of real data Fable went 1.58x ->
-# 1.76x and Opus 0.74x -> 0.84x between the halves while Fable/Opus held at
-# 2.15 -> 2.09.  A fixed ruler keeps stored figures comparable across weeks;
-# the shape of every chart and every cost on the band (a percent, re-measured
-# each window) is the same either way.  Opus has the most ticks for most users;
-# with under ANCHOR_MIN Opus ticks it falls back to the average.
-ANCHOR_MIN = 15
-_op = pool.get("opus") or []
-fit["anchor"] = "average"
-if len(_op) >= ANCHOR_MIN:
-    _sx = sum(wt * x for wt, y, x in _op)
-    if _sx > 0 and sum(wt * y for wt, y, x in _op) > 0:
-        ref = sum(wt * y for wt, y, x in _op) / _sx
+
+
+def _solve(A, b):
+    """Solve A x = b (Gaussian elimination, partial pivoting); None if singular."""
+    n = len(b)
+    M = [row[:] + [b[i]] for i, row in enumerate(A)]
+    for c in range(n):
+        p = max(range(c, n), key=lambda r: abs(M[r][c]))
+        if abs(M[p][c]) < 1e-12:
+            return None
+        M[c], M[p] = M[p], M[c]
+        for r in range(n):
+            if r != c:
+                f = M[r][c] / M[c][c]
+                for k in range(c, n + 1):
+                    M[r][k] -= f * M[c][k]
+    return [M[i][n] / M[i][i] for i in range(n)]
+
+
+def window_weights(wins):
+    """wins: [(points, {model: K-weighted units}, last tick end)], one per 5H
+    window.  Sets MM and fit["measured"] / ["anchor"] / ["model_windows"] /
+    ["per1"]; a model with too little work to tell is priced like its
+    sibling (SIBLING) when that one is measured, else like Opus (1.0x)."""
+    fit["windows"] = len(wins)
+    fit["anchor"] = "average"
+    fit["measured"] = {}
+    dec = [0.5 ** (max(0.0, now - t) / 86400 / HALF_LIFE_DAYS) for _, _, t in wins]
+    tot = {k: sum(d * x.get(k, 0.0) for d, (_, x, _) in zip(dec, wins)) for k in MODELS}
+    all_ = sum(tot.values())
+    share = lambda x, k: x.get(k, 0.0) / sum(x.values()) if sum(x.values()) > 0 else 0.0
+    main = {k: sum(1 for _, x, _ in wins if share(x, k) >= MAIN_SHARE) for k in MODELS}
+    fit["model_windows"] = main
+    if all_ <= 0:
+        return
+    own = [k for k in MODELS if tot[k] / all_ >= MIN_SHARE and main[k] >= MIN_WINDOWS]
+    while True:
+        # Columns: each model measured on its own, plus the rest.  A model
+        # not measured goes in its sibling's column when that one is measured
+        # (priced like it).  With Opus measured the rest is priced like Opus
+        # (1.0x); without it the rest shares one column, if it did any work
+        # (an empty column would make the fit unsolvable).
+        opus = "opus" in own
+        sib = {k: SIBLING[k] for k in MODELS if k not in own and SIBLING.get(k) in own}
+        rest = [k for k in MODELS if k not in own and k not in sib and any(x.get(k, 0.0) > 0 for _, x, _ in wins)]
+        cols = own + ([] if opus or not rest else ["_rest"])
+        X = []
+        for _, x, _ in wins:
+            r = [x.get(k, 0.0) for k in own]
+            for k, s_ in sib.items():
+                r[own.index(s_)] += x.get(k, 0.0)
+            o = sum(x.get(k, 0.0) for k in rest)
+            if opus:
+                r[own.index("opus")] += o
+            elif rest:
+                r.append(o)
+            X.append(r)
+        Y = [y for y, _, _ in wins]
+        # weights: recent windows count more; a window's points scatter about
+        # as their square root, so a big window counts for less per point
+        W = [d / (y + 1.0) for d, y in zip(dec, Y)]
+        p, n = len(cols), len(wins)
+        if p == 0 or n < p + 2 or (not opus and p < 2):
+            return  # too few windows, or one model alone with nothing to compare it to: list prices
+        A = [[sum(W[i] * X[i][a] * X[i][b] for i in range(n)) for b in range(p)] for a in range(p)]
+        coef = _solve(A, [sum(W[i] * X[i][a] * Y[i] for i in range(n)) for a in range(p)])
+        if coef is None:
+            return
+        bad = [cols[j] for j in range(p) if coef[j] <= 0 and cols[j] != "_rest"]
+        if not bad:
+            break
+        own = [k for k in own if k not in bad]  # a rate at or below 0: back to list, fit again
+    # Uncertainty from the fit's own scatter (weighted least-squares covariance)
+    rss = sum(W[i] * (Y[i] - sum(coef[j] * X[i][j] for j in range(p))) ** 2 for i in range(n))
+    s2 = rss / max(1, n - p)
+    inv = [_solve(A, [1.0 if i == j else 0.0 for i in range(p)]) for j in range(p)]
+    if any(c is None for c in inv):
+        return
+    cov = lambda a, b: s2 * inv[b][a]
+    if opus:
+        o = own.index("opus")
+        ref = coef[o]
         fit["anchor"] = "opus"
-fit["measured"] = {}
+    else:
+        o = None
+        ref = sum(W[i] * Y[i] for i in range(n)) / sum(W[i] * sum(X[i]) for i in range(n))
+    if ref <= 0 or (o is not None and coef[o] <= 0):
+        return
+    # Models with a sibling go last, so the sibling's weight is known.
+    order = sorted((j for j, k in enumerate(cols) if k not in ("_rest", "opus")), key=lambda j: cols[j] in SIBLING)
+    for j in order:
+        k = cols[j]
+        raw = math.log(coef[j] / ref)
+        var = cov(j, j) / coef[j] ** 2  # of log(rate), by the delta method
+        if o is not None:
+            var += cov(o, o) / coef[o] ** 2 - 2 * cov(j, o) / (coef[j] * coef[o])
+        pts = sum(y * share(x, k) for y, x, _ in wins)
+        se = max(math.sqrt(max(var, 0.0)), POINT_SD / math.sqrt(max(pts, 1.0)))
+        # the starting belief: its sibling's weight if measured, else Opus's (1.0x)
+        start = math.log(MM[SIBLING[k]]) if SIBLING.get(k) in fit["measured"] else 0.0
+        trust = PRIOR_SD ** 2 / (PRIOR_SD ** 2 + se ** 2)  # 0 = the starting belief, 1 = measured
+        post, post_se = start + (raw - start) * trust, math.sqrt(trust) * se
+        MM[k] = min(4.0, max(0.25, math.exp(post)))
+        fit["measured"][k] = {"x": round(math.exp(raw), 3), "windows": main[k], "used": round(MM[k], 3), "trust": round(trust, 2),
+                              "lo": round(math.exp(post - 1.645 * post_se), 3), "hi": round(math.exp(post + 1.645 * post_se), 3)}
+    for k, s_ in sib.items():
+        MM[k] = MM[s_]  # not measured: priced like its sibling
+    if opus:
+        fit["measured"]["opus"] = {"x": 1.0, "windows": main["opus"], "used": 1.0, "trust": 1.0, "lo": 1.0, "hi": 1.0}
+        # What the ruler hides: Opus's own rate, as list-price units per 1% of
+        # 5H, with its 90% range.  Every weight above is a ratio to this.
+        se_o = math.sqrt(max(cov(o, o), 0.0)) / coef[o]
+        fit["per1"] = {"units": round(1 / coef[o]), "lo": round(math.exp(-math.log(coef[o]) - 1.645 * se_o)),
+                       "hi": round(math.exp(-math.log(coef[o]) + 1.645 * se_o))}
+
+
+# Each kept tick's window, through the reading that closed it.
+AT_WIN = {round(s["at"], 3): ra for (k, ra), lst in WIN.items() if k == "five_hour" for s in lst}
+_wins = {}
+for a, b, dp, groups, _n in all_ticks:
+    ra = AT_WIN.get(round(b, 3))
+    if ra is None or dp <= 0:
+        continue  # its reading is gone (over 120 days old): left out
+    pm = {k: g[0] * K[1] + g[1] * K[2] + g[2] * K[3] for k, g in groups.items()}
+    w_ = _wins.setdefault(ra, [0.0, {}, 0.0])
+    w_[0] += dp
+    for k, v in pm.items():
+        w_[1][k] = w_[1].get(k, 0.0) + v
+    w_[2] = max(w_[2], b)
 fit["kept"] = len(all_ticks)
-for k in MODELS:
-    rows_ = pool[k]
-    n = len(rows_)
-    fit["model_ticks"][k] = n
-    if n < 3 or ref <= 0:
-        continue  # too few to say anything: list price
-    sy = sum(wt * y for wt, y, x in rows_)
-    sx = sum(wt * x for wt, y, x in rows_)
-    rk = sy / sx
-    if rk <= 0:
-        continue
-    # Uncertainty of the pooled rate (ratio estimator), as a share of it, never
-    # below what n ticks of ~40% slop each can promise.
-    n_eff = sum(wt for wt, y, x in rows_) ** 2 / sum(wt * wt for wt, y, x in rows_)
-    var = sum((wt * (y - rk * x)) ** 2 for wt, y, x in rows_) / sx ** 2 * n / (n - 1)
-    se = max(math.sqrt(var) / rk, TICK_SD_FLOOR / math.sqrt(n_eff))
-    raw = math.log(rk / ref)
-    trust = PRIOR_SD ** 2 / (PRIOR_SD ** 2 + se ** 2)  # 0 = list price, 1 = measured
-    post, post_se = raw * trust, math.sqrt(trust) * se
-    MM[k] = min(4.0, max(0.25, math.exp(post)))
-    fit["measured"][k] = {"x": round(rk / ref, 3), "ticks": n, "used": round(MM[k], 3), "trust": round(trust, 2),
-                          "lo": round(math.exp(post - 1.645 * post_se), 3), "hi": round(math.exp(post + 1.645 * post_se), 3)}
+window_weights([tuple(v) for v in _wins.values() if sum(v[1].values()) > 0])
 fit["MM"] = {k: round(v, 3) for k, v in MM.items()}
 if any(v != 1.0 for v in MM.values()):
-    fit["source"] = "fit-models"
+    fit["source"] = "fit-windows"
 
 # ---------------------------------------------------------------------------
 # Limit by time (the History pane): how much work 1% of 5H holds, by weekday

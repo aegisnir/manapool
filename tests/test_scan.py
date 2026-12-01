@@ -7,7 +7,7 @@ Nothing outside a temporary folder is read or written.
 
 Run from the repository root:  python3 tests/test_scan.py
 (or pass the path to a scan.py to test another copy)."""
-import json, os, re, subprocess, sys, tempfile, shutil
+import json, math, os, re, subprocess, sys, tempfile, shutil
 from datetime import datetime, timezone
 
 SCAN = sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "hooks", "scan.py")
@@ -404,22 +404,36 @@ check("history: backfilled day kept by later scans", h["days"].get(local_day(old
 check("history: covered day unchanged by backfill", h["days"][local_day(new_t)]["n"], 2)
 shutil.rmtree(home)
 
-# ---------------- model weights: pooled, blended, kept ----------------
-# Opus and Fable ticks in one 5H window.  Each tick is 1% of the meter; Opus
-# does 2,000 units per 1%, Fable only 1,000 (so Fable moves the meter 2x per
-# unit).  The work per tick scatters (one reply of slop), the totals do not.
-def weight_case(n_opus, n_fable, start):
-    res_ = iso(start + 5 * 3600)
-    recs, smp, t, pct = [], [{"at": start, "kind": "five_hour", "pct": 0, "resetsAt": res_}], start, 0
+# ---------------- model weights: by window, blended, kept ----------------
+def windows_of(n, start, per_win):
+    """Start times of the 5H windows holding n ticks, per_win to a window,
+    5.5 hours apart (so none lands on a test's own ledger rows a whole number
+    of days back); the last one starts at start (and is still open)."""
+    nwin = -(-n // per_win)
+    return [start - (nwin - 1 - w) * 5.5 * 3600 for w in range(nwin)]
+
+
+# Opus and Fable ticks, 4 to a 5H window (since 0.8.0 the weights are
+# measured on windows).  Each tick is 1% of the meter; Opus does 2,000 units
+# per 1%, Fable only 1,000 (so Fable moves the meter 2x per unit).  The work
+# per tick scatters (one reply of slop); a window of 4 holds a whole cycle of
+# it, as a real window of many ticks averages it out.
+def weight_case(n_opus, n_fable, start, per_win=4):
+    seq = [("claude-opus-5-5", 2000)] * n_opus + [("claude-fable-5-1", 1000)] * n_fable
     jitter = [0.5, 1.5, 0.8, 1.2]
-    for i, (model, per1) in enumerate([("claude-opus-5-5", 2000)] * n_opus + [("claude-fable-5-1", 1000)] * n_fable):
-        t += 60
-        # opus 5.5 output = 10 units/token, fable 5.1 output = 25 units/token (list, 1 unit = Sonnet input)
-        per_tok = 10 if "opus" in model else 25
-        recs.append(asst(t, f"w{start}-{i}", model, o=round(per1 * jitter[i % 4] / per_tok)))
-        t += 10
-        pct += 1
-        smp.append({"at": t, "kind": "five_hour", "pct": pct, "resetsAt": res_})
+    recs, smp = [], []
+    for w, ws in enumerate(windows_of(len(seq), start, per_win)):
+        res_, t, pct = iso(ws + 5 * 3600), ws, 0
+        smp.append({"at": ws, "kind": "five_hour", "pct": 0, "resetsAt": res_})
+        for i in range(w * per_win, min(len(seq), (w + 1) * per_win)):
+            model, per1 = seq[i]
+            t += 60
+            # opus 5.5 output = 10 units/token, fable 5.1 output = 25 units/token (list, 1 unit = Sonnet input)
+            per_tok = 10 if "opus" in model else 25
+            recs.append(asst(t, f"w{start}-{i}", model, o=round(per1 * jitter[i % 4] / per_tok)))
+            t += 10
+            pct += 1
+            smp.append({"at": t, "kind": "five_hour", "pct": pct, "resetsAt": res_})
     return recs, smp
 
 start = NOW - 4 * 3600
@@ -428,8 +442,13 @@ home = home_with({"w.jsonl": recs})
 dd = os.path.join(home, "data")
 d = run_in(home, [start, f"--data-dir={dd}", f"--now={NOW}"], {"samples": smp, "ledger": []})
 m = d["_fit"]["measured"]
-check("weights: Fable/Opus measured from pooled ticks", m["fable"]["x"] / m["opus"]["x"], 2.0, tol=0.05)
-check("weights: scattered ticks still trusted (12 ticks)", m["fable"]["trust"] > 0.8, True)
+check("weights: measured on windows", d["_fit"]["source"], "fit-windows")
+check("weights: Fable/Opus measured from whole windows", m["fable"]["x"] / m["opus"]["x"], 2.0, tol=0.05)
+check("weights: scattered ticks still trusted (4 Fable windows)", m["fable"]["trust"] > 0.8, True)
+check("weights: windows counted per model", (m["fable"]["windows"], m["opus"]["windows"]), (3, 5))
+# The ruler's own rate: Opus does 2,000 list units per 1% here.
+check("weights: Opus units per 1% of 5H", d["_fit"]["per1"]["units"], 2000, tol=20)
+check("weights: its range brackets it", d["_fit"]["per1"]["lo"] <= d["_fit"]["per1"]["units"] <= d["_fit"]["per1"]["hi"], True)
 check("weights: used in costs follows the measurement", d["_fit"]["MM"]["fable"] / d["_fit"]["MM"]["opus"], 2.0, tol=0.15)
 check("weights: range brackets the value used", m["fable"]["lo"] < d["_fit"]["MM"]["fable"] < m["fable"]["hi"], True)
 check("weights: ticks kept in ticks.json", len(json.load(open(os.path.join(dd, "ticks.json")))["ticks"]), 32)
@@ -439,28 +458,41 @@ d2 = run_in(home, [start, f"--data-dir={dd}", f"--now={NOW}"], {"samples": smp, 
 check("weights: kept ticks survive deleted transcripts", d2["_fit"]["measured"].get("fable", {}).get("x"), m["fable"]["x"], tol=0.001)
 shutil.rmtree(home)
 
-# Few ticks: the value used stays near list price; a model with under 3 ticks is left at 1.0x.
-recs, smp = weight_case(20, 3, start)
-home = home_with({"w.jsonl": recs})
-d = run_in(home, [start, f"--now={NOW}"], {"samples": smp, "ledger": []})
+# Few windows: the value used stays nearer list price than measured.
+recs, smp = weight_case(20, 8, start)
+d = run({"w.jsonl": recs}, [start], {"samples": smp, "ledger": []})
 f3 = d["_fit"]["measured"]["fable"]
-check("weights: 3 ticks are blended toward list (used below measured)", d["_fit"]["MM"]["fable"] < f3["x"], True)
-check("weights: Haiku with no ticks stays at list", d["_fit"]["MM"]["haiku"], 1.0, tol=0)
-shutil.rmtree(home)
+check("weights: 2 windows are blended toward list (used below measured)", 1.0 < d["_fit"]["MM"]["fable"] < f3["x"], True)
+check("weights: Haiku with no work stays at list", d["_fit"]["MM"]["haiku"], 1.0, tol=0)
+# A model that led only one window has no weight of its own yet.
+recs, smp = weight_case(20, 4, start)
+d = run({"w.jsonl": recs}, [start], {"samples": smp, "ledger": []})
+check("weights: one Fable window stays at list", (d["_fit"]["MM"]["fable"], "fable" in d["_fit"]["measured"]), (1.0, False))
+# A new install: too few windows to measure anything.
+recs, smp = weight_case(4, 4, start)
+d = run({"w.jsonl": recs}, [start], {"samples": smp, "ledger": []})
+check("weights: 2 windows in all stay at list prices", (d["_fit"]["source"], d["_fit"]["MM"]["fable"]), ("list", 1.0))
+# Only one model used: nothing to compare, everything at list.
+recs, smp = weight_case(0, 16, start)
+d = run({"w.jsonl": recs}, [start], {"samples": smp, "ledger": []})
+check("weights: a one-model user stays at list", (d["_fit"]["MM"]["fable"], d["_fit"]["anchor"]), (1.0, "average"))
 
 # ---------------- review fixes (v0.5.1) ----------------
-def tick_case(spec, start):
-    """Transcripts and readings for a run of 1% ticks.  spec: one list per
-    tick of (file, model, token counts) for the calls in it."""
-    res_ = iso(start + 5 * 3600)
-    files_, smp, t, pct = {}, [{"at": start, "kind": "five_hour", "pct": 0, "resetsAt": res_}], start, 0
-    for i, calls_ in enumerate(spec):
-        t += 60
-        for j, (fname, model, tok) in enumerate(calls_):
-            files_.setdefault(fname, []).append(asst(t + j, f"k{start}-{i}-{j}", model, **tok))
-        t += 10
-        pct += 1
-        smp.append({"at": t, "kind": "five_hour", "pct": pct, "resetsAt": res_})
+def tick_case(spec, start, per_win=4):
+    """Transcripts and readings for a run of 1% ticks, per_win to a 5H
+    window.  spec: one list per tick of (file, model, token counts) for the
+    calls in it."""
+    files_, smp = {}, []
+    for w, ws in enumerate(windows_of(len(spec), start, per_win)):
+        res_, t, pct = iso(ws + 5 * 3600), ws, 0
+        smp.append({"at": ws, "kind": "five_hour", "pct": 0, "resetsAt": res_})
+        for i in range(w * per_win, min(len(spec), (w + 1) * per_win)):
+            t += 60
+            for j, (fname, model, tok) in enumerate(spec[i]):
+                files_.setdefault(fname, []).append(asst(t + j, f"k{start}-{i}-{j}", model, **tok))
+            t += 10
+            pct += 1
+            smp.append({"at": t, "kind": "five_hour", "pct": pct, "resetsAt": res_})
     return files_, smp
 
 # 24. (0.5.x to 0.7.4) Model weights were measured after a token-type fit.  The meter here counts a cache read 4x its list price and
@@ -470,9 +502,14 @@ def tick_case(spec, start):
 #     (list units per token: Opus 5.5 in 2, out 10, read 0.1; Sonnet 5.5 in 1, out 5, read 0.05)
 opus_t = [dict(o=80, i=100), dict(o=60, i=100, r=500), dict(o=70, i=50, r=500), dict(o=90, i=50)]
 son_t = [dict(o=60, i=100, r=3000), dict(o=40, i=200, r=3000), dict(o=80, r=3000), dict(o=20, i=100, r=4000)]
-spec = []
-for i in range(8):
-    spec += [[("a.jsonl", "claude-opus-5-5", opus_t[i % 4])], [("a.jsonl", "claude-sonnet-5-5", son_t[i % 4])]]
+# 4 windows of 4 ticks with different mixes (identical mixes in every
+# window can't tell two models apart): 3+1, 1+3, 2+2, 2+2.
+spec, io, is_ = [], 0, 0
+for no, ns in [(3, 1), (1, 3), (2, 2), (2, 2)]:
+    for _ in range(no):
+        spec.append([("a.jsonl", "claude-opus-5-5", opus_t[io % 4])]); io += 1
+    for _ in range(ns):
+        spec.append([("a.jsonl", "claude-sonnet-5-5", son_t[is_ % 4])]); is_ += 1
 fl, smp = tick_case(spec, start)
 d = run(fl, [start], {"samples": smp, "ledger": []})
 # Since 0.8.0 token-type weights are not fitted (see scan.py: reads cannot
@@ -484,6 +521,64 @@ check("token-type weights stay at list prices", d["_fit"]["K"], [1, 1, 1, 1])
 m = d["_fit"]["measured"]
 check("known limitation: a read-heavy model carries the read factor", m["sonnet"]["x"] > m["opus"]["x"], True)
 check("no R² is reported any more", "r2" in d["_fit"], False)
+
+# Windows that mix models count too (up to 0.7.21 only ticks 85%+ on one model
+# did).  No window here is one model; work per tick is exact.
+mix = [(3, 1), (1, 3), (2, 2), (3, 1), (1, 3), (4, 0), (2, 2)]
+spec = []
+for no, nf in mix:
+    spec += [[("m.jsonl", "claude-opus-5-5", dict(o=200))]] * no + [[("m.jsonl", "claude-fable-5-1", dict(o=40))]] * nf
+fl, smp = tick_case(spec, start, per_win=4)
+d = run(fl, [start], {"samples": smp, "ledger": []})
+check("weights: mixed windows measure Fable/Opus", d["_fit"]["measured"]["fable"]["x"], 2.0, tol=0.01)
+
+# A model just picked up (Mythos on 2026-12-01: 0.5% of the work) gets a
+# weight of its own from 2 windows where it did 10%+, instead of falling back
+# to 1.0x (priced like Opus).  Two windows of 8 Opus + 2 Fable ticks, four of
+# Opus only: Fable is 11% of those two windows and 4% of all work.
+spec = []
+for no, nf in [(8, 2), (10, 0), (10, 0), (8, 2), (10, 0), (10, 0)]:
+    spec += [[("n.jsonl", "claude-opus-5-5", dict(o=200))]] * no + [[("n.jsonl", "claude-fable-5-1", dict(o=40))]] * nf
+fl, smp = tick_case(spec, start, per_win=10)
+d = run(fl, [start], {"samples": smp, "ledger": []})
+fm = d["_fit"]["measured"].get("fable", {})
+check("weights: a little-used model is measured from 2 windows", (fm.get("windows"), fm.get("x")), (2, 2.0))
+check("weights: ...and blended toward list (4 points of it)", 1.0 < d["_fit"]["MM"]["fable"] < 2.0, True)
+
+# No Opus at all: the ruler is the average, and Fable and Sonnet are still
+# measured against each other.  Sonnet 5.5 output is 5 units a token, Fable
+# 5.1 25: each tick here is 1,000 list units of either, and each moves 1%, so
+# at list both models move the meter alike (Fable/Sonnet 1.0).
+spec = []
+for nf, nsn in [(1, 3), (3, 2), (2, 4), (1, 5), (2, 2)]:
+    spec += [[("s.jsonl", "claude-fable-5-1", dict(o=40))]] * nf + [[("s.jsonl", "claude-sonnet-5-5", dict(o=200))]] * nsn
+fl, smp = tick_case(spec, start, per_win=6)
+d = run(fl, [start], {"samples": smp, "ledger": []})
+ms = d["_fit"].get("measured", {})
+check("no Opus: the ruler is the average", d["_fit"].get("anchor"), "average")
+check("no Opus: Fable and Sonnet still measured", sorted(ms), ["fable", "sonnet"])
+check("no Opus: Fable/Sonnet as the meter says", ms.get("fable", {}).get("x", 0) / max(ms.get("sonnet", {}).get("x", 1), 1e-9), 1.0, tol=0.01)
+
+# Mythos has Fable's list price.  Until Mythos is measured it is priced like
+# Fable, not like Opus; once measured it starts from Fable's weight.  Opus
+# ticks: 2,000 list units per 1%; Fable and Mythos 5.1 output 25 units a token.
+spec = []
+for model, tok, n in [("claude-opus-5-5", 200, 4), ("claude-fable-5-1", 40, 4), ("claude-opus-5-5", 200, 4),
+                      ("claude-fable-5-1", 40, 4), ("claude-mythos-5-1", 40, 4), ("claude-opus-5-5", 200, 4)]:
+    spec += [[("y.jsonl", model, dict(o=tok))]] * n
+fl, smp = tick_case(spec, start, per_win=4)
+d = run(fl, [start], {"samples": smp, "ledger": []})
+f_ = d["_fit"]
+check("sibling: Mythos in one window is priced like Fable", (f_["MM"]["mythos"], "mythos" in f_["measured"]), (f_["MM"]["fable"], False))
+check("sibling: ...which is not Opus's 1.0x", f_["MM"]["mythos"], 2.0, tol=0.1)
+# Two Mythos windows at 3x Opus (27 tokens = 675 units per 1%): measured, and
+# pulled toward Fable's 2.0x, not toward 1.0x.
+spec += [[("y.jsonl", "claude-mythos-5-1", dict(o=27))]] * 8
+fl, smp = tick_case(spec, start, per_win=4)
+d = run(fl, [start], {"samples": smp, "ledger": []})
+my, fb = d["_fit"]["measured"]["mythos"], d["_fit"]["MM"]["fable"]
+want = math.exp(math.log(fb) + my["trust"] * (math.log(my["x"]) - math.log(fb)))
+check("sibling: measured Mythos starts from Fable's weight", d["_fit"]["MM"]["mythos"], want, tol=0.02)
 
 # 25. Deleting one of two transcripts behind a tick keeps the complete copy.
 #     Opus ticks are split across a.jsonl and b.jsonl; Fable ticks are all in
@@ -1076,7 +1171,8 @@ led.append({"kind": "five_hour", "resetsAt": iso(NOW - 86400), "start": NOW - 86
 d = run_in(home, [start, f"--data-dir={dd}", f"--now={NOW}"], {"samples": smp, "ledger": led})
 mx = d.get("_limitMix") or {}
 check("model mix: a mixed window has both models", sorted(mx.get(iso(NOW - 86400), {})), ["Fable", "Opus"])
-check("model mix: Fable's share is weighed, not list", mx.get(iso(NOW - 86400), {}).get("Fable", 0), 50, tol=0.15)
+# (12 Fable points keep a little pull toward list: about 1.95x, so 49 to 50)
+check("model mix: Fable's share is weighed, not list", mx.get(iso(NOW - 86400), {}).get("Fable", 0), 50, tol=1)
 check("model mix: a one-model window has none", iso(NOW - 2 * 86400) in mx, False)
 shutil.rmtree(home)
 
@@ -1088,10 +1184,11 @@ d = run({"w.jsonl": recs}, [start], {"samples": smp, "ledger": []})
 check("anchor: the ruler is Opus", d["_fit"].get("anchor"), "opus")
 check("anchor: Opus is 1.0x", d["_fit"]["MM"]["opus"], 1.0, tol=0)
 check("anchor: Fable is 2x Opus", d["_fit"]["MM"]["fable"], 2.0, tol=0.15)
-# Few Opus ticks: the ruler stays the average tick.
-recs, smp = weight_case(5, 12, start)
+# Opus in one window only: the ruler is the average, and Opus stays at list.
+recs, smp = weight_case(4, 12, start)
 d = run({"w.jsonl": recs}, [start], {"samples": smp, "ledger": []})
-check("anchor: under 15 Opus ticks the ruler is the average", d["_fit"].get("anchor"), "average")
+check("anchor: under 2 Opus windows the ruler is the average", d["_fit"].get("anchor"), "average")
+check("anchor: unmeasured Opus stays at list", d["_fit"]["MM"]["opus"], 1.0, tol=0)
 
 # 59. C: windows with under 8 points of work here have no Limit size figure
 #     and give no rate (the meter's rounding makes them read low).

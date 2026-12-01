@@ -1,7 +1,7 @@
 // The manual pane's text (/manapool opens it).  Pure: no `$`.
 
 import type { LedgerRow, View } from '../types'
-import { CMD, MODELS, cap, day, derive, fmt, grp, herePer1, pctTxt } from './numbers.js'
+import { CMD, MODELS, cap, day, derive, fmt, grp, herePer1, pctTxt, usd } from './numbers.js'
 
 // ---------------------------------------------------------------------------
 // The manual (side pane).  Pure: no `$`.
@@ -88,21 +88,27 @@ export const manualText = (v: View | null, last: number | null, now: number, led
   L.push('## Model cost on this meter', '')
   if (fit) {
     const ms = fit.measured ?? {}
-    L.push('How much each model moves the 5H meter per unit of list-price work, against Opus (Opus = 1.0x), a fixed ruler, so the figures stay comparable when your mix of models changes. With under 15 Opus ticks the ruler is the average tick instead. 1.0x = the same as Opus per unit of list price. **Measured** adds up every tick done 85%+ on one model (one tick alone is too noisy). **Used in costs** starts at 1.0x and moves toward the measured value as ticks build up, so it corrects itself with use. Recent ticks count more (a tick 30 days old counts half), and ticks are kept 180 days, so a change in how the plan weighs a model shows up within weeks.', '')
-    L.push('| Model | Measured | Ticks | Used in costs | 90% range |', '|---|---|---|---|---|')
+    L.push('How much each model moves the 5H meter per unit of list-price work, against Opus (Opus = 1.0x), a fixed ruler, so the figures stay comparable when your mix of models changes. When Opus led under 2 windows the ruler is the average instead. 1.0x = the same as Opus per unit of list price. **Measured** matches each 5H window\'s points to its work on each model, so windows that mix models count too (one tick alone is too noisy). **Windows** counts the windows where a model did 10%+ of the work; a model needs 2 of them, and 0.2%+ of all work, for a weight of its own. Until then a model is priced like its same-price sibling (Mythos like Fable) when that one is measured, else like Opus. **Used in costs** starts from that figure and moves toward the measured value as windows build up. **90% range** covers the whole measured period; a weight that is changing can move outside it. Recent windows count more (a window 30 days old counts half), and ticks are kept 180 days. Opus is the reference as you usually use it: Opus work that re-reads a lot of cached context moves the meter less per unit than fresh Opus work (about 17% between one user\'s lightest and heaviest third of windows), and every weight compares with that usual mix.', '')
+    L.push('| Model | Measured | Windows | Used in costs | 90% range |', '|---|---|---|---|---|')
     for (const k of MODELS) {
       const m = ms[k]
-      L.push(`| ${cap(k)} | ${m ? `${m.x.toFixed(2)}x` : '-'} | ${fit.model_ticks[k] ?? 0} | ${(fit.MM[k] ?? 1).toFixed(2)}x | ${m?.lo != null && m.hi != null ? `${m.lo.toFixed(2)}x to ${m.hi.toFixed(2)}x` : m ? '-' : 'needs 3 ticks'} |`)
+      if (k === 'opus' && fit.anchor === 'opus') {
+        // the ruler: 1.0x by definition, so no measurement and no range of its own
+        L.push(`| Opus | Reference | ${fit.model_windows?.[k] ?? 0} | 1.00x | - |`)
+        continue
+      }
+      L.push(`| ${cap(k)} | ${m ? `${m.x.toFixed(2)}x` : '-'} | ${fit.model_windows?.[k] ?? 0} | ${(fit.MM[k] ?? 1).toFixed(2)}x | ${m?.lo != null && m.hi != null ? `${m.lo.toFixed(2)}x to ${m.hi.toFixed(2)}x` : m ? '-' : 'needs 2 windows'} |`)
     }
-    L.push('', `Token-type weights: list prices, not measured (see **How accurate**). ${fit.ticks} ticks this scan. Fewer turns on a stronger model can still make it the cheaper pick for a task; this table cannot see that.`, '')
+    if (fit.per1) L.push('', `1% of 5H = ${fmt(fit.per1.units)} units of Opus work (${usd(fit.per1.units)} at Opus list price), 90% range ${fmt(fit.per1.lo)} to ${fmt(fit.per1.hi)}. Every weight above is a ratio to this.`)
+    L.push('', `Token-type weights: list prices, not measured (see **How accurate**). ${fit.windows ?? 0} windows measured. Fewer turns on a stronger model can still make it the cheaper pick for a task; this table cannot see that.`, '')
   }
 
   L.push('## How accurate', '')
   L.push('Anthropic publishes none of this: how a plan weighs models and token types is not public. Every cost here is an estimate, built from two things that are measured (your transcripts and the meter) and one assumption (list prices as the starting point).')
   L.push('- **The meter shows whole points only.** Most ticks move exactly 1 point, so a single tick can be off by up to a point. Only many ticks together say anything.')
-  L.push('- **Model weights are measured.** On one user\'s two weeks (41 windows, checked in November 2026 by a replay and an independent review), predicting each window\'s points from its work missed by about 28% at list prices and about 4 to 6% with the model weights, held out window by window. Rounding alone accounts for about 2%.')
-  L.push('- **Token-type weights are not.** Whether cache reads cost more or less than the price list says could not be told apart from the model weights: Fable work is mostly output, Opus work mostly re-reading, so "reads are cheap" and "Fable costs more" fit the meter equally well. Adding a read factor did not predict held-out windows better, so all token types stay at list prices. If reads really cost less than listed, the weight of a re-reading-heavy model (Opus) carries that, and long-session costs on another model are off by the same amount. An independent check on Opus-only windows hints that Opus output may count about 1.5x list and cache reads about 0.7x (wide ranges, 26 windows): if so, a read-heavy window looks up to about 10% bigger than it is.')
-  L.push('- **Your numbers are your own.** The figures above are one person\'s; the table above shows yours, with each weight\'s 90% range. A model you rarely use (under a few ticks of work) stays at its list price.')
+  L.push('- **Model weights are measured.** On one user\'s four weeks (82 windows, November 2026), predicting each window\'s points from the windows before it missed by about 30% at list prices and about 6.5% with the model weights (9% on the newest third, while Fable\'s weight was rising). Rounding alone accounts for about 2%. Figures from a replay of this rule; an independent review checked the earlier rule on the first two weeks.')
+  L.push('- **Token-type weights are not.** Whether cache reads cost more or less than the price list says could not be told apart from the model weights: Fable work is mostly output, Opus work mostly re-reading, so "reads are cheap" and "Fable costs more" fit the meter equally well. A read factor predicts held-out windows a little better (about half a point), but its size is not steady: on 47 Opus-only windows (no Fable to confuse it with) cache reads come out at about 0.45x list (90% range 0.33x to 0.63x), yet the earlier half alone still reaches 1.07x. So all token types stay at list prices until that settles. If reads really cost less than listed, the weight of a re-reading-heavy model (Opus) carries that, and long-session costs on another model are off by the same amount.')
+  L.push('- **Your numbers are your own.** The figures above are one person\'s; the table above shows yours, with each weight\'s 90% range. A model you rarely use (under 2 windows, or under 0.2% of the work) is priced like its sibling or like Opus.')
   L.push('- **What it cannot see:** use elsewhere at the same moment as work here (it reads as a smaller limit), changes Anthropic makes to the plan between ticks, and anything about answer quality.', '')
 
   L.push('## How the costs are worked out', '')

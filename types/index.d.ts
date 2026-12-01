@@ -41,10 +41,13 @@ export type LedgerRow = {
   orule?: number // the rule its outside (elsewhere) count was made under (scan.py ORULE)
   rule?: number  // the accounting rule it was built under (scan.py RULE)
 }
+// Model weights (scan.py): measured on whole 5H windows since 0.8.0.
+// model_windows: windows where each model did 10%+ of the work.
 export type Fit = {
   source: string; ticks: number; K: number[]; MM: Record<string, number>
-  model_ticks: Record<string, number>; kept?: number
-  measured?: Record<string, { x: number; ticks: number; used: number; trust: number; lo: number; hi: number }>
+  windows?: number; model_windows?: Record<string, number>; kept?: number; anchor?: string
+  per1?: { units: number; lo: number; hi: number }  // Opus's list-price units per 1% of 5H (the ruler's own rate)
+  measured?: Record<string, { x: number; windows: number; used: number; trust: number; lo: number; hi: number }>
 }
 // One local calendar day of work (scan.py's history.json): work units at list
 // prices per model (m), per project folder (p) and per hour of the day (h),

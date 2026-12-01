@@ -60,6 +60,10 @@ export const clock = (ms: number) => new Date(ms).toLocaleTimeString('en-US', { 
 export const day = (ms: number) =>
   new Date(ms).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short' })
 export const grp = (n: number) => Math.round(n).toLocaleString('en-US')
+// Work units as Opus dollars at list price: 1 unit is $2 per million tokens
+// (scan.py), and the History pane's and manual's figures are weighed to the Opus ruler.  Not
+// what a subscription costs; what the same work would cost through the API.
+export const usd = (n: number) => `$${(n / 5e5).toFixed(2)}`
 // A share of the 5H limit: two decimals under 0.1, one above.
 export const pctTxt = (x: number) => (x < 0.005 ? '<0.01%' : x < 0.1 ? `${x.toFixed(2)}%` : x >= 100 ? `${Math.round(x)}%` : `${x.toFixed(1)}%`)
 export const cap = (k: string) => k.charAt(0).toUpperCase() + k.slice(1)

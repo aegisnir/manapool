@@ -2,7 +2,7 @@
 // `HW` (chart width) lives here because historyView changes it while drawing.
 
 import type { ByTimeCell, LedgerRow, Sample, View } from '../types'
-import { LISTW, SPAN, cap, current, derive, dur, esc, fmt, herePer1, herePts, keyOf, median, pctTxt } from './numbers.js'
+import { LISTW, SPAN, cap, current, derive, dur, esc, fmt, herePer1, herePts, keyOf, median, pctTxt, usd } from './numbers.js'
 import { CARD, DIM, DOWN, EMPTY, GRID, HIST, HOVER_CSS, INK, ME, RED, SEVEN, TILE, UP, hexOk, mix, rgb, shiftEnd, shiftStart, tipOk } from './look.js'
 import type { Ok } from './look.js'
 
@@ -77,10 +77,6 @@ const trim = (body: string) => body.replace(/="([^"]*)"/g, (_m, v: string) => `=
 const svgDoc = (h: number, body: string) =>
   `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${HW + 16} ${h + 16}" width="${HW + 16}" height="${h + 16}">${HOVER_CSS}` +
   `<rect width="${HW + 16}" height="${h + 16}" rx="10" fill="${CARD}"/><g transform="translate(8 8)" ${FONT} font-size="10">${trim(body)}</g></svg>`
-// Work units as Opus dollars at list price: 1 unit is $2 per million tokens
-// (scan.py), and the 5H windows figures are weighed to the Opus ruler.  Not
-// what a subscription costs; what the same work would cost through the API.
-const usd = (n: number) => `$${(n / 5e5).toFixed(2)}`
 const label = (x: number, y: number, s: string, anchor = 'start', col = DIM) =>
   `<text x="${x}" y="${y}" text-anchor="${anchor}" fill="${col}">${esc(s)}</text>`
 // A tooltip beside the point (x, y): the first line in ink, the rest dim.  It
