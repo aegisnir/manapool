@@ -48,7 +48,7 @@ A **History** pane (the ▤ button on the band, or `/manapool history`), over 7,
 | Hours | Work by weekday and hour of day. |
 | Re-reading | Per day, the work spent re-reading the conversation against new work. |
 
-Hover any chart for a crosshair and a tooltip with the raw numbers. Each model keeps one colour everywhere (Opus, Sonnet, Fable, Mythos, Haiku, grey for any other), chosen to stay distinct for colour-blind readers. Charts draw in the desktop app and VS Code; the terminal shows the key numbers as text.
+Hover any chart for a crosshair and a tooltip with the raw numbers. Each model keeps one colour everywhere (Opus, Sonnet, Fable, Mythos, Haiku, grey for any other), chosen to stay distinct for colour-blind readers. Charts draw in the desktop app and VS Code; the terminal shows the key numbers as text.  In the desktop app the band and charts follow its Light and Dark setting: charts carry a palette for each, and words outside them use the app theme's own colours.
 
 Plus:
 
@@ -57,7 +57,7 @@ Plus:
 - `/manapool export` writes the window ledger to `~/Documents/Mana Pool/manapool-ledger.csv`.
 - `/manapool test-notify` sends a test notification.
 - `/manapool close` closes the manual and History panes, and `/manapool mini` or `/manapool full` sets the band's size, for when a click does nothing.
-- `/manapool theme` lists the colours; `/manapool theme ruby` picks one, as does the Theme menu in the History pane's header.  With the [Runenir](https://github.com/aegisnir/runenir-claude-theme) theme mod installed, **Sync** (on by default; the switch beside the menu, or `/manapool theme sync off`) keeps Mana Pool and the Claude theme on one colour: a pick in the menu runs `/runenir` for you, and `/runenir ruby` turns Mana Pool Ruby too.
+- `/manapool theme` lists the colours; `/manapool theme ruby` picks one, as does the Theme menu in the History pane's header.  With the [Runenir](https://github.com/aegisnir/runenir-claude-theme) theme mod installed, **Sync** (on by default; the switch beside the menu, or `/manapool theme sync off`) keeps Mana Pool and the Claude theme on one colour: a pick in the menu runs `/runenir` for you, and `/runenir ruby` turns Mana Pool Ruby too.  After `/runenir off`, Sync waits: Mana Pool keeps its own colour and a pick leaves Runenir off.
 - A toast when a warning gets worse, and a system notification when the 5-hour limit will run out within about 30 minutes (once per window). On macOS it uses a native notification when Claude Code's own cannot show.
 
 ## Requirements
@@ -111,7 +111,7 @@ Read every number Mana Pool shows as an estimate. This is what has been checked,
 
 ## Privacy
 
-It reads `~/.claude/projects/**/*.jsonl` on this computer and keeps token counts, times, model names, message ids and file paths (no conversation text) in the mod's own store and in `~/.claude/plugins/data/manapool/` (under `CLAUDE_CONFIG_DIR` when set): `samples.jsonl` (the tick log: 5H and 7D readings kept 120 days), `scan-cache.json` (what was already read from each transcript, so a refresh reads only new lines; it lists each transcript's full path and the full path of the folder each session ran in), `ticks.json` (each meter tick's percent and work per model, kept 180 days so the model weights outlive deleted transcripts) and `history.json` (one row per day for the History pane: work per model, per hour, per project and elsewhere, where a project is the name of the folder a session ran in; kept for 400 days). It also sees each theme a mod sets in the session and keeps only the Runenir colour's name from it, changing nothing, and with Sync on it runs `/runenir <colour>` when you pick a colour in its Theme menu.  Nothing is sent anywhere, not even to Llama. The scanner imports only the Python standard library and has no network code. The only other programs it runs are Python 3 (the scanner) and, on macOS, `osascript` (the notification fallback).
+It reads `~/.claude/projects/**/*.jsonl` on this computer and keeps token counts, times, model names, message ids and file paths (no conversation text) in the mod's own store and in `~/.claude/plugins/data/manapool/` (under `CLAUDE_CONFIG_DIR` when set): `samples.jsonl` (the tick log: 5H and 7D readings kept 120 days), `scan-cache.json` (what was already read from each transcript, so a refresh reads only new lines; it lists each transcript's full path and the full path of the folder each session ran in), `ticks.json` (each meter tick's percent and work per model, kept 180 days so the model weights outlive deleted transcripts) and `history.json` (one row per day for the History pane: work per model, per hour, per project and elsewhere, where a project is the name of the folder a session ran in; kept for 400 days). It also sees each theme a mod sets or clears in the session and keeps only the Runenir colour's name (and whether it was cleared), changing nothing, and with Sync on it runs `/runenir <colour>` when you pick a colour in its Theme menu.  Nothing is sent anywhere, not even to Llama. The scanner imports only the Python standard library and has no network code. The only other programs it runs are Python 3 (the scanner) and, on macOS, `osascript` (the notification fallback).
 
 ## Files
 

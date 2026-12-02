@@ -116,6 +116,8 @@ declare module 'claude-code' {
       sync: Shaped<boolean>
       // Runenir is loaded in this session.
       runenirHere: Shaped<boolean>
+      // Runenir is turned off (/runenir off): its colours were cleared.
+      runenirOff: Shaped<boolean>
     }
   }
 }

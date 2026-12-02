@@ -4,7 +4,7 @@
 // No scan runs: nothing here reads transcripts or starts Python.
 import { expect, test } from 'claude-code/testing'
 import type { Mounted } from 'claude-code/testing'
-import { lookFromScene, lookOf } from '../hooks/look.js'
+import { lookFromScene, lookOf, mixV, paint, setLook, swatchSvg } from '../hooks/look.js'
 
 const NOW = Date.now()
 const iso = (ms: number) => new Date(ms).toISOString()
@@ -280,6 +280,10 @@ for (const range of [7, 30, 90] as const) {
     // trim() keeps one decimal, so an opacity written 0.07 became 0.0 and
     // the hover highlight vanished.  No drawing may carry a zero opacity.
     expect(all).not.toMatch(/opacity="0\.0"/)
+    // 0.9.0: every colour worked out per mode became a class (paint), even at
+    // this size: one left as light-dark() would draw black
+    expect(all).not.toContain('light-dark(')
+    expect(all).toContain('@media (prefers-color-scheme:light)')
     // A climb near the limit is a stronger violet, never red (red means a smaller limit).
     expect(all).not.toMatch(/stroke="#fe5166" stroke-width="1\.5" stroke-linejoin/)
     if (range === 7) expect(all).toMatch(/url\(#wClimb\)" fill-opacity="0\.6"/)
@@ -325,14 +329,14 @@ test('History: pace lines in model colours, with Elsewhere', async ($, on) => {
   expect(w).not.toMatch(/This week/)
   const svgs = ((await ui.findAll({ type: 'Svg' })) as any[]).map(x => String(x.props?.source ?? x.source ?? ''))
   const all = svgs.join('\n')
-  expect(all).toMatch(/fill="#eac75e" fill-opacity="0\.3"/) // a Fable band
+  expect(all).toMatch(/fill="var\(--m-fable\)" fill-opacity="0\.3"/) // a Fable band
   expect(all).toMatch(/This week \d+% · Fable/)
   expect(all).toMatch(/This week \d+% · Elsewhere/)
   // 0.7.12: projection and dot take the last model that did work here.  7D:
   // Fable, not Elsewhere's grey (no 7D projection here: too few readings for a
   // runway).  5H: its last switch was to Opus.
-  expect(all).toMatch(/r="4" fill="#eac75e"/)
-  expect(all).toMatch(/stroke="#8d7cd5" stroke-width="2" stroke-dasharray="2 4"/)
+  expect(all).toMatch(/r="4" fill="var\(--m-fable\)"/)
+  expect(all).toMatch(/stroke="var\(--m-opus\)" stroke-width="2" stroke-dasharray="2 4"/)
   for (const s of svgs) expect(s.length).toBeLessThan(131072)
   await ui.unmount()
 })
@@ -357,8 +361,8 @@ test('History: a minority model gets a band slice and a legend share', async ($,
   expect(w).toMatch(/Fable 89%/)
   expect(w).toMatch(/Sonnet 11%/)
   const all = ((await ui.findAll({ type: 'Svg' })) as any[]).map(x => String(x.props?.source ?? x.source ?? '')).join('\n')
-  expect(all).toMatch(/fill="#a8ceff" fill-opacity="0\.3"/) // a Sonnet slice
-  expect(all).not.toMatch(/stroke="#a8ceff"/) // but no Sonnet line: it never led
+  expect(all).toMatch(/fill="var\(--m-sonnet\)" fill-opacity="0\.3"/) // a Sonnet slice
+  expect(all).not.toMatch(/stroke="var\(--m-sonnet\)"/) // but no Sonnet line: it never led
   await ui.unmount()
 })
 
@@ -376,8 +380,8 @@ test('History 7D: 5H windows climbs in model colours', async ($, on) => {
   const ui = await openHistory($, on, view)
   const svgs = ((await ui.findAll({ type: 'Svg' })) as any[]).map(x => String(x.props?.source ?? x.source ?? ''))
   const win = svgs.find(s => s.includes('Climb of each window')) ?? ''
-  expect(win).toMatch(/stroke="#eac75e"/) // a Fable rise
-  expect(win).toMatch(/stroke="#8d7cd5"/) // an Opus rise
+  expect(win).toMatch(/stroke="var\(--m-fable\)"/) // a Fable rise
+  expect(win).toMatch(/stroke="var\(--m-opus\)"/) // an Opus rise
   expect(win).not.toMatch(/url\(#wClimb\)"/) // no single-colour climb left
   await ui.unmount()
 })
@@ -395,8 +399,8 @@ test('History 7D: a finished window colours by model from slimmed readings', asy
   const ui = await openHistory($, on, view)
   const svgs = ((await ui.findAll({ type: 'Svg' })) as any[]).map(x => String(x.props?.source ?? x.source ?? ''))
   const win = svgs.find(s => s.includes('Climb of each window')) ?? ''
-  expect(win).toMatch(/stroke="#eac75e"/) // the Fable rise
-  expect(win).toMatch(/stroke="#8d7cd5"/) // the Opus rise
+  expect(win).toMatch(/stroke="var\(--m-fable\)"/) // the Fable rise
+  expect(win).toMatch(/stroke="var\(--m-opus\)"/) // the Opus rise
   // 0.7.17: the tooltip breaks the window down by model, biggest first
   expect(win).toMatch(/Fable 76%[\s\S]*Opus 24%/)
   await ui.unmount()
@@ -411,7 +415,7 @@ for (const range of [7, 30, 90] as const) {
     const ui = await openHistory($, on, view, range, ledger)
     const svgs = ((await ui.findAll({ type: 'Svg' })) as any[]).map(x => String(x.props?.source ?? x.source ?? ''))
     const win = svgs.find(s => s.includes('Climb of each window')) ?? ''
-    expect(win).toMatch(/#eac75e/) // Fable shows
+    expect(win).toMatch(/var\(--m-fable\)/) // Fable shows
     for (const s of svgs) expect(s.length).toBeLessThan(131072)
     expect(svgs.reduce((a, s) => a + s.length, 0)).toBeLessThan(255000)
     await ui.unmount()
@@ -659,7 +663,7 @@ test('History pane: Theme menu and Sync button, synced', async ($, on) => {
   // The switch is the pane's SVG; the click lands on the Client over it.
   const sw = async () => ((await ui.findAll({ type: 'Svg' })) as any[]).find(x => String(x.props?.alt).startsWith('Sync with Runenir'))?.props
   expect((await sw())?.alt).toBe('Sync with Runenir: On')
-  expect((await sw())?.source).toContain('#e25d6b') // on: Runenir's accent fill for Ruby
+  expect((await sw())?.source).toContain('#e71340') // on: Runenir 0.2.0's accent fill for Ruby
   expect((await sw())?.source).not.toContain('@keyframes') // no slide without a click
   await ui.select({ key: 'look', value: 'emerald' })
   expect(runs.filter(r => r.command === 'runenir').map(r => r.args)).toEqual(['emerald'])
@@ -695,6 +699,94 @@ test('History pane: no Sync button without Runenir', async ($, on) => {
   await ui.select({ key: 'look', value: 'emerald' })
   expect(runs).toEqual([])
   await ui.unmount()
+})
+
+// 0.9.0: /runenir off.  Runenir's /runenir command stays listed after it
+// clears its theme, so "here" alone said Runenir was on: Sync kept following
+// its last colour, and a Theme menu pick ran /runenir and turned it back on.
+// Now a cleared theme marks Runenir off (theme.clear hook; the kit can't
+// raise it, so the state it leaves is seeded here).
+const OFF = { runenirOff: ['runeniroff-1', true] as [string, unknown] }
+test('/manapool theme with Runenir off picks for Mana Pool alone', async ($, on) => {
+  const { stored, runs } = themeHarness(on, true, OFF)
+  const list = await runTheme($, 'theme')
+  expect(list).toMatch(/^Sync with Runenir: On \(Runenir is off\)$/m)
+  expect(list).toMatch(/^● Onyx$/m) // its own colour, not Runenir's last (Ruby)
+  expect(await runTheme($, 'theme citrine')).toBe('Mana Pool theme: Citrine')
+  expect(stored.filter(x => x.key === 'look').map(x => x.value)).toEqual(['citrine'])
+  expect(runs.filter(r => r.command === 'runenir')).toEqual([])
+})
+
+test('History pane with Runenir off: no Sync switch, and a pick leaves Runenir off', async ($, on) => {
+  on('store.get', () => ({ value: [] }))
+  const { runs } = themeHarness(on, true, { ...OFF, hist: ['hist-1', viewOf(12, 10)], range: ['range-1', 7] })
+  const ui: any = await openThemePane($.ui)
+  expect((await ui.find({ type: 'Select' } as any))?.props?.value).toBe('onyx')
+  const svgs = ((await ui.findAll({ type: 'Svg' })) as any[])
+  expect(svgs.find(x => String(x.props?.alt).startsWith('Sync with Runenir'))).toBeUndefined()
+  await ui.select({ key: 'look', value: 'emerald' })
+  expect(runs).toEqual([])
+  await ui.unmount()
+})
+
+// 0.9.0: Light mode.  Every chart and band SVG carries both palettes: Dark
+// values, then Light ones under prefers-color-scheme, so it follows the app.
+const LIGHT_RUBY = { card: '#fef9f9', ink: '#2d1d1d', dim: '#6e5f5f' }
+test('colour: the History charts carry the Light palette', async ($, on) => {
+  const ui = await openHistory($, on, viewOf(12, 10), 7, [], { look: ['look-1', 'ruby'] })
+  const charts = ((await ui.findAll({ type: 'Svg' })) as any[]).map(x => String(x.props?.source ?? '')).filter(x => x.includes('rx="10"'))
+  expect(charts.length).toBeGreaterThan(0)
+  for (const c of charts) {
+    const light = c.slice(c.indexOf('@media (prefers-color-scheme:light)'))
+    expect(light.length).toBeGreaterThan(40)
+    for (const v of Object.values(LIGHT_RUBY)) expect(light).toContain(v)
+    // Greys and model colours only as variables: a raw Dark grey would stay dark in Light.
+    expect(c).not.toMatch(/(fill|stroke)="#(130808|1f1011|f5e9ea|a29898)"/)
+    // no light-dark() left: paint() turned each pair into a class
+    expect(c).not.toContain('light-dark(')
+  }
+  await ui.unmount()
+})
+
+for (const surface of ['desktop', 'terminal'] as const) {
+  test(`colour: band words use the theme colours, not hex (${surface})`, async ($, on) => {
+    seedState(on, { view: ['view-3', viewOf(88, 30, { check: CHECK, session: SESSION })], look: ['look-1', 'ruby'] })
+    const ui = await $.ui.mount(BAND(surface))
+    const texts = ((await ui.findAll({ type: 'Text' } as any)) as any[]).map(t => t.props?.color).filter(Boolean)
+    // the terminal's turn strip keeps the Dark violet and grey (a Text can't follow the mode)
+    const hex = texts.filter((c: string) => c.startsWith('#') && !(surface === 'terminal' && /^#(a38df8|736969)$/.test(c)))
+    expect(hex).toEqual([])
+    expect(texts).toContain('error') // 88% of 5H: three steps, the top one
+    await ui.unmount()
+  })
+}
+
+test('colour: band SVGs follow the mode', async ($, on) => {
+  seedState(on, { view: ['view-3', viewOf(12, 30, { check: CHECK, session: SESSION })], look: ['look-1', 'ruby'] })
+  const ui = await $.ui.mount(BAND('desktop'))
+  const svgs = ((await ui.findAll({ type: 'Svg' })) as any[]).map(x => String(x.props?.source ?? ''))
+  // pills and tracks are see-through, so they take the band's ground in either mode
+  expect(svgs.join('')).not.toContain('#262626')
+  for (const s of svgs.filter(x => x.includes('var(--'))) expect(s).toContain('@media (prefers-color-scheme:light)')
+  await ui.unmount()
+})
+
+test('paint turns light-dark() pairs into classes with a Light override', () => {
+  setLook('ruby')
+  const c = mixV('var(--empty)', '#35d399', 0.5)
+  expect(c).toMatch(/^light-dark\(#[0-9a-f]{6},#[0-9a-f]{6}\)$/)
+  const [, d, l] = /\(#(\w+),#(\w+)\)/.exec(c)!
+  // the Dark colour stays the attribute (drawn if a surface drops <style>); the class carries Light
+  expect(paint(`<svg x="1"><rect fill="${c}"/><text class="i" fill="${c}" stroke="${c}">x</text></svg>`)).toBe(
+    `<svg x="1"><style>@media (prefers-color-scheme:light){.qf${d}${l}{fill:#${l}}.qs${d}${l}{stroke:#${l}}}</style>` +
+    `<rect fill="#${d}" class="qf${d}${l}"/><text class="i qf${d}${l} qs${d}${l}" fill="#${d}" stroke="#${d}">x</text></svg>`)
+  expect(paint('<svg><rect fill="#fff"/></svg>')).toBe('<svg><rect fill="#fff"/></svg>')
+  // a legend key holds its own two colours
+  const sw = swatchSvg('var(--m-fable)')
+  expect(sw).toContain('#eac75e')
+  expect(sw).toContain('fill="#eac75e"')
+  expect(sw).toMatch(/prefers-color-scheme:light\)\{\.qfeac75eeabf31\{fill:#eabf31\}/)
+  setLook('onyx')
 })
 
 test('the manual pane draws the whole manual', async ($, on) => {

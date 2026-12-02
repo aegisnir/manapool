@@ -40,14 +40,25 @@ export const mix = (a: string, b: string, t: number) => {
   const x = rgb(a), y = rgb(b)
   return '#' + x.map((v, i) => Math.round(v + (y[i]! - v) * t).toString(16).padStart(2, '0')).join('')
 }
+// The terminal's guess at the ground behind the band (the terminal draws no
+// SVG, so its flat bar track is mixed toward this).  Graphical surfaces draw
+// tracks and tints see-through instead, so they sit on any ground.
 export const SURFACE = '#262626'
 // Colours: Runenir's hues (the shared -nir UI library) at the lightness and
 // saturation Mana Pool always used, so nothing got brighter or louder.  Greys
 // carry Runenir's faint violet cast; the accent, blue and red are Runenir's.
+// Words outside the SVGs use the app theme's own colours (theme keys, 0.9.0),
+// so they follow Light and Dark and any theme; these hex values stay for
+// marks inside the SVGs and for the terminal.
 export const RED = '#f8707a'
-export const ME = '#a38df8'      // your current model, and "new work" in the turn strip
-export let HIST = '#6c6a72'      // "re-reading history" in the turn strip (follows the look: setLook)
-export let DIM = '#9b99a1'       // caption grey (follows the look: setLook)
+// Inside an SVG every colour that changes with the mode (or the look) is a
+// CSS variable, defined once per SVG by PALETTE_CSS (below) with a Light
+// override.  Probe v2 (2026-12-02) showed `fill="var(--x)"` and
+// `@media (prefers-color-scheme: light)` work in the band, image and
+// interactive SVGs on the desktop, following the app's Light/Dark setting.
+export const ME = 'var(--me)'     // your current model, and "new work" in the turn strip
+export const HIST = 'var(--hist)' // "re-reading history" in the turn strip
+export const DIM = 'var(--dim)'   // caption grey
 // The band's refresh spinner on graphical surfaces: the terminal's braille
 // frames, each shown for 160 ms by a CSS animation the SVG runs by itself, so
 // the band never redraws to turn it.  Negative delays start every frame mid-
@@ -57,21 +68,21 @@ const spinSvg = () => {
   const FR = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏', n = FR.length, ms = 160
   const frames = [...FR].map((g, k) =>
     `<text class="f${k === 0 ? ' f0' : ''}" x="0" y="10" style="animation-delay:-${((n - k) % n) * ms}ms">${g}</text>`).join('')
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 12" width="8" height="12">` +
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 12" width="8" height="12">${PALETTE_CSS}` +
     `<style>.f{opacity:0;animation:s ${n * ms}ms step-end infinite}.f0{opacity:1}` +
     `@keyframes s{0%{opacity:1}${100 / n}%,100%{opacity:0}}` +
     `@media (prefers-reduced-motion:reduce){.f{animation:none}}</style>` +
     `<g font-family="Menlo, 'Apple Symbols', monospace" font-size="11" fill="${DIM}">${frames}</g></svg>`
 }
-export let SPIN_SVG = spinSvg()
 // The Sync switch: Runenir's switch (the -nir UI library, proof/switches,
 // "Plain" look).  A 42 x 24 pill and an 18 px white knob inset 3 px.  Off: a
-// grey track (white at 11%) pressed into the surface (a shadow along the top
-// inside edge, a faint 7% rim).  On: a flat fill in the accent, no glow.
-// `from` (the value before a click, given only right after one) slides the
-// knob 18 px in 200 ms (--runenir-duration-switch) on --runenir-ease-out,
-// moving only transform and opacity; Reduce Motion skips the slide.  The pane
-// draws it; the click lands on the invisible region over it (switch.tsx).
+// grey track (white at 11%; black at 9% in Light) pressed into the surface (a
+// shadow along the top inside edge, a faint rim).  On: a flat fill in the
+// accent, no glow.  `from` (the value before a click, given only right after
+// one) slides the knob 18 px in 200 ms (--runenir-duration-switch) on
+// --runenir-ease-out, moving only transform and opacity; Reduce Motion skips
+// the slide.  The pane draws it; the click lands on the invisible region
+// over it (switch.tsx).
 export const switchSvg = (on: boolean, fill: string, from?: boolean) => {
   const slide = from !== undefined && from !== on
   const anim = (name: string, a: string, b: string) => slide
@@ -80,46 +91,62 @@ export const switchSvg = (on: boolean, fill: string, from?: boolean) => {
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 42 24" width="42" height="24">` +
     `<style>${anim('k', `transform:translateX(${on ? -18 : 18}px)`, 'transform:none')}` +
     `${anim('f', `opacity:${offOp}`, `opacity:${onOp}`)}${anim('o', `opacity:${onOp}`, `opacity:${offOp}`)}` +
+    // Light: a dark track on a light ground, a softer shadow and rim.
+    `.t{fill:#fff;fill-opacity:.11}.s{fill-opacity:.45}.r{stroke:#fff;stroke-opacity:.07}` +
+    `@media (prefers-color-scheme:light){.t{fill:#000;fill-opacity:.09}.s{fill-opacity:.2}.r{stroke:#000;stroke-opacity:.06}}` +
     `@media (prefers-reduced-motion:reduce){.k,.f,.o{animation:none}}</style>` +
     // the inner shadow along the top edge: a ring around the pill, blurred and nudged down 1 px, clipped to the pill
     `<defs><clipPath id="p"><rect width="42" height="24" rx="12"/></clipPath>` +
     `<filter id="i" x="-20%" y="-50%" width="140%" height="200%"><feGaussianBlur stdDeviation="1"/><feOffset dy="1"/></filter></defs>` +
-    `<rect width="42" height="24" rx="12" fill="#fff" fill-opacity=".11"/>` +
-    `<g class="o" opacity="${offOp}"><g clip-path="url(#p)"><path filter="url(#i)" fill="#000" fill-opacity=".45" fill-rule="evenodd" d="M-6-6H48V30H-6Z M12 0H30A12 12 0 0 1 30 24H12A12 12 0 0 1 12 0Z"/></g>` +
-    `<rect x=".5" y=".5" width="41" height="23" rx="11.5" fill="none" stroke="#fff" stroke-opacity=".07"/></g>` +
+    `<rect class="t" width="42" height="24" rx="12" fill="#fff" fill-opacity=".11"/>` +
+    `<g class="o" opacity="${offOp}"><g clip-path="url(#p)"><path class="s" filter="url(#i)" fill="#000" fill-opacity=".45" fill-rule="evenodd" d="M-6-6H48V30H-6Z M12 0H30A12 12 0 0 1 30 24H12A12 12 0 0 1 12 0Z"/></g>` +
+    `<rect class="r" x=".5" y=".5" width="41" height="23" rx="11.5" fill="none" stroke="#fff" stroke-opacity=".07"/></g>` +
     `<rect class="f" width="42" height="24" rx="12" fill="${fill}" opacity="${onOp}"/>` +
     `<circle class="k" cx="${on ? 30 : 12}" cy="12" r="9" fill="#fff"/></svg>`
 }
 // Pill levels: 0 green, 1 blue (an opportunity), 2 amber, 3 red.  Pills follow
 // Runenir's badge rule: the level sits in the pill's tint and edge, and the
-// words are main text (APCA Lc 87 to 89, where coloured words were 43 to 66).
+// words are main text (APCA Lc 87 to 89 in Dark, 78 to 82 in Light, where
+// coloured words were 43 to 66).
 export const LVL = ['#35d399', '#79b4fe', '#fbbf25', '#f8707a']
-export const COLD = '#79b4fe'    // the prompt cache has expired
+// The same levels for words outside an SVG (the terminal's pill brackets):
+// the app theme's colours, so they follow Light and Dark.
+export const LVL_KEY = ['success', 'suggestion', 'warning', 'error'] as const
+// A percent's colour as words: three steps of the theme's own colours (0.9.0).
+// The bar beside it keeps the smooth red-to-green tone (tone(), above).
+export const toneKey = (consumed: number) => (consumed >= 85 ? 'error' : consumed >= 60 ? 'warning' : 'success')
 // 7D in the History pane (0.7.15): a dark grey, behind the 5H climbs and on
 // 7D pace.  Was COLD's blue, too close to Sonnet's.  Behind the climbs it is
 // only context (7D pace above is the real chart), so it stays quiet.  Checked
 // with the dataviz validator's CVD sims: dE >= 7.9 from Other's grey, the
 // nearest colour; Other is rare and a filled bar, this a thin line.
-export let SEVEN = '#4a4852'
-export const WARM = '#f6b26b'    // the prompt cache is active
-export let SEP = '#48464d'       // the hairline between band sections (follows the look)
-// Greys below follow the chosen look (setLook): the values here are Amethyst,
-// what every look started from.
-export let GRID = '#3b3940'
-export let INK = '#edebf4'
-export let EMPTY = '#1b1928'   // a heatmap cell with no work, one step above the card
-// Limit by time: a smaller limit than usual.  With ME (a bigger one) it is the
-// diverging pair: OKLab dE 23 to 25 under normal, deutan and protan vision;
-// 6.2:1 contrast on the card.
-const CORAL = '#f08a5d'
+export const SEVEN = 'var(--seven)'
+export const SEP = 'var(--sep)'   // the hairline between band sections
+export const GRID = 'var(--grid)'
+export const INK = 'var(--ink)'
+export const EMPTY = 'var(--empty)' // a heatmap cell with no work, one step above the card
 // Bigger and smaller limit in the History pane (0.7.8): Runenir's success green
-// and red text colour.  Colour-blind separation dE 9.1 (deutan), above the 8 floor.
+// and red text colour.  Colour-blind separation dE 9.1 (deutan), above the 8
+// floor.  The same in both modes (checked on the light cards too).
 export const UP = '#35d399', DOWN = '#fe5166'
 // The History charts' card: Runenir's ground, darker than the band's grey
-// (0.7.8; grey labels APCA Lc 47.5, was 44.6).  The band keeps SURFACE.
-export let CARD = '#0b0a14'
-export let TILE = '#15131f'  // a tile inside the tiles card, one step up
-let TIP_BG = '#36343b', TIP_LINE = '#4e4c53' // a tooltip box, one step above the card
+// (0.7.8; grey labels APCA Lc 47.5, was 44.6).  In Light a near-white card,
+// lighter than the side pane (captions Lc 77).
+export const CARD = 'var(--card)'
+export const TILE = 'var(--tile)'  // a tile inside the tiles card, one step up
+
+// One colour per model, fixed: a colour follows its model, never its rank.
+// Dark: checked as a set of six on every pair against the card with the
+// dataviz validator (colour-blind dE >= 10.8, normal vision dE >= 20).
+// Light (0.9.0, "set B"): colour-blind worst dE 12.9, normal vision 17.1 on
+// the Amethyst light card, Other included.  Accepted: Fable's gold is lighter
+// than the validator's band (0.82; Ben read it fine), and Sonnet, Fable and
+// Haiku are under 3:1 on the light card, so legends and tooltips name them.
+const MODEL_DUO: Record<string, [string, string]> = {
+  opus: ['#8d7cd5', '#826dd2'], sonnet: ['#a8ceff', '#81b4f6'], fable: ['#eac75e', '#eabf31'],
+  mythos: ['#d17746', '#da7135'], haiku: ['#16b09b', '#0da995'], other: ['#5f5f5f', '#5f5f66'],
+}
+export const MODEL_COL: Record<string, string> = Object.fromEntries(Object.keys(MODEL_DUO).map(k => [k, `var(--m-${k})`]))
 
 // Looks: the greys above in each of Runenir's nine gemstone colours (from the
 // runenir-claude-theme repo's presets).  Each keeps Amethyst's OKLCH lightness
@@ -143,14 +170,35 @@ export const LOOKS = {
   rosequartz: ['Rose Quartz', '#12080d #1d1016 #26161d #40383b #f3e9ee #a1989b #72696c #51464b #4d4548 #3b3336 #534b4e'],
 } as const
 export type LookName = keyof typeof LOOKS
-// The Sync switch's "on" fill in each look: Runenir's --runenir-accent-fill
-// (the accent at OKLCH lightness 0.65 at most) for the accent the Runenir
-// theme mod gives each colour (runenir-claude-theme presets.ts: Runenir's
-// #a48bff turned to each hue; Onyx's slate #94a3b8), so the switch matches
-// the Claude theme.  Worked out once with the same OKLab maths as hexOk.
+// The same roles for the app's Light mode (picked 2026-12-01 in
+// manapool-mockups/pane-colours.html, chosen against Runenir 0.2.0's light
+// half on 2026-12-02).  A near-white card, lighter than the side pane, with
+// the gem's tint; text APCA Lc ~100 on the card, captions 71 to 77, tooltip
+// words 103, in all nine.  Same order as LOOKS.
+export const LOOKS_LIGHT: Record<LookName, string> = {
+  onyx: '#fafafa #f0f0f0 #ebebeb #d7d7d7 #222222 #636363 #868686 #bebebe #d1d1d1 #ffffff #cacaca',
+  amethyst: '#faf9fe #efeefd #eae9fb #d7d6df #21202d #62626e #858590 #bdbdc5 #d0d0d7 #ffffff #cac9d2',
+  sapphire: '#f5fbff #e4f3fc #ddeefa #d0d9df #16242c #59656d #7e888f #b7bfc5 #cbd2d7 #ffffff #c4ccd1',
+  turquoise: '#f2fdfb #e2f5f1 #dbf1ec #cfdad8 #132623 #576764 #7c8987 #b6c0be #cad3d1 #ffffff #c3cdcb',
+  emerald: '#f3fdf8 #e5f5ec #def1e6 #d1dad5 #16251e #596760 #7e8983 #b7c0bb #cbd3cf #ffffff #c4cdc8',
+  citrine: '#fefaf1 #f6f0e1 #f2eada #dbd7cf #272114 #686357 #8a867b #c1bdb5 #d4d1ca #ffffff #cecac2',
+  sunstone: '#fff9f6 #fcece5 #fae7de #dfd5d1 #2c1e17 #6d605a #8f837e #c5bcb7 #d7cfcb #ffffff #d2c8c4',
+  ruby: '#fef9f9 #fdebeb #fbe5e5 #dfd4d5 #2d1d1d #6e5f5f #908283 #c5bbbb #d7cecf #ffffff #d2c8c8',
+  rosequartz: '#fff8fb #fbebf2 #f9e5ed #ded4d8 #2b1d23 #6d5f65 #8e8287 #c4bbbf #d6ced2 #ffffff #d1c7cb',
+}
+// The variable names, in the order the LOOKS strings list them.
+const ROLE_VARS = ['card', 'tile', 'empty', 'grid', 'ink', 'dim', 'hist', 'seven', 'sep', 'tb', 'tl'] as const
+// "Your model" violet, the same in every look: a step deeper in Light so it
+// holds against the near-white card.
+const ME_DUO: [string, string] = ['#a38df8', '#7865d5']
+// The Sync switch's "on" fill in each look: the accent fill the Runenir theme
+// mod paints for that colour (runenir-claude-theme 0.2.0, role-accent-fill,
+// the same in Light and Dark), so the switch matches the app's own switches.
+// Was the -nir library's accent-fill until 0.9.0; Runenir 0.2.0's newer
+// colour helper moved it.
 export const SWITCH_ON: Record<LookName, string> = {
-  onyx: '#8290a5', amethyst: '#9278eb', sapphire: '#0099e6', turquoise: '#00a892', emerald: '#00ac6f',
-  citrine: '#bb8400', sunstone: '#dd691e', ruby: '#e25d6b', rosequartz: '#d65e9d',
+  onyx: '#6d7f9b', amethyst: '#8c51f5', sapphire: '#0086c6', turquoise: '#009187', emerald: '#00946c',
+  citrine: '#9b7900', sunstone: '#c35c00', ruby: '#e71340', rosequartz: '#db1d89',
 }
 export const LOOK_NAMES = Object.keys(LOOKS) as LookName[]
 export const DEFAULT_LOOK: LookName = 'onyx'
@@ -169,9 +217,22 @@ export const lookFromScene = (scene: unknown): LookName | undefined => {
 }
 // The look to draw: with sync on, the last colour Runenir set; otherwise (or
 // before Runenir has set one) Mana Pool's own.  `synced` is the caller's
-// "sync is on and Runenir is here this session".
+// "sync is on and Runenir is on this session".
 export const lookOf = (own: unknown, seen: unknown, synced: boolean): LookName =>
   (synced ? toLook(seen) : undefined) ?? toLook(own) ?? DEFAULT_LOOK
+
+// Every variable's [Dark, Light] value under the current look.  setLook fills it.
+let DUO: Record<string, [string, string]> = {}
+// The block every SVG that names a variable carries: the Dark values, then
+// the Light ones inside a prefers-color-scheme query, so the SVG follows the
+// app's mode by itself (no redraw).
+let PALETTE_CSS = ''
+const paletteCss = () => {
+  const vars = Object.entries(DUO)
+  const light = vars.filter(([, [d, l]]) => d !== l)
+  return `<style>svg{${vars.map(([k, [d]]) => `--${k}:${d}`).join(';')}}` +
+    `@media (prefers-color-scheme:light){svg{${light.map(([k, [, l]]) => `--${k}:${l}`).join(';')}}}</style>`
+}
 // Points every grey at the chosen look.  Called at the top of each render
 // (band and History pane), before any colour is read; rendering is
 // synchronous after that, so nothing sees a half-switched look.
@@ -179,9 +240,73 @@ export const lookOf = (own: unknown, seen: unknown, synced: boolean): LookName =
 // down; fine while one look applies to the whole session, upgrade to a
 // palette argument if two looks ever need to draw at once.
 export const setLook = (n: LookName) => {
-  ;[CARD, TILE, EMPTY, GRID, INK, DIM, HIST, SEVEN, SEP, TIP_BG, TIP_LINE] = LOOKS[n][1].split(' ') as [string, string, string, string, string, string, string, string, string, string, string]
-  HOVER_CSS = hoverCss()
+  const dark = LOOKS[n][1].split(' '), light = LOOKS_LIGHT[n].split(' ')
+  const entries: [string, [string, string]][] = [
+    ...ROLE_VARS.map((k, i): [string, [string, string]] => [k, [dark[i]!, light[i]!]]),
+    ['me', ME_DUO],
+    ...Object.entries(MODEL_DUO).map(([k, v]): [string, [string, string]] => [`m-${k}`, v]),
+  ]
+  DUO = Object.fromEntries(entries)
+  PALETTE_CSS = paletteCss()
   SPIN_SVG = spinSvg()
+}
+export const palette = () => PALETTE_CSS
+// A colour's [Dark, Light] pair: a variable's two values, a light-dark()
+// pair's two halves, or a plain hex twice.
+export const duoOf = (c: string): [string, string] => {
+  const v = /^var\(--([\w-]+)\)$/.exec(c)
+  if (v) return DUO[v[1]!] ?? ['#808080', '#808080']
+  const p = /^light-dark\((#[0-9a-f]{6}),\s*(#[0-9a-f]{6})\)$/i.exec(c)
+  return p ? [p[1]!, p[2]!] : [c, c]
+}
+// The Dark value of any colour: for the terminal, whose Text needs plain hex.
+export const darkOf = (c: string) => duoOf(c)[0]
+// One colour per mode: plain hex when both agree, else a light-dark() pair,
+// which paint() turns into a class (below).
+export const pair = (d: string, l: string) => (d === l ? d : `light-dark(${d},${l})`)
+// mix() in both modes, for colours worked out from a variable (a heatmap
+// cell, a grey turning green).
+export const mixV = (a: string, b: string, t: number) => {
+  const [ad, al] = duoOf(a), [bd, bl] = duoOf(b)
+  return pair(mix(ad, bd, t), mix(al, bl, t))
+}
+// Turns every fill, stroke or stop-color given as a light-dark() pair into
+// the Dark hex as the attribute, plus a class that holds the Light value in
+// a prefers-color-scheme query (one <style> block after the opening <svg>
+// tag).  The same query the palette uses, the method every probe passed.
+// (CSS light-dark() itself only follows the mode where the element's
+// color-scheme allows it, and stayed Dark in a check, 2026-12-02.)  A
+// surface that drops <style> still draws the Dark colour.  Class names
+// spell out their colours (qf36391febeed1), so two SVGs drawn into one page
+// can never give one name two values.  Run over each SVG last.
+export const paint = (svg: string) => {
+  if (!svg.includes('light-dark(')) return svg
+  const rules = new Map<string, string>()
+  const body = svg.replace(/<[^<>]*light-dark\([^<>]*>/g, tag => {
+    const mine: string[] = []
+    let t = tag.replace(/ (fill|stroke|stop-color)="light-dark\(#([0-9a-f]{6}),#([0-9a-f]{6})\)"/gi, (_m, p: string, d: string, l: string) => {
+      const c = `q${p[0]}${p === 'stop-color' ? 'c' : ''}${d}${l}`.toLowerCase()
+      rules.set(c, `.${c}{${p}:#${l}}`)
+      mine.push(c)
+      return ` ${p}="#${d}"`
+    })
+    if (!mine.length) return tag
+    const c = / class="([^"]*)"/.exec(t)
+    t = c ? t.replace(c[0], ` class="${c[1]} ${mine.join(' ')}"`) : t.replace(/(\/?>)$/, ` class="${mine.join(' ')}"$1`)
+    return t
+  })
+  if (!rules.size) return svg
+  return body.replace(/^(<svg[^>]*>)/, `$1<style>@media (prefers-color-scheme:light){${[...rules.values()].join('')}}</style>`)
+}
+// A legend's colour key, as its own tiny SVG: a square, or the glyph the
+// chart draws that mark with (● ○ │ ┄ ▨).  Carries only its own colour (the
+// Dark hex, and the Light one through paint()), so a legend of ten adds
+// about 2K to the pane.
+export const swatchSvg = (col: string, glyph?: string) => {
+  const [d, l] = duoOf(col), c = pair(d, l)
+  const mark = !glyph || glyph === '■' ? `<rect x="1" y="2" width="9" height="9" rx="2" fill="${c}"/>`
+    : `<text x="5.5" y="10.5" text-anchor="middle" font-family="-apple-system,BlinkMacSystemFont,sans-serif" font-size="11" fill="${c}">${glyph}</text>`
+  return paint(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 11 13" width="11" height="13">${mark}</svg>`)
 }
 // Hover.  The pane draws each chart in a sandboxed frame that runs CSS but no
 // scripts (Svg isInteractive), so the crosshair and tooltip are CSS :hover
@@ -195,6 +320,7 @@ export const setLook = (n: LookName) => {
 // at all once its charts together pass 262,144 characters (see PANE_MAX).
 // Every class is used only inside a hover group, which is hidden by attribute
 // too, so a surface that drops this block shows nothing wrong.
-// Rebuilt by setLook, since the tooltip greys follow the look.
-const hoverCss = () => `<style>.h .hv{opacity:0}.h:hover .hv{opacity:1}.hv{pointer-events:none}.b{fill:${TIP_BG};stroke:${TIP_LINE}}.i{fill:${INK};font-weight:600}.d{fill:${DIM}}.x{stroke:${INK};stroke-opacity:.55;stroke-dasharray:2 2}.o{fill:none;stroke:${INK};stroke-width:1.5}.h:hover .k{stroke:${INK};stroke-width:1.5}</style>`
-export let HOVER_CSS = hoverCss()
+// Its colours are the palette's variables, so it follows the look and mode.
+export const HOVER_CSS = `<style>.h .hv{opacity:0}.h:hover .hv{opacity:1}.hv{pointer-events:none}.b{fill:var(--tb);stroke:var(--tl)}.i{fill:var(--ink);font-weight:600}.d{fill:var(--dim)}.x{stroke:var(--ink);stroke-opacity:.55;stroke-dasharray:2 2}.o{fill:none;stroke:var(--ink);stroke-width:1.5}.h:hover .k{stroke:var(--ink);stroke-width:1.5}</style>`
+export let SPIN_SVG = ''
+setLook(DEFAULT_LOOK)

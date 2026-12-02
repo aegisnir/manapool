@@ -3,22 +3,17 @@
 
 import type { ByTimeCell, LedgerRow, Sample, View } from '../types'
 import { LISTW, SPAN, cap, current, derive, dur, esc, fmt, herePer1, herePts, keyOf, median, pctTxt, usd } from './numbers.js'
-import { CARD, DIM, DOWN, EMPTY, GRID, HIST, HOVER_CSS, INK, ME, RED, SEVEN, TILE, UP, hexOk, mix, rgb, shiftEnd, shiftStart, tipOk } from './look.js'
+import { CARD, DIM, DOWN, EMPTY, GRID, HIST, HOVER_CSS, INK, ME, MODEL_COL, RED, SEVEN, TILE, UP, duoOf, hexOk, mixV, paint, pair, palette, rgb, shiftEnd, shiftStart, tipOk } from './look.js'
 import type { Ok } from './look.js'
 
 // ---------------------------------------------------------------------------
 // History pane.  Charts from the daily history (scan.py keeps it in
 // history.json), the tick log and the ledger.  Each chart is one SVG string,
-// drawn on its own dark card so it reads the same in any app theme.
+// drawn on its own card, dark in Dark and near-white in Light (0.9.0).
 // Pure: no `$`.
 // ---------------------------------------------------------------------------
 type HistDay = { m: Record<string, number>; p: Record<string, number>; h: number[]; r: number; n: number; e?: number; s?: number; es?: number }
-// One colour per model, fixed: a colour follows its model, never its rank.
-// Checked as a set of six on every pair against the card (#262626) with the
-// dataviz validator: colour-blind dE >= 10.8, normal vision dE >= 20.
-const MODEL_COL: Record<string, string> = {
-  opus: '#8d7cd5', sonnet: '#a8ceff', fable: '#eac75e', mythos: '#d17746', haiku: '#16b09b', other: '#5f5f5f',
-}
+// One colour per model, fixed (MODEL_COL, in look.ts with both modes' values).
 const MODEL_ORDER = ['opus', 'sonnet', 'fable', 'mythos', 'haiku', 'other'] // bottom of a stack first
 // Legends list models by strength, weakest on the left (scan.py's MODELS,
 // reversed), so a model's key is always in the same place.  Stacks keep
@@ -65,18 +60,21 @@ const okOf = (hex: string): Ok => {
 }
 // The band's gradient on any colour: a deeper, slightly hue-turned base
 // running to a lighter tip.  Vertical bars grow upward, so their base is the bottom.
-const gradDef = (id: string, hex: string, vertical: boolean) => {
-  const o = okOf(hex)
+// Worked out for each mode's colour (a model's Light colour is another hex).
+const gradDef = (id: string, col: string, vertical: boolean) => {
+  const [d, l] = duoOf(col).map(okOf)
   const dir = vertical ? 'x1="0" x2="0" y1="1" y2="0"' : 'x1="0" x2="1" y1="0" y2="0"'
-  return `<linearGradient id="${id}" ${dir}><stop offset="0" stop-color="${hexOk(shiftStart(o))}"/><stop offset="1" stop-color="${hexOk(shiftEnd(o))}"/></linearGradient>`
+  const end = (f: (o: Ok) => Ok) => pair(hexOk(f(d!)), hexOk(f(l!)))
+  return `<linearGradient id="${id}" ${dir}><stop offset="0" stop-color="${end(shiftStart)}"/><stop offset="1" stop-color="${end(shiftEnd)}"/></linearGradient>`
 }
 // Numbers are cut to one decimal (attribute values only, never text): a
 // chart with a hover target per cell runs close to the 131,072-character
 // limit an Svg may have, and a tenth of a pixel is finer than any screen.
 const trim = (body: string) => body.replace(/="([^"]*)"/g, (_m, v: string) => `="${v.replace(/(\d\.\d)\d+/g, '$1')}"`)
-const svgDoc = (h: number, body: string) =>
-  `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${HW + 16} ${h + 16}" width="${HW + 16}" height="${h + 16}">${HOVER_CSS}` +
-  `<rect width="${HW + 16}" height="${h + 16}" rx="10" fill="${CARD}"/><g transform="translate(8 8)" ${FONT} font-size="10">${trim(body)}</g></svg>`
+// Every chart carries the palette (both modes) and the hover classes.
+const svgDoc = (h: number, body: string) => paint(
+  `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${HW + 16} ${h + 16}" width="${HW + 16}" height="${h + 16}">${palette()}${HOVER_CSS}` +
+  `<rect width="${HW + 16}" height="${h + 16}" rx="10" fill="${CARD}"/><g transform="translate(8 8)" ${FONT} font-size="10">${trim(body)}</g></svg>`)
 const label = (x: number, y: number, s: string, anchor = 'start', col = DIM) =>
   `<text x="${x}" y="${y}" text-anchor="${anchor}" fill="${col}">${esc(s)}</text>`
 // A tooltip beside the point (x, y): the first line in ink, the rest dim.  It
@@ -233,7 +231,7 @@ export const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last
     const tip = tipOk(pct7)
     const mw = tw - 20, mx = 10, mf = Math.max(0, Math.min(1, pct7 / 100)) * mw
     const meter = `<defs><linearGradient id="t7" x1="0" x2="1" y1="0" y2="0"><stop offset="0" stop-color="${hexOk(shiftStart(tip))}"/><stop offset="1" stop-color="${hexOk(shiftEnd(tip))}"/></linearGradient></defs>` +
-      `<rect x="${mx}" y="44" width="${mw}" height="4" rx="2" fill="${mix(CARD, hexOk(tip), 0.24)}"/>` +
+      `<rect x="${mx}" y="44" width="${mw}" height="4" rx="2" fill="${mixV(CARD, hexOk(tip), 0.24)}"/>` +
       (mf > 0 ? `<rect x="${mx}" y="44" width="${Math.max(4, mf)}" height="4" rx="2" fill="url(#t7)"/>` : '')
     const resetTxt = w7?.resetsAt ? new Date(Date.parse(w7.resetsAt)).toLocaleString('en-US', { weekday: 'short', hour: 'numeric', minute: '2-digit' }) : ''
     const leftPct = Math.max(0, 100 - pct7)
@@ -553,7 +551,7 @@ export const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last
       svg: svgDoc(H, out), alt: `5H window at ${Math.round(pctNow)}%${usual !== null ? `, usual ${Math.round(usual)}% by now` : ''}`,
       right: runwayRight(rw, usual !== null ? `Usual ${Math.round(usual)}% by now` : `${past.length} past windows`),
       rightBad: rw.bad,
-      legend: [...(mx5 ? legendOf(mx5) : [{ name: 'This window', col: ME }]), ...(past.length >= 3 ? [{ name: 'Usual', col: HIST }, { name: `Usual range: middle half of ${past.length} windows, ${range}D`, col: mix(CARD, HIST, 0.45) }] : []),
+      legend: [...(mx5 ? legendOf(mx5) : [{ name: 'This window', col: ME }]), ...(past.length >= 3 ? [{ name: 'Usual', col: HIST }, { name: `Usual range: middle half of ${past.length} windows, ${range}D`, col: mixV(CARD, HIST, 0.45) }] : []),
         { name: 'Dashed: even pace', col: DIM }],
     }
     text.push(`5H ${Math.round(pctNow)}% · ${pace.right}`)
@@ -633,7 +631,7 @@ export const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last
       right: runwayRight(rw, usual !== null ? `Usual ${Math.round(usual)}% by now` : `Even pace ${Math.round(even)}% by now`),
       rightBad: rw.bad,
       legend: [...(mx7 ? legendOf(mx7) : [{ name: 'This week', col: C7 }]),
-        ...(usual7.p50.length ? [{ name: 'Usual', col: HIST }, { name: `Usual range: middle half of ${full.length} weeks`, col: mix(CARD, HIST, 0.45) }] : showLast ? [{ name: 'Last week', col: HIST }] : []),
+        ...(usual7.p50.length ? [{ name: 'Usual', col: HIST }, { name: `Usual range: middle half of ${full.length} weeks`, col: mixV(CARD, HIST, 0.45) }] : showLast ? [{ name: 'Last week', col: HIST }] : []),
         { name: 'Dashed: even pace', col: DIM }],
     }
     text.push(`7D ${Math.round(pctNow)}% · ${pace7.right}`)
@@ -694,7 +692,7 @@ export const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last
       const sx = (t: number) => x0 + ((t - t0) / (t1 - t0)) * (HW - x0)
       const syP = (p: number) => top + laneH - (Math.min(100, p) / 100) * laneH
       const syV = (x: number) => base - pad - ((Math.min(hi, Math.max(lo, x)) - lo) / (hi - lo || 1)) * (dotH - 2 * pad)
-      const colOf = (x: number) => (med ? mix(DIM, x >= med ? UP : DOWN, Math.min(1, Math.abs(x - med) / med / SAT)) : DIM)
+      const colOf = (x: number) => (med ? mixV(DIM, x >= med ? UP : DOWN, Math.min(1, Math.abs(x - med) / med / SAT)) : DIM)
       const vsTxt = (x: number) => { const p = Math.round((x / med - 1) * 100); return `${p >= 0 ? '+' : '−'}${Math.abs(p)}% vs usual` }
       // A climb's strength: as today up to 50%, then stronger until solid at
       // 100%, so a window near the limit stands out without a second colour
@@ -959,7 +957,7 @@ export const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last
           ...(seen.has('violet') ? [{ name: range === 7 ? 'Window climb' : 'Highest climb that day', col: ME }] : []), ...(p7.length ? [{ name: '7D', col: SEVEN }] : []),
           { name: 'Bigger limit', col: UP, glyph: '●' }, { name: 'Smaller limit', col: DOWN, glyph: '●' }, { name: 'Under 15% used', col: DIM, glyph: '○' },
           ...(range === 7 ? [] : [{ name: 'Range that day', col: DIM, glyph: '│' }]),
-          ...(med ? [{ name: `Usual ${fmt(med)}`, col: DIM, glyph: '┄' }, { name: 'Normal ±10%', col: mix(CARD, HIST, 0.5) }] : []),
+          ...(med ? [{ name: `Usual ${fmt(med)}`, col: DIM, glyph: '┄' }, { name: 'Normal ±10%', col: mixV(CARD, HIST, 0.5) }] : []),
           { name: 'No use', col: DIM, glyph: '▨' }],
       }
       text.push(`5H windows: ${right}`)
@@ -996,7 +994,7 @@ export const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last
           const x = x0 + b * cell + 1, w = cell - 2
           if (!c) { out += `<rect x="${x}" y="${y}" width="${w}" height="${ch}" rx="2" fill="${EMPTY}"/>`; return }
           const diff = c.per1 / bt.per1 - 1, thin = weak(c)
-          const col = mix(EMPTY, diff >= 0 ? UP : DOWN, 0.1 + 0.9 * Math.min(1, Math.abs(diff) / SAT))
+          const col = mixV(EMPTY, diff >= 0 ? UP : DOWN, 0.1 + 0.9 * Math.min(1, Math.abs(diff) / SAT))
           out += thin
             ? `<rect x="${x + 0.75}" y="${y + 0.75}" width="${w - 1.5}" height="${ch - 1.5}" rx="2" fill="none" stroke="${col}" stroke-width="1.5"/>`
             : `<rect x="${x}" y="${y}" width="${w}" height="${ch}" rx="2" fill="${col}"/>`
@@ -1086,7 +1084,7 @@ export const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last
       })
       out += hv
       for (const h of [0, 6, 12, 18]) out += label(x0 + h * cell + 1, H - 1, hourTxt(h).replace(' ', '').toLowerCase())
-      hours = { svg: svgDoc(H, out), alt: 'Work by weekday and hour of day', right: 'by hour, local time', legend: [{ name: 'Less', col: mix(CARD, ME, 0.3) }, { name: 'More', col: ME }] }
+      hours = { svg: svgDoc(H, out), alt: 'Work by weekday and hour of day', right: 'by hour, local time', legend: [{ name: 'Less', col: mixV(CARD, ME, 0.3) }, { name: 'More', col: ME }] }
     }
   }
 

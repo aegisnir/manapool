@@ -2,6 +2,16 @@
 
 All notable changes to Mana Pool. Versions follow `version` in `.claude-plugin/plugin.json`. To update an installed copy: `claude plugin update manapool@manapool` from a shell; the new version loads in the next session.
 
+## 0.9.0 (2026-12-02)
+
+- **Light mode.**  The band and the History pane follow the app's Light and Dark setting, with no redraw.  Each of the nine colours has a light palette: a near-white chart card with the gem's tint, lighter than the side pane (text APCA Lc ~100 on the card, captions 71 to 77).  Model colours have a light set too, a step deeper so they hold on the light card (colour-blind worst ΔE 12.9; Other is `#5f5f66`).  Dark keeps today's chart colours.
+- **Words use the app theme's colours.**  Outside the charts, captions, warnings and the cache clock use the app theme's own subtle, error, warning, suggestion and success colours, so they read on any theme, built-in or custom, in either mode.  The band's percent now steps through three of them (under 60%, 60 to 85%, 85% and over) instead of a smooth tone; the bar beside it keeps the smooth tone.  This changes Dark too.
+- **Pills and bar tracks are see-through**, a 14% and 24% tint of their colour, so they sit on the band's own ground in either mode (they were mixed toward a fixed dark grey).
+- **Legend keys are tiny drawings**, so they follow the mode like the charts (a coloured character can't).
+- **The Sync switch** has a light track in Light, and its "on" colour matches the accent the Runenir theme 0.2.0 paints.
+- **`/runenir off` is respected.**  Runenir's command stays listed after it is turned off, so Mana Pool still counted it as on: Sync followed its last colour, and a Theme menu pick ran `/runenir` and turned it back on.  Mana Pool now notes the theme being cleared and keeps that across sessions; while Runenir is off it keeps its own colour, hides the Sync switch, and a pick changes only Mana Pool.  `/manapool theme` says "Runenir is off".
+- **Tests** for Runenir off (command, menu, switch), the light palette in every chart, theme colours on the band's words in desktop and terminal, see-through pills, and how mixed colours get a Light value.
+
 ## 0.8.1 (2026-12-01)
 
 - **Sync with Runenir.**  With the [Runenir](https://github.com/aegisnir/runenir-claude-theme) theme mod installed, Mana Pool and the Claude theme share one colour, both ways.  Pick a colour in the History pane's Theme menu and Mana Pool runs `/runenir <colour>` for you (Runenir's reply shows in the chat, and it waits until Claude is idle).  Type `/runenir ruby` and Mana Pool turns Ruby too, about a second later.  Sync is on by default; the **Sync** switch beside the Theme menu (Runenir's switch; a button in a terminal) or `/manapool theme sync off` turns it off, keeping the colour on screen.  Without Runenir there is no Sync switch and Mana Pool keeps its own colour.  Mana Pool watches the theme Runenir hands the app and changes nothing in it.  Runenir needs no change.

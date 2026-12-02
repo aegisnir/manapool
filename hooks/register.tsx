@@ -4,7 +4,7 @@ import type { Register } from 'claude-code'
 import type { Check, LedgerRow, Sample, Session, View, Win } from '../types'
 import { CMD, KEEP_SESSION_MS, MAX_LEDGER, MAX_SESSIONS, NO_TOKENS, SPAN, TTL_MS, WALL_MS, cap, clock, derive, dur, esc, fmt, pctTxt, summaryText } from './numbers.js'
 import type { Pill } from './numbers.js'
-import { COLD, DEFAULT_LOOK, DIM, HIST, INK, LOOKS, LOOK_NAMES, LVL, ME, RED, SEP, SPIN_SVG, SURFACE, SWITCH_ON, WARM, switchSvg, hexOk, lookFromScene, lookOf, mix, setLook, shiftEnd, shiftStart, tipOk, toLook, tone } from './look.js'
+import { DEFAULT_LOOK, HIST, INK, LOOKS, LOOK_NAMES, LVL, LVL_KEY, ME, SEP, SPIN_SVG, SURFACE, SWITCH_ON, darkOf, switchSvg, hexOk, lookFromScene, lookOf, mix, palette, setLook, shiftEnd, shiftStart, swatchSvg, tipOk, toLook, toneKey } from './look.js'
 import type { LookName } from './look.js'
 import { historyView } from './history.js'
 import type { Chart, HistRange } from './history.js'
@@ -12,14 +12,14 @@ import { manualText } from './manual.js'
 
 // The side pane's id.
 const PANE = 'manapool'
-const BUILD = '2026-12-01.18' // bump on each edit: the store's `loaded` key shows which build is running
+const BUILD = '2026-12-02.1' // bump on each edit: the store's `loaded` key shows which build is running
 const view = atom({ plugin: 'manapool', key: 'view' } as const, null, { shape: 'view-3' })
 const mode = atom({ plugin: 'manapool', key: 'mode' } as const, 'full', { shape: 'mode-3' })
 const lastReply = atom({ plugin: 'manapool', key: 'lastReply' } as const, null, { shape: 'last-3' })
 const busyAtom = atom({ plugin: 'manapool', key: 'busy' } as const, false, { shape: 'busy-3' })
 const rangeAtom = atom({ plugin: 'manapool', key: 'range' } as const, 30, { shape: 'range-1' })
-// Theme.  Four values; the atoms redraw the band and History pane when they
-// change, and the store keeps the first three for later sessions.
+// Theme.  Five values; the atoms redraw the band and History pane when they
+// change, and the store keeps all but runenirHere for later sessions.
 // - look: Mana Pool's own colour (see LOOKS), used with sync off or without Runenir.
 // - runenir: the last colour the Runenir theme mod set ('' = none seen).  The
 //   store keeps it: a Mana Pool reload does not make Runenir set it again.
@@ -27,10 +27,16 @@ const rangeAtom = atom({ plugin: 'manapool', key: 'range' } as const, 30, { shap
 //   two share one colour: picking one in Mana Pool runs /runenir, and a
 //   /runenir pick reaches Mana Pool through the theme.set hook.
 // - runenirHere: Runenir is loaded in this session (session-only).
+// - runenirOff: Runenir is installed but turned off (/runenir off), 0.9.0.
+//   Each mod's store is its own, so Mana Pool can't read Runenir's `off`
+//   flag: it notes the theme being cleared instead (the theme.clear hook)
+//   and keeps that in its own store, because a Runenir that is off sets no
+//   theme at the next start while its /runenir command is still listed.
 const lookAtom = atom({ plugin: 'manapool', key: 'look' } as const, 'onyx', { shape: 'look-1' })
 const runenirAtom = atom({ plugin: 'manapool', key: 'runenir' } as const, '', { shape: 'runenir-1' })
 const syncAtom = atom({ plugin: 'manapool', key: 'sync' } as const, true, { shape: 'sync-1' })
 const runenirHereAtom = atom({ plugin: 'manapool', key: 'runenirHere' } as const, false, { shape: 'runenirhere-1' })
+const runenirOffAtom = atom({ plugin: 'manapool', key: 'runenirOff' } as const, false, { shape: 'runeniroff-1' })
 // The History pane's own copy of the numbers.  The desktop app can lose a
 // redraw of a pane this heavy (about 200k characters of charts) when another
 // redraw lands while it is still drawing: the old drawing stays up with dead
@@ -89,9 +95,12 @@ async function themeNow($: any) {
   const seen = toLook(await read($, runenirAtom))
   const sync = (await read($, syncAtom)) !== false
   const here = (await read($, runenirHereAtom)) === true
-  // Synced: sync is on and Runenir is here to share with.
-  const synced = sync && here
-  return { own, seen, sync, here, synced, look: lookOf(own, seen, synced) }
+  const off = here && (await read($, runenirOffAtom)) === true
+  // Synced: sync is on and Runenir is here and on, to share with.  While
+  // Runenir is off a Theme menu pick changes Mana Pool alone, so it never
+  // turns Runenir back on.
+  const synced = sync && here && !off
+  return { own, seen, sync, here, off, synced, look: lookOf(own, seen, synced) }
 }
 // Picks a colour (the Theme menu; /manapool theme when not synced).  Mana Pool's own colour
 // always changes, so it is ready if sync is turned off.  Synced, Runenir
@@ -476,9 +485,23 @@ export const register: Register = on => {
     const seen = lookFromScene((e.backdrop as { scene?: unknown } | undefined)?.scene)
     if (seen) {
       await update($, runenirHereAtom, () => true).catch(() => undefined)
+      await update($, runenirOffAtom, () => false).catch(() => undefined)
       await update($, runenirAtom, () => seen).catch(() => undefined)
       await $.store.set('runenir', seen).catch(() => undefined)
+      await $.store.set('runenirOff', false).catch(() => undefined)
     }
+    return result
+  })
+  // A mod's theme was cleared: /runenir off does this, and once the app has
+  // no theme Runenir's colours are gone whoever cleared them, so Runenir
+  // counts as off until it sets a theme again.  Like the hook above: the
+  // call goes on untouched first, and a failure here cannot stop it.
+  // shortcut: any mod's clear counts, and another mod's theme replacing
+  // Runenir's is not noticed (only Runenir's own set and clear are seen).
+  on('theme.clear', async ($, e, next) => {
+    const result = await next(e)
+    await update($, runenirOffAtom, () => true).catch(() => undefined)
+    await $.store.set('runenirOff', true).catch(() => undefined)
     return result
   })
 
@@ -506,6 +529,7 @@ export const register: Register = on => {
     const savedSeen = toLook(await $.store.get('runenir').catch(() => undefined))
     if (savedSeen) await update($, runenirAtom, () => savedSeen).catch(() => undefined)
     if ((await $.store.get('sync').catch(() => undefined)) === false) await update($, syncAtom, () => false).catch(() => undefined)
+    if ((await $.store.get('runenirOff').catch(() => undefined)) === true) await update($, runenirOffAtom, () => true).catch(() => undefined)
     // Is Runenir here?  Its /runenir command says so even when Runenir set its
     // theme before this hook ran, or this is a Mana Pool reload.  If Runenir
     // starts after this, its theme.set marks it here instead.
@@ -610,13 +634,14 @@ export const register: Register = on => {
       const typed = arg.replace(/^theme\s*/, '')
       const t = await themeNow($)
       const onOff = (b: boolean) => (b ? 'On' : 'Off')
-      const syncLine = t.here ? `Sync with Runenir: ${onOff(t.sync)}` : 'Sync with Runenir: Runenir not installed'
+      const note = !t.here ? ' (Runenir not installed)' : t.off ? ' (Runenir is off)' : ''
+      const syncLine = t.here && !t.off ? `Sync with Runenir: ${onOff(t.sync)}` : t.here ? `Sync with Runenir: ${onOff(t.sync)}${note}` : 'Sync with Runenir: Runenir not installed'
       if (!typed) return { text: `Mana Pool theme\n${LOOK_NAMES.map(n => `${n === t.look ? '●' : '○'} ${LOOKS[n][0]}`).join('\n')}\n${syncLine}\n\n/manapool theme <name> to change\n/manapool theme sync on|off` }
       const m = /^sync(?:\s+(on|off))?$/.exec(typed)
       if (m) {
         const turnOn = m[1] !== 'off'
         await setSync($, turnOn, t.look)
-        return { text: t.here ? `Sync with Runenir: ${onOff(turnOn)}` : `Sync with Runenir: ${onOff(turnOn)} (Runenir not installed)` }
+        return { text: `Sync with Runenir: ${onOff(turnOn)}${note}` }
       }
       const want = toLook(typed)
       if (!want) return { text: `No theme "${typed}".  Options: ${LOOK_NAMES.map(n => LOOKS[n][0]).join(', ')}, sync on, sync off` }
@@ -731,7 +756,7 @@ export const register: Register = on => {
       if (!v.refreshing && v.error) return (
         <Box paddingX={1}>
           <Text size="body" weight="semibold">Mana Pool</Text>
-          <Text size="caption" color={v.error.startsWith('No limit data') ? DIM : RED} wrap="truncate">  {v.error.slice(0, 160)}</Text>
+          <Text size="caption" color={v.error.startsWith('No limit data') ? 'subtle' : 'error'} wrap="truncate">  {v.error.slice(0, 160)}</Text>
         </Box>
       )
       if (!v.refreshing) return next(e)
@@ -763,18 +788,22 @@ export const register: Register = on => {
     const ICONS_W = 11 // the three icon buttons and the 1-cell gaps between them (about 100 px on the desktop)
 
     // A meter's colours: the gradient's two ends and the empty track, by how full it is.
+    // SVGs draw the track as the tip colour at 24% (TRACK), see-through, so
+    // it sits on the band's ground in Light and Dark alike; the terminal's
+    // flat track is mixed toward SURFACE, as before.
     const meter = (frac: number) => {
       const f = Math.max(0, Math.min(1, frac)), tip = tipOk(f * 100)
-      return { f, from: hexOk(shiftStart(tip)), to: hexOk(shiftEnd(tip)), track: mix(SURFACE, hexOk(tip), 0.24) }
+      return { f, tip: hexOk(tip), from: hexOk(shiftStart(tip)), to: hexOk(shiftEnd(tip)), track: mix(SURFACE, hexOk(tip), 0.24) }
     }
+    const TRACK = 0.24
     // A usage bar: rounded gradient on graphical surfaces, flat blocks in a terminal.
     const bar = (frac: number, W: number, H: number, uid: string) => {
-      const { f, from, to, track } = meter(frac)
+      const { f, tip, from, to, track } = meter(frac)
       if (Svg) {
         const px = f <= 0 ? 0 : Math.max(H, f * W)
         const src = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}">` +
           `<defs><linearGradient id="${uid}" x1="0" x2="1" y1="0" y2="0"><stop offset="0" stop-color="${from}"/><stop offset="1" stop-color="${to}"/></linearGradient></defs>` +
-          `<rect width="${W}" height="${H}" rx="${H / 2}" fill="${track}"/>` +
+          `<rect width="${W}" height="${H}" rx="${H / 2}" fill="${tip}" fill-opacity="${TRACK}"/>` +
           (px > 0 ? `<rect width="${px}" height="${H}" rx="${H / 2}" fill="url(#${uid})"/>` : '') + `</svg>`
         return <Svg source={src} alt={`${Math.round(f * 100)}%`} width={W} height={H} />
       }
@@ -794,17 +823,17 @@ export const register: Register = on => {
     // text over the fill, light over the empty track: 5.5:1 or better in every
     // colour).  The terminal has no Svg: there it is the flat bar plus the number.
     const barIn = (frac: number, label: string, W: number, H: number, uid: string) => {
-      const { f, from, to, track } = meter(frac)
-      if (!Svg) return <Box flexShrink={0}><Box width={8}>{bar(f, W, H, uid)}</Box><Text size="footnote" tabular color={tone(f * 100)}> {label}</Text></Box>
+      const { f, tip, from, to } = meter(frac)
+      if (!Svg) return <Box flexShrink={0}><Box width={8}>{bar(f, W, H, uid)}</Box><Text size="footnote" tabular color={toneKey(f * 100)}> {label}</Text></Box>
       const px = f <= 0 ? 0 : Math.max(H / 2, f * W)
       const ty = Math.round(H / 2 + 4)
       const txt = (fill: string, clip: string) =>
         `<text x="${W / 2}" y="${ty}" text-anchor="middle" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif" font-size="12" font-weight="500" fill="${fill}" clip-path="url(#${clip})">${esc(label)}</text>`
-      const src = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}">` +
+      const src = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}">${palette()}` +
         `<defs><linearGradient id="${uid}g" x1="0" x2="1" y1="0" y2="0"><stop offset="0" stop-color="${from}"/><stop offset="1" stop-color="${to}"/></linearGradient>` +
         `<clipPath id="${uid}r"><rect width="${W}" height="${H}" rx="${H / 2}"/></clipPath>` +
         `<clipPath id="${uid}f"><rect width="${px}" height="${H}"/></clipPath><clipPath id="${uid}e"><rect x="${px}" width="${Math.max(0, W - px)}" height="${H}"/></clipPath></defs>` +
-        `<g clip-path="url(#${uid}r)"><rect width="${W}" height="${H}" fill="${track}"/>${px > 0 ? `<rect width="${px}" height="${H}" fill="url(#${uid}g)"/>` : ''}</g>` +
+        `<g clip-path="url(#${uid}r)"><rect width="${W}" height="${H}" fill="${tip}" fill-opacity="${TRACK}"/>${px > 0 ? `<rect width="${px}" height="${H}" fill="url(#${uid}g)"/>` : ''}</g>` +
         txt('#1d1d1d', `${uid}f`) + txt(INK, `${uid}e`) + `</svg>`
       return <Box width={Math.ceil(W / 8.8)} flexShrink={0}><Svg source={src} alt={label} width={W} height={H} /></Box>
     }
@@ -816,14 +845,16 @@ export const register: Register = on => {
       const f = Math.max(0, Math.min(1, frac)), tip = tipOk(f * 100)
       const r = (S - 3) / 2, c = 2 * Math.PI * r, m = S / 2
       const src = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${S} ${S}" width="${S}" height="${S}">` +
-        `<circle cx="${m}" cy="${m}" r="${r}" fill="none" stroke="${mix(SURFACE, hexOk(tip), 0.24)}" stroke-width="3"/>` +
+        `<circle cx="${m}" cy="${m}" r="${r}" fill="none" stroke="${hexOk(tip)}" stroke-opacity="${TRACK}" stroke-width="3"/>` +
         (f > 0 ? `<circle cx="${m}" cy="${m}" r="${r}" fill="none" stroke="${hexOk(shiftEnd(tip))}" stroke-width="3" stroke-linecap="round" stroke-dasharray="${(c * f).toFixed(2)} ${c.toFixed(2)}" transform="rotate(-90 ${m} ${m})"/>` : '') +
         `</svg>`
       return <Box key={uid} width={Math.ceil(S / 8.8)} flexShrink={0}><Svg source={src} alt={`${Math.round(f * 100)}%`} width={S} height={S} /></Box>
     }
 
     // A verdict pill, Runenir's badge: a 14% tint of the level colour, a 1 px
-    // edge at 35%, and the words in main text (APCA Lc 87+ at every level).
+    // edge at 35%, and the words in main text (APCA Lc 87+ at every level in
+    // Dark, 78+ in Light).  Tint and edge are see-through (0.9.0), so the pill
+    // takes the band's own ground in either mode.
     // outline: Mini's pill also carries the level in its border, only when
     // something needs attention: dotted for amber, dashed for red.  Green and
     // blue keep the faint badge edge so a calm state stays quiet.
@@ -836,15 +867,16 @@ export const register: Register = on => {
         const wpx = W || Math.round(p.label.length * 6.9 + 22)
         const ty = Math.round(H / 2 + 4) // text baseline, centred for 12 px type
         const dash = p.lvl === 2 ? ' stroke-dasharray="0.1 3.2" stroke-linecap="round"' : p.lvl === 3 ? ' stroke-dasharray="5 3"' : ''
-        const src = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${wpx} ${H}" width="${wpx}" height="${H}">` +
-          `<rect width="${wpx}" height="${H}" rx="${H / 2}" fill="${mix(SURFACE, col, 0.14)}"/>` +
+        const src = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${wpx} ${H}" width="${wpx}" height="${H}">${palette()}` +
+          `<rect width="${wpx}" height="${H}" rx="${H / 2}" fill="${col}" fill-opacity="0.14"/>` +
           (outline && p.lvl >= 2 ? `<rect x="0.75" y="0.75" width="${wpx - 1.5}" height="${H - 1.5}" rx="${(H - 1.5) / 2}" fill="none" stroke="${col}" stroke-width="1.5"${dash}/>`
             // Runenir badge: a 1 px edge at 35% of the level colour.
-            : `<rect x="0.5" y="0.5" width="${wpx - 1}" height="${H - 1}" rx="${(H - 1) / 2}" fill="none" stroke="${mix(SURFACE, col, 0.35)}"/>`) +
+            : `<rect x="0.5" y="0.5" width="${wpx - 1}" height="${H - 1}" rx="${(H - 1) / 2}" fill="none" stroke="${col}" stroke-opacity="0.35"/>`) +
           `<text x="${wpx / 2}" y="${ty}" text-anchor="middle" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif" font-size="12" fill="${INK}">${esc(p.label)}</text></svg>`
         return <Box key={uid} width={Math.ceil(wpx / 8.8)} flexShrink={0} justifyContent={right ? 'flex-end' : 'flex-start'}><Svg source={src} alt={p.label} width={wpx} height={H} /></Box>
       }
-      return <Text key={uid}><Text color={col}>[</Text>{p.label}<Text color={col}>]</Text></Text>
+      const key = LVL_KEY[p.lvl] ?? LVL_KEY[0]
+      return <Text key={uid}><Text color={key}>[</Text>{p.label}<Text color={key}>]</Text></Text>
     }
 
     // MINI: one line.  Bars, the 5H runway when it runs out, the last turn, the worst pill.
@@ -895,18 +927,18 @@ export const register: Register = on => {
                 {w.kind === 'five_hour' && ringMode
                   ? <Box alignItems="center" flexShrink={0}>
                       {ring(d.est(w) / 100, `r${w.kind}`)}
-                      <Text {...ft} weight="medium" color={tone(d.est(w))}> {ringTxt(w)}</Text>
-                      <Text {...ft} color={RED}> ·{runTxt(true)}</Text>
+                      <Text {...ft} weight="medium" color={toneKey(d.est(w))}> {ringTxt(w)}</Text>
+                      <Text {...ft} color="error"> ·{runTxt(true)}</Text>
                     </Box>
                   : barIn(d.est(w) / 100, `${d.est(w).toFixed(1)}%`, MINI_W, 16, `m${w.kind}`)}
-                {w.kind === 'five_hour' && rw5?.bad && !ringMode ? <Text {...ft} color={RED}>{runTxt(fit.short)}</Text> : null}
+                {w.kind === 'five_hour' && rw5?.bad && !ringMode ? <Text {...ft} color="error">{runTxt(fit.short)}</Text> : null}
               </Box>
             ))}
             {/* Elsewhere: points of 5H moved with no work on this computer. */}
             {fit.away ? (
               <Box marginLeft={2} flexShrink={0} alignItems="center">
                 <Text {...lab} wrap="truncate">Elsewhere </Text>
-                <Text {...ft} color={RED}>{elseTxt}</Text>
+                <Text {...ft} color="error">{elseTxt}</Text>
               </Box>
             ) : null}
             {/* The last turn: grey label, then a pill coloured by the worse of
@@ -922,7 +954,7 @@ export const register: Register = on => {
             {d.idle !== null && fit.cache ? (
               <Box marginLeft={2} flexShrink={0} alignItems="center">
                 <Text {...lab} wrap="truncate">Cache </Text>
-                <Text {...ft} color={d.warm ? WARM : COLD}>{cacheTxt}</Text>
+                <Text {...ft} color={d.warm ? 'warning' : 'suggestion'}>{cacheTxt}</Text>
               </Box>
             ) : null}
           </Box>
@@ -943,6 +975,11 @@ export const register: Register = on => {
     const share = d.ses?.share1h
     const paceTxt = (w: Win, r: number) => (r <= 0 ? '' : w.kind === 'five_hour' ? `pace ~${r.toFixed(1)}%/h` : `pace ~${(r * 24).toFixed(1)}%/day`)
 
+    // A colour key beside words: a small SVG square that follows Light and
+    // Dark; in a terminal, a ■ in the Dark colour (a Text can't change with the mode).
+    const key = (col: string, k: string) => Svg
+      ? <Svg key={k} source={swatchSvg(col)} alt="" width={11} height={13} />
+      : <Text key={k} size="footnote" color={darkOf(col)}>■</Text>
     // The turn strip, one text row high: whole session, the 5H window start
     // marked, older turns dimmed.  Grey = re-reading history, violet = new work.
     const strip = () => {
@@ -957,7 +994,7 @@ export const register: Register = on => {
       if (Svg) {
         let x = 0, body = ''
         all.forEach((t, i) => {
-          if (hasMark && i === markAt) { body += `<rect x="${x + 1}" y="0" width="1" height="${HT}" fill="${DIM}"/>`; x += 5 }
+          if (hasMark && i === markAt) { body += `<rect x="${x + 1}" y="0" width="1" height="${HT}" fill="var(--dim)"/>`; x += 5 }
           const tot = Math.max(2, (t.u / top) * HT)
           const hist = Math.min(tot, (t.h / top) * HT)
           const op = t.live ? 0.55 : t.t < since ? 0.4 : 1
@@ -966,11 +1003,11 @@ export const register: Register = on => {
             (hist > 0 ? `<rect x="${x}" y="${HT - hist}" width="${BW}" height="${hist}" fill="${HIST}"/>` : '') + `</g>`
           x += BW + GAP
         })
-        const src = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${wpx} ${HT}" width="${wpx}" height="${HT}">${body}</svg>`
+        const src = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${wpx} ${HT}" width="${wpx}" height="${HT}">${palette()}${body}</svg>`
         return <Box width={Math.ceil(wpx / 8.8) + 1} flexShrink={0}><Svg source={src} alt={`${all.length} turns, newest on the right`} width={wpx} height={HT} /></Box>
       }
       const BL = '▁▂▃▄▅▆▇█'
-      return <Text>{all.map((t, i) => <Text key={i} color={t.h > t.u / 2 ? HIST : ME} dimColor={t.t < since}>{BL[Math.min(7, Math.floor((t.u / top) * 7.99))]}</Text>)}<Text> </Text></Text>
+      return <Text>{all.map((t, i) => <Text key={i} color={darkOf(t.h > t.u / 2 ? HIST : ME)} dimColor={t.t < since}>{BL[Math.min(7, Math.floor((t.u / top) * 7.99))]}</Text>)}<Text> </Text></Text>
     }
 
     const chk = v.check
@@ -1005,7 +1042,7 @@ export const register: Register = on => {
       return (
         <Box key={k} flexShrink={0}>
           {Svg
-            ? <Svg source={`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} 9" width="${W}" height="9"><rect y="4" width="${W}" height="1" fill="${SEP}"/></svg>`} alt="divider" width={W} height={9} />
+            ? <Svg source={`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} 9" width="${W}" height="9">${palette()}<rect y="4" width="${W}" height="1" fill="${SEP}"/></svg>`} alt="divider" width={W} height={9} />
             : <Text dimColor>{'─'.repeat(Math.max(10, CW))}</Text>}
         </Box>
       )
@@ -1068,12 +1105,12 @@ export const register: Register = on => {
                       terminal, which cannot sit inside a run of text. */}
                   <Box flexShrink={0}>
                     <Text {...lab}>{tag(w)}  </Text>
-                    <Text size="footnote" weight="medium" tabular dimColor={!!v.refreshing} color={tone(w.pct)}>{est === w.pct ? '' : '~'}{est.toFixed(2)}%</Text>{spin(`spin-${w.kind}`)}
+                    <Text size="footnote" weight="medium" tabular dimColor={!!v.refreshing} color={toneKey(w.pct)}>{est === w.pct ? '' : '~'}{est.toFixed(2)}%</Text>{spin(`spin-${w.kind}`)}
                     {showPace ? <Text {...lab}>{paceS}</Text> : null}
                   </Box>
                   <Box flexShrink={1} minWidth={0} justifyContent="flex-end">
                     {rw.bad
-                      ? <Text size="footnote" color={RED} wrap="truncate">{rightTxt}</Text>
+                      ? <Text size="footnote" color="error" wrap="truncate">{rightTxt}</Text>
                       : <Text {...lab} wrap="truncate">{rightTxt}</Text>}
                   </Box>
                 </Box>
@@ -1108,7 +1145,7 @@ export const register: Register = on => {
             <Text {...lab} wrap="truncate">{d.ses ? `${d.ses.turnCount} turn${d.ses.turnCount === 1 ? '' : 's'} · used ${P(d.ses.since5h.units)} of 5H${share !== null && share !== undefined ? ` · ${Math.round(share * 100)}% of last hour's use` : ''}` : 'no turns yet'}</Text>
           </Box>
           {/* The legend keeps its size; the turn count on the left shortens instead. */}
-          <Box flexShrink={0} marginLeft={1}><Text size="footnote"><Text color={HIST}>■</Text><Text {...lab}> re-reading  </Text><Text color={ME}>■</Text><Text {...lab}> new work</Text></Text></Box>
+          <Box flexShrink={0} marginLeft={1} alignItems="center">{key(HIST, 'k1')}<Text {...lab}> re-reading  </Text>{key(ME, 'k2')}<Text {...lab}> new work</Text></Box>
         </Box>
 
         {/* Context: size, % used, growth and auto-compact, with the Context pill. */}
@@ -1124,7 +1161,7 @@ export const register: Register = on => {
         <Box>
           {Lab('Cache')}
           <Text wrap="truncate">
-            <Text size="footnote" color={d.idle === null ? DIM : d.warm ? WARM : COLD}>{d.idle === null ? 'No reply yet' : d.warm ? 'Active' : d.otherModel ? 'Model changed' : 'Expired'}</Text>
+            <Text size="footnote" color={d.idle === null ? 'subtle' : d.warm ? 'warning' : 'suggestion'}>{d.idle === null ? 'No reply yet' : d.warm ? 'Active' : d.otherModel ? 'Model changed' : 'Expired'}</Text>
             <Text {...lab}>
               {d.idle === null ? '' : d.warm
                 ? ` · expires in ${dur(TTL_MS - d.idle)} · after that, ${d.reloadU === null ? 're-cache unpriced' : `next message costs +${P(d.reloadU)} to re-cache`}`
@@ -1141,9 +1178,9 @@ export const register: Register = on => {
             {Lab('Limit check')}
             <Text wrap="truncate">
               {!showChk ? null : chkLow
-                ? <Text size="footnote" color={RED}>1% of 5H buys {chkCmp}</Text>
+                ? <Text size="footnote" color="error">1% of 5H buys {chkCmp}</Text>
                 : <Text><Text size="footnote">normal</Text><Text {...lab}> · 1% of 5H buys {chkCmp}</Text></Text>}
-              {(chk?.outside ?? 0) > 0 ? <Text size="footnote" color={RED}>{showChk ? ' · ' : ''}{chk!.outside}% elsewhere</Text> : null}
+              {(chk?.outside ?? 0) > 0 ? <Text size="footnote" color="error">{showChk ? ' · ' : ''}{chk!.outside}% elsewhere</Text> : null}
             </Text>
           </Box>
         ) : null}
@@ -1165,7 +1202,7 @@ export const register: Register = on => {
                 const best = r.pick === path
                 return (
                   <Box key={r.k} width={COLW} flexShrink={0} paddingRight={1}>
-                    <Text size="footnote" tabular color={best ? LVL[0] : undefined} dimColor={!best} wrap="truncate">
+                    <Text size="footnote" tabular color={best ? 'success' : undefined} dimColor={!best} wrap="truncate">
                       {d.ok ? `${once === null ? 'unpriced' : `+${pctTxt(once)}`}, then ${pctTxt(turn)}/turn` : '—'}
                     </Text>
                   </Box>
@@ -1174,7 +1211,7 @@ export const register: Register = on => {
             </Box>
           ))}
         </Box>
-        {v.error ? <Text size="footnote" color={RED}>{v.error.slice(0, 160)}</Text> : null}
+        {v.error ? <Text size="footnote" color="error">{v.error.slice(0, 160)}</Text> : null}
       </Box>
     )
   })
@@ -1223,13 +1260,13 @@ export const register: Register = on => {
         options={LOOK_NAMES.map(n => ({ value: n, label: LOOKS[n][0] }))}
         onSelect={(val: string) => pickLook($, toLook(val) ?? DEFAULT_LOOK, theme.synced)} />
     )
-    // Sync with Runenir.  Only when Runenir is here: without it there is
-    // nothing to sync.  On the desktop, Runenir's switch: drawn here as an SVG
+    // Sync with Runenir.  Only when Runenir is here and on: without it there
+    // is nothing to sync.  On the desktop, Runenir's switch: drawn here as an SVG
     // (switchSvg), with an invisible region over it that takes the click
     // (switch.tsx, which posts a ui.message).  Elsewhere (a terminal draws no
     // SVG), a button, highlighted when on, like the range buttons.
     const sliding = Date.now() - syncSlide.at < 600
-    const syncButton = !theme.here ? null : e.surface === 'desktop' ? (
+    const syncButton = !theme.here || theme.off ? null : e.surface === 'desktop' ? (
       <Box key="syncwrap" position="relative" columnGap={1} alignItems="center">
         <Svg source={switchSvg(theme.sync, SWITCH_ON[theme.look], sliding ? syncSlide.from : undefined)}
           alt={`Sync with Runenir: ${theme.sync ? 'On' : 'Off'}`} width={42} height={24} />
@@ -1246,10 +1283,17 @@ export const register: Register = on => {
       <Button key={`range${r}`} label={`${r}D`} {...(r === range ? { variant: 'primary' } : { plain: true, dimColor: true })}
         onPress={() => update($, rangeAtom, () => r)} />
     )
-    // A legend: a coloured square, then the name in text colour (identity never by colour alone).
+    // A legend: a coloured key, then the name in text colour (identity never
+    // by colour alone).  The key is a tiny SVG (swatchSvg), so it follows
+    // Light and Dark like the chart; a Text colour can't.
     const legend = (items?: { name: string; col: string; glyph?: string }[]) => items?.length ? (
       <Box flexWrap="wrap" columnGap={2}>
-        {items.map(it => <Text key={it.name} size="footnote"><Text color={it.col}>{it.glyph ?? '■'}</Text><Text dimColor> {it.name}</Text></Text>)}
+        {items.map(it => (
+          <Box key={it.name} alignItems="center">
+            <Svg source={swatchSvg(it.col, it.glyph)} alt="" width={11} height={13} />
+            <Text size="footnote" dimColor> {it.name}</Text>
+          </Box>
+        ))}
       </Box>
     ) : null
     // The app refuses the whole pane (draws nothing) once all its charts
@@ -1262,17 +1306,19 @@ export const register: Register = on => {
     let used = 0
     const fits = new Set<{ svg: string }>()
     for (const c of [hv.tiles, hv.daily, hv.pace, hv.pace7, hv.windows, hv.byTime, hv.projects, hv.hours, hv.reread]) {
-      if (c && c.svg.length < SVG_MAX && used + c.svg.length < PANE_MAX) { fits.add(c); used += c.svg.length }
+      // A chart's legend keys are SVGs too (about 200 characters each), so they count.
+      const keys = (c as Chart | null)?.legend?.reduce((n, it) => n + swatchSvg(it.col, it.glyph).length, 0) ?? 0
+      if (c && c.svg.length < SVG_MAX && used + c.svg.length + keys < PANE_MAX) { fits.add(c); used += c.svg.length + keys }
     }
     const section = (title: string, c: Chart | null) => c ? (
       <Box key={title} flexDirection="column" marginTop={1}>
         <Box justifyContent="space-between">
           <Text size="footnote" weight="semibold">{title}</Text>
-          {c.right ? <Text size="footnote" color={c.rightBad ? RED : undefined} dimColor={!c.rightBad}>{c.right}</Text> : null}
+          {c.right ? <Text size="footnote" color={c.rightBad ? 'error' : undefined} dimColor={!c.rightBad}>{c.right}</Text> : null}
         </Box>
         {fits.has(c) ? <Svg source={c.svg} alt={c.alt} isInteractive {...dims(c.svg)} />
           : <Text size="footnote" dimColor>Too much to draw at this range</Text>}
-        {legend(c.legend)}
+        {fits.has(c) ? legend(c.legend) : null}
       </Box>
     ) : null
     if (!Svg) {
