@@ -57,7 +57,7 @@ Plus:
 - `/manapool export` writes the window ledger to `~/Documents/Mana Pool/manapool-ledger.csv`.
 - `/manapool test-notify` sends a test notification.
 - `/manapool close` closes the manual and History panes, and `/manapool mini` or `/manapool full` sets the band's size, for when a click does nothing.
-- `/manapool theme` lists the colours; `/manapool theme ruby` picks one, as does the Theme menu in the History pane's header.  With the [Runenir](https://github.com/aegisnir/runenir-claude-theme) theme mod installed, **Sync** (on by default; the switch beside the menu, or `/manapool theme sync off`) keeps Mana Pool and the Claude theme on one colour: a pick in the menu runs `/runenir` for you, and `/runenir ruby` turns Mana Pool Ruby too.  After `/runenir off`, Sync waits: Mana Pool keeps its own colour and a pick leaves Runenir off.
+- `/manapool theme` lists the colours; `/manapool theme ruby` picks one, as does the Theme menu in the History pane's header.  With the [Runenir](https://github.com/aegisnir/runenir-claude-theme) theme mod installed, **Sync** (on by default; the switch beside the menu, or `/manapool theme sync off`) keeps Mana Pool and the Claude theme on one colour: a pick in the menu runs `/runenir` for you, and `/runenir ruby` turns Mana Pool Ruby too.  After `/runenir off`, Mana Pool goes back to Onyx and Sync waits: a pick changes Mana Pool alone and leaves Runenir off.
 - A toast when a warning gets worse, and a system notification when the 5-hour limit will run out within about 30 minutes (once per window). On macOS it uses a native notification when Claude Code's own cannot show.
 
 ## Requirements

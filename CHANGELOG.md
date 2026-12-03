@@ -2,6 +2,10 @@
 
 All notable changes to Mana Pool. Versions follow `version` in `.claude-plugin/plugin.json`. To update an installed copy: `claude plugin update manapool@manapool` from a shell; the new version loads in the next session.
 
+## 0.9.1 (2026-12-02)
+
+- **`/runenir off` sets Mana Pool to Onyx,** Sync on or off.  Plain grey sits on the app's own look, which is what shows once Runenir is off.  Only when Runenir was on: a colour picked after off is kept by a later off.  With Runenir 0.3.0, off and a colour reach every open session, and Mana Pool follows in each.
+
 ## 0.9.0 (2026-12-02)
 
 - **Light mode.**  The band and the History pane follow the app's Light and Dark setting, with no redraw.  Each of the nine colours has a light palette: a near-white chart card with the gem's tint, lighter than the side pane (text APCA Lc ~100 on the card, captions 71 to 77).  Model colours have a light set too, a step deeper so they hold on the light card (colour-blind worst ΔE 12.9; Other is `#5f5f66`).  Dark keeps today's chart colours.

@@ -12,7 +12,7 @@ import { manualText } from './manual.js'
 
 // The side pane's id.
 const PANE = 'manapool'
-const BUILD = '2026-12-02.1' // bump on each edit: the store's `loaded` key shows which build is running
+const BUILD = '2026-12-02.3' // bump on each edit: the store's `loaded` key shows which build is running
 const view = atom({ plugin: 'manapool', key: 'view' } as const, null, { shape: 'view-3' })
 const mode = atom({ plugin: 'manapool', key: 'mode' } as const, 'full', { shape: 'mode-3' })
 const lastReply = atom({ plugin: 'manapool', key: 'lastReply' } as const, null, { shape: 'last-3' })
@@ -120,6 +120,23 @@ async function pickLook($: any, n: LookName, synced: boolean) {
     await update($, runenirAtom, () => before).catch(() => undefined)
     $.ui.toast(`Runenir did not change: ${String((err as Error)?.message ?? err).slice(0, 120)}`)
   })
+}
+// The app's theme was cleared (the theme.clear hook; /runenir off).  If
+// Runenir was on, Mana Pool goes back to the default, Onyx, at once, synced
+// or not: plain grey is the one colour that sits on any theme, and the app
+// is back to its own look.  A colour picked after that (Runenir already off)
+// is left alone by a later clear.  Then Runenir counts as off until it sets a
+// theme again.  Not covered by the band tests: the test kit can't raise
+// theme.clear (checked live instead).  Never throws.
+async function runenirCleared($: any) {
+  // Read before the flag below changes what "off" means.
+  const was = await themeNow($).catch(() => undefined)
+  if (was?.here && !was.off) {
+    await update($, lookAtom, () => DEFAULT_LOOK).catch(() => undefined)
+    await $.store.set('look', DEFAULT_LOOK).catch(() => undefined)
+  }
+  await update($, runenirOffAtom, () => true).catch(() => undefined)
+  await $.store.set('runenirOff', true).catch(() => undefined)
 }
 // The Sync switch's last change, so the redraw right after a click slides the
 // knob (switchSvg's `from`) and later redraws don't replay the slide.
@@ -500,8 +517,7 @@ export const register: Register = on => {
   // Runenir's is not noticed (only Runenir's own set and clear are seen).
   on('theme.clear', async ($, e, next) => {
     const result = await next(e)
-    await update($, runenirOffAtom, () => true).catch(() => undefined)
-    await $.store.set('runenirOff', true).catch(() => undefined)
+    await runenirCleared($)
     return result
   })
 
