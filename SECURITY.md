@@ -20,7 +20,7 @@ Mana Pool is a one-person project with no bug bounty.
 
 ## Supported versions
 
-Only the latest release gets fixes. To update: `claude plugin update manapool@manapool`.
+Only the latest release gets fixes. To update: `claude plugin update manapool@aegisnir-plugins` (or `manapool@manapool` if you installed from the older listing).
 
 ## Scope
 

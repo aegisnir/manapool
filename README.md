@@ -1,22 +1,38 @@
 # Mana Pool
 
-A Claude Code mod that shows the real tokens behind subscription limits.
+**See where your Claude limit goes, and whether it will last.**
 
-Anthropic shows a percent. A percent of what, it does not say. Mana Pool adds up the tokens behind the 5-hour and weekly limits, from the transcripts Claude Code already writes on this computer. **It never calls a model, so it uses no tokens.** It is the one thing in this setup that costs no mana.
+A free Claude Code plugin for anyone on a Claude subscription.
 
-It covers three things, most urgent first:
-
-1. **Runway.** Pace on the 5-hour and weekly meters, and whether each lasts until it resets.
-2. **Session cost.** What each turn costs here, against handing off to a new session.
-3. **Limit size.** How much work 1% buys, window by window, so a shrinking limit shows.
-
-A History pane breaks past work down by day, model, project and hour.
-
-Officially, the limit has always been this size. The 5H windows chart keeps a dated record anyway.
+Claude's usage page shows a percent and a reset time.  It doesn't say what used it up, whether you'll make it to the reset, or whether your limit is as big today as it was last week.  Mana Pool answers all three, live, right above the prompt box.
 
 ![Mana Pool in Mini size under a chat, with the History pane open beside it](docs/screenshots/mini-band.png)
 
-*Fable, asked for one sentence on where the mana went. The band underneath has the real numbers.*
+## Why install it
+
+- **Know before you run out.**  It tracks your pace on the 5-hour and weekly limits and warns when one won't last until it resets, with a notification about 30 minutes before you hit the wall.
+- **See what each message costs.**  Every turn shows as a share of your 5-hour limit, so a session that has grown expensive stands out.
+- **Pick the cheaper next step.**  It compares carrying on, starting a new session, and switching to another model, in % of your limit.
+- **Spot a smaller limit.**  It measures how much work your limit holds in every 5-hour window, so if the limit shrinks, the chart shows when.
+- **Look back.**  A History pane breaks past use down by day, model, project and hour.
+
+**Free to run.**  It never calls a model, so it uses none of your limit.
+
+**Private.**  It reads the session logs Claude Code already keeps on your computer and keeps only token counts, never what you or Claude wrote.  Nothing is sent anywhere.
+
+Charts draw in the Claude desktop app and VS Code; the terminal shows the key numbers as text.
+
+## Words used here
+
+| Word | Meaning |
+|---|---|
+| **5H / 7D** | The 5-hour and weekly (7-day) usage limits.  Claude shows both as a percent in **Settings → Usage**. |
+| **Band** | The strip Mana Pool draws above the prompt box. |
+| **Turn** | One message from you, plus everything Claude did to answer it. |
+| **Re-reading** | On every turn, Claude re-reads the whole conversation so far.  While it's cached that's cheap; after the cache expires it costs full price again.  Long sessions spend most of their limit here. |
+| **Hand-off** | Ending a long session and starting a fresh one with a short note, so Claude stops re-reading old history. |
+| **Work** | Tokens priced at API rates and adjusted by model, so different models can be added up.  See [How the estimates work](#how-the-estimates-work). |
+| **Elsewhere** | Limit used outside Claude Code on your computer: claude.ai, the phone app, cloud sessions or another computer. |
 
 ## What it shows
 
@@ -26,92 +42,184 @@ A band above the prompt, in two sizes (Full and Mini):
 
 | Row | Shows |
 |-----|-------|
-| 7D / 5H | Share of each limit used, pace, and when it resets, written inside each bar (on its own line in a terminal). Says **runs out in** when it would hit 100% first. In Mini, a limit that would run out turns from a bar into a ring with its percent and **out in** beside it. |
-| Last turn | The last message and its full reply (subagents included) in % of 5H, what the next turn here should cost on the current model, what it would cost in a new session, and when a hand-off pays back. |
-| Turns | One bar per turn: grey for re-reading the conversation, violet for new work. |
-| Context | Context size, growth per turn, and turns until auto-compact. |
-| Cache | Prompt cache active (and when it expires) or expired, with the cost to re-cache. |
-| Limit check | Whether 1% of 5H buys the usual amount of work, and how much of the meter moved **elsewhere** (with no Claude Code use on this computer behind it). |
-| Other models | One-time and per-turn cost of switching model now, or handing off to a new session on that model. |
+| 7D / 5H | How much of each limit is used, your pace, and when it resets.  Says **runs out in** when it would hit 100% first.  In Mini, a limit that would run out turns into a ring with its percent and **out in** beside it. |
+| Last turn | What your last message and its full reply cost (subagents included) in % of 5H, what the next turn should cost, what it would cost in a new session, and after how many turns a hand-off pays for itself. |
+| Turns | One bar per turn: grey for re-reading, violet for new work. |
+| Context | How big the conversation is, how fast it grows per turn, and turns left until Claude Code summarizes it automatically (auto-compact). |
+| Cache | Whether the conversation is still cached and when that expires, or what re-caching would cost. |
+| Limit check | Whether your 5-hour limit is its usual size right now, and how much of it was used **elsewhere**. |
+| Other models | What switching to each model would cost: once, and per turn after that.  Also what a hand-off to that model would cost. |
 
 A **History** pane (the ▤ button on the band, or `/manapool history`), over 7, 30 or 90 days:
 
 | Chart | Shows |
 |-------|-------|
 | Tiles | 7D used, how much of 7D is left per day until it resets, and the share of the last 7 days spent re-reading. |
-| Daily | Work per day, stacked by model, in % of 7D. Hatched on top: elsewhere. |
-| 5H pace | This window, in model colours with a band under each stretch, against the usual range of past windows (the middle half of those in the chosen range), with a projection to 100%. |
-| 7D pace | This week, in model colours like 5H pace, against an even pace to 100% at reset, and last week (the usual range of past weeks once there are 3), with a projection. |
-| 5H windows | Each 5H window on a real timeline: how far it climbed (stronger violet the closer it got to 100%), and below it the work 1% bought (units on the left, Opus dollars on the right), green above usual and red below, joined by a waveform. A run of red is a shrinking limit. Points moved elsewhere are left out. |
-| Limit by time | Work per 1% of 5H by weekday and 4-hour block, against the usual figure. Shows whether the limit is bigger at night or on weekends. A slot needs 3+ days of data before it is coloured in. |
+| Daily | Work per day, stacked by model, in % of 7D.  Hatched on top: elsewhere. |
+| 5H pace | This window against your usual windows, coloured by model, with a projection to 100%. |
+| 7D pace | This week against an even pace to 100% at reset and against last week (your usual weeks, once there are 3), with a projection. |
+| 5H windows | Every 5-hour window on a timeline: how far it climbed, and below it how big the limit was.  Green above usual, red below.  A run of red is a shrinking limit.  Size is measured as work per 1%, so windows that never reached 100% still count.  The right scale shows it as dollars at Opus API prices. |
+| Limit by time | How big the limit is by weekday and 4-hour block.  Shows whether it's bigger at night or on weekends.  A slot needs 3+ days of data before it's coloured in. |
 | Projects | Work by the folder each session ran in. |
 | Hours | Work by weekday and hour of day. |
-| Re-reading | Per day, the work spent re-reading the conversation against new work. |
+| Re-reading | Re-reading against new work, per day. |
 
-Hover any chart for a crosshair and a tooltip with the raw numbers. Each model keeps one colour everywhere (Opus, Sonnet, Fable, Mythos, Haiku, grey for any other), chosen to stay distinct for colour-blind readers. Charts draw in the desktop app and VS Code; the terminal shows the key numbers as text.  In the desktop app the band and charts follow its Light and Dark setting: charts carry a palette for each, and words outside them use the app theme's own colours.
+Hover any chart for exact numbers.  Each model keeps one colour everywhere (Opus, Sonnet, Fable, Mythos, Haiku, grey for any other), picked to stay distinct for colour-blind readers.  In the desktop app, the band and charts follow its Light and Dark setting.
 
 Plus:
 
-- A manual in a side pane (the ⓘ button) with every formula, every assumption and the live numbers.
-- `/manapool` opens the manual and prints the key numbers as plain text, for surfaces that cannot draw the band (a phone, for example).
-- `/manapool export` writes the window ledger to `~/Documents/Mana Pool/manapool-ledger.csv`.
+- A manual in a side pane (the ⓘ button) with every formula, every assumption and your live numbers.
+- `/manapool` opens the manual and prints the key numbers as text, for places that can't draw the band (a phone, for example).
+- `/manapool export` saves the window log to `~/Documents/Mana Pool/manapool-ledger.csv`.
 - `/manapool test-notify` sends a test notification.
-- `/manapool close` closes the manual and History panes, and `/manapool mini` or `/manapool full` sets the band's size, for when a click does nothing.
-- `/manapool theme` lists the colours; `/manapool theme ruby` picks one, as does the Theme menu in the History pane's header.  With the [Runenir](https://github.com/aegisnir/runenir-claude-theme) theme mod installed, **Sync** (on by default; the switch beside the menu, or `/manapool theme sync off`) keeps Mana Pool and the Claude theme on one colour: a pick in the menu runs `/runenir` for you, and `/runenir ruby` turns Mana Pool Ruby too.  After `/runenir off`, Mana Pool goes back to Onyx and Sync waits: a pick changes Mana Pool alone and leaves Runenir off.
-- A toast when a warning gets worse, and a system notification when the 5-hour limit will run out within about 30 minutes (once per window). On macOS it uses a native notification when Claude Code's own cannot show.
+- `/manapool close` closes the manual and History panes.  `/manapool mini` or `/manapool full` sets the band's size.
+- `/manapool theme` lists the nine colours; `/manapool theme ruby` picks one, as does the Theme menu in the History pane.
+- A pop-up when a warning gets worse, and a system notification when the 5-hour limit will run out within about 30 minutes (once per window).
+
+**Pairs with Runenir.**  Mana Pool comes in the same nine gemstone colours as [Runenir](https://github.com/aegisnir/runenir-claude-theme), my theme for the Claude desktop and mobile apps: softly tinted surfaces and one accent colour, in Light and Dark.  Use them together and **Sync** keeps both on one colour: pick Ruby in either one and the other follows.  Sync is on by default; turn it off with the switch beside the Theme menu or `/manapool theme sync off`.  After `/runenir off`, Mana Pool goes back to Onyx (plain grey) and keeps its own colour.
 
 ## Requirements
 
-- A Claude subscription, not an API key. The bars come from the subscription's limit data. Without it the band shows "No limit data yet".
+- **A Claude subscription, not an API key.**  Mana Pool reads the subscription's usage meter.  With an API key there is no meter, and the band shows "No limit data yet".
 - Claude Code 2.1.317 or newer.
 - Python 3 (found as `python3`, `py -3` or `python`).
-- Tested on macOS only. Linux and Windows are untested.
-- Patience. The limit resets every five hours, give or take a notice nailed to the bottom of the pool.
+- Tested on macOS.  The scanner's tests also pass on Linux and Windows; the band there is untested.
 
 ## Install
 
-At the prompt of a terminal session:
+Mana Pool comes from **aegisnir-plugins**, a marketplace with all my Claude Code plugins, including the [Runenir](https://github.com/aegisnir/runenir-claude-theme) theme.  Adding it once lets you find the rest in `/plugin` later, and one auto-update switch covers them all.
+
+### Let Claude do it
+
+Paste this into Claude Code (terminal, desktop app or VS Code):
 
 ```
-/plugin install manapool --marketplace aegisnir/manapool
+Install the Mana Pool plugin (github.com/aegisnir/manapool) with auto-update on:
+1. Run: claude plugin marketplace add aegisnir/claude-plugins
+2. Run: claude plugin install manapool@aegisnir-plugins
+3. In my user settings.json, add "autoUpdate": true to the aegisnir-plugins entry under extraKnownMarketplaces.
+Then tell me to run /reload-plugins.
 ```
 
-Answer `y` to add the marketplace, then pick a scope (user scope loads it in every session). From a shell:
+### Install it yourself
+
+From a shell:
 
 ```
-claude plugin install manapool --marketplace aegisnir/manapool
+claude plugin marketplace add aegisnir/claude-plugins
 ```
 
-In the desktop app, where `/plugin` does not run: click **+** next to the prompt box, then **Add plugins**, add the marketplace `aegisnir/manapool`, and install Mana Pool from it.
+```
+claude plugin install manapool@aegisnir-plugins
+```
 
-To update: from a shell, `claude plugin update manapool@manapool`; in a session, `/plugin`, then **Installed**, Mana Pool, **Update now**. The new version loads in the next session, or after `/reload-plugins`. Plugins from third-party marketplaces don't update on their own; to turn that on: `/plugin`, then **Marketplaces**, manapool, **Enable auto-update**. To remove: `/plugin uninstall manapool`, then delete `~/.claude/plugins/data/manapool/` to remove its tick log and history too. Uninstalling does not refund any mana.
+Inside a Claude Code session: `/plugin marketplace add aegisnir/claude-plugins`, then `/plugin install manapool@aegisnir-plugins`.
+
+In the desktop app, where `/plugin` doesn't run: click **+** next to the prompt box, then **Add plugins**, add the marketplace `aegisnir/claude-plugins`, and install Mana Pool from it.
+
+### Turn on auto-update (recommended)
+
+Claude Code only auto-updates plugins from Anthropic's own marketplaces, so Mana Pool stays on the version you installed until you turn this on.  New versions bring fixes and prices for new models; without them, a new model shows as unpriced.
+
+1. **Open** a terminal and start Claude Code with `claude`.  (In the desktop app, use its built-in terminal.)
+2. **Run** `/plugin`.
+3. **Go to** the **Marketplaces** tab and select **aegisnir-plugins**.
+4. **Select** **Enable auto-update**.
+
+Once per computer is enough: the terminal, the desktop app and VS Code share the setting, and it covers every plugin from aegisnir-plugins.  New versions download when a session starts.  They load in your next session, or right away after `/reload-plugins`.
+
+**Update by hand:** from a shell, `claude plugin update manapool@aegisnir-plugins`; in a session, `/plugin`, then **Installed**, Mana Pool, **Update now**.  (Installed from the older `aegisnir/manapool` listing?  Use `manapool@manapool`; it keeps working.)
+
+**Remove:** `/plugin uninstall manapool`, then delete `~/.claude/plugins/data/manapool/` to remove its saved readings and history too.
 
 ## How the estimates work
 
-Anthropic does not publish how a subscription weighs different models and token types. Mana Pool asked. The answer was "plenty." So it starts from **one assumption: a plan weighs usage like the API price list.** As 5-hour windows build up, it measures how much each **model** moves the meter, matching each window's points to its work on each model, and shifts that model's weight toward it, a little more with every window. Token types (output, cache writes, cache reads) stay at list prices: see **How accurate** below. Few windows stay near list price; many windows land on the measured value. Recent windows count more, so it follows changes to the plan. The manual shows each model's measured weight, the weight in use and its 90% range. The numbers are estimates, not billing. The Keepers have the real ones and are not sharing.
+Anthropic says some models use more of your limit than others, but not how much more.  So Mana Pool measures it from your own meter, in two steps.
 
-- Measured: token counts, replies, cache timing, conversation size, whole-number percents.
-- Estimated (marked `~`): the hundredths, every per-turn and per-model cost, the runway.
-- The cache time-to-live is assumed to be 60 minutes. A cache belongs to one model, so switching models starts cold.
-- Prices: each call at its exact model version, cache writes by lifetime (1-hour kind 2x input, 5-minute kind 1.25x), fast mode 2x, Haiku 5.5 prompts over 100k at its higher tier. Mythos 5, 5.1 and 5.2 are priced like Fable of the same version, as on Anthropic's pricing page. A model the table does not know (Mythos Preview, for one) is left out and named in the manual, never guessed.
-- History: work is weighed at plain list prices (the same fixed weights as the ledger), and turned into % of 7D with the current 7D window's work per 1%. Re-reading counts cache reads. Days and hours are local time. Over 30 or 90 days a project can pass 100%: that is more than one week's limit.
-- It only sees Claude Code on the computer it runs on. Cloud sessions, claude.ai chat, the phone app and other computers also move the meter. They show as **elsewhere**: meter ticks with almost no work here behind them, weighed at that window's work per 1%. That includes use before the first reading of a window (a window starts at 0%) and 7D jumps of 2+ points while no session here read the meter. A day with no readings is marked not measured, not zero. Elsewhere use that runs at the same time as work here can't be told apart from a smaller limit, so it is not counted (the Limit check shows it as 1% buying less).
+1. **Price.**  Every token starts at its API list price.  Sonnet 5.5 costs half of Opus 5.5.  Fable 5.2 costs 2x Opus to write and the same as Opus to re-read.
+2. **Weight.**  Every 5-hour window, Mana Pool compares how far the meter moved with what you ran on each model.  A model the meter counts harder than its price says gets a weight above 1x.  Opus is the yardstick: 1.0x.
 
-List prices live in the `PRICES` table near the top of `hooks/scan.py`, one row per model version (Haiku 5.5's long-prompt price is in `LONG`). Update them when prices change.
+**Cost = price × weight.**  On my data (December 2026):
+
+| Model | Price vs Opus | Weight | Cost vs Opus |
+|---|---|---|---|
+| Sonnet 5.5 | 0.5x | 1.47x | **~0.74x** |
+| Opus 5.5 | 1x | 1.00x | **1x** |
+| Fable 5.2 | 2x new, 1x re-read | 2.51x | **~5x new, ~2.5x re-read** |
+| Mythos 5.2 | same as Fable | 2.74x | **~5.5x new, ~2.7x re-read** |
+
+So a weight above 1x doesn't mean "costs more than Opus."  Sonnet's 1.47x still leaves it about a quarter cheaper.
+
+A new install starts every weight at 1x (plain list prices) and moves it toward what your meter shows as windows build up.  Recent windows count more, so it keeps up when Anthropic changes the plan.  The manual shows your own weights.  Every number is an estimate, not a bill.
+
+### How weights are measured
+
+Think of each 5-hour window as a receipt that only shows the total.
+
+- **The total** is how many points your 5-hour usage meter went up.  Claude Code reports that meter as you work.
+- **The items** are how much work each model did, priced at API rates.  Claude Code keeps a log of every session on your computer, including how many tokens each reply used.  Mana Pool keeps only those counts, never what you or Claude wrote.
+
+One receipt can't say what each item cost.  Many receipts can.  A simple example:
+
+- Window A: $10 of Opus work, and the meter went up 5 points.  Opus moves it **0.5 points per dollar**.
+- Window B: $4 of Sonnet work, and the meter went up 3 points.  Sonnet moves it **0.75 points per dollar**.
+- Sonnet's weight is 0.75 ÷ 0.5 = **1.5x**.
+
+Real windows mix models, so Mana Pool solves for every model at once with *least squares*: a standard best fit that picks the per-model rates making all the receipts add up with the least total error.  The code is `window_weights` in `hooks/scan.py`.
+
+Safety rails:
+
+- **Recent windows count more.**  A window 30 days old counts half.
+- **New models start cautious.**  A model starts at its same-price sibling's weight (Mythos starts at Fable's), or at 1x, and moves toward its own measurement as evidence builds.  It needs 2 windows where it did 10%+ of the work, and 0.2%+ of all work, for a weight of its own.
+- **Limits.**  A weight stays between 0.25x and 4x.
+- **Error bars.**  Each weight has a 90% range, shown in the manual.
+
+### What's measured and what's estimated
+
+- **Measured:** token counts, replies, cache timing, conversation size, and the whole-number percents Claude Code reports.
+- **Estimated** (shown with `~`): the decimals, every per-turn and per-model cost, and how long the limit will last.
+- **Cache:** assumed to last 60 minutes.  Each model has its own cache, so switching models starts from scratch.
+- **Prices:** each call at its exact model version.  Cache writes by lifetime (the 1-hour kind at 2x input, the 5-minute kind at 1.25x), fast mode at 2x, and Haiku 5.5 prompts over 100k at its higher tier.  Mythos is priced like Fable of the same version, as on Anthropic's pricing page.  A model with no listed price (Mythos Preview, for one) is left out and named in the manual, never guessed.
+- **History** uses plain list prices without weights, so past days don't shift when the weights update.  Days and hours are local time.  Over 30 or 90 days a project can pass 100%: that's more than one week's limit.
+- **Elsewhere:** Mana Pool only sees Claude Code on your computer, but claude.ai, the phone app, cloud sessions and other computers share the same limit.  When the meter moves with almost no work on your computer behind it, that shows as **elsewhere**.  A day with no readings shows as not measured, not zero.  Use elsewhere at the same time as work on your computer can't be told apart from a smaller limit, so it isn't counted (the Limit check shows it as a smaller limit).
+
+List prices live in the `PRICES` table near the top of `hooks/scan.py`, one row per model version (Haiku 5.5's long-prompt price is in `LONG`).  Update them when prices change.
 
 ### How accurate
 
-Read every number Mana Pool shows as an estimate. This is what has been checked, and what has not.
+Treat every number as an estimate.  Here's what has been checked and what hasn't.
 
-- **Ground truth is coarse.** The only thing measured on Anthropic's side is the meter, in whole points. Most ticks move exactly 1 point, so one tick can be off by up to a point; only many ticks together carry signal.
-- **Model weights: checked.** On one user's four weeks of data (82 five-hour windows, November 2026), each window's points were predicted from the windows before it. List prices alone missed by about 30%. With the measured model weights, about 6.5% (9% on the newest third, while Fable's weight was rising). Rounding alone accounts for about 2%. Measuring on whole windows (0.8.0) beat the earlier rule, which used single ticks done mostly on one model, by about 0.8 points (7.3% to 6.5%). An independent review checked the earlier rule on the first two weeks; the 0.8.0 rule and these figures come from a replay on the same data, not reviewed separately.
-- **Token-type weights: not measured.** Whether a plan counts cache reads, cache writes and output in the same ratio as the price list could not be separated from the model weights: Fable work is mostly output and Opus work mostly re-reading, so "cache reads are cheap" and "Fable costs more" explain the meter equally well. A fitted read factor predicts held-out windows a little better (about half a point), but its size is not steady: on 47 Opus-only windows (no Fable to confuse it with) cache reads come out at about 0.45x list (90% range 0.33x to 0.63x), yet the earlier half alone still reaches 1.07x. So all token types stay at list prices until that settles. If reads really are cheaper, a re-reading-heavy model's weight absorbs the difference, and the cost of a long session switched to another model is off by about that much.
-- **One user, one computer, four weeks.** None of these figures is a measurement of how Anthropic weighs usage in general. Your own install measures your own weights; the manual shows them with a 90% range. A model with too little work to measure (under 2 windows, or under 0.2% of the work: Haiku here) is priced like its same-price sibling (Mythos like Fable) or like Opus. Opus is the reference (1.0x), as you usually use it: Opus work that re-reads a lot of cached context moves the meter less per unit than fresh Opus work, so every weight compares with your usual Opus mix.
-- **Not visible to it:** use elsewhere at the same moment as work here (it reads as a smaller limit), plan changes between ticks, and anything about answer quality.
+- **The meter shows whole percents only.**  Claude Code reports 12%, never 12.4%.  Mana Pool works around this by catching the moment the meter steps from 12% to 13%: the work between two steps is one point.  The meter also lags the work a little, so one step can still be off.  Many windows together even that out.
+- **Model weights: checked.**  On my 82 five-hour windows (November 2026), Mana Pool predicted each window from the ones before it.  Plain list prices missed by about **30%**.  With weights, about **6.5%** (about 2% of that is the meter's rounding).
+- **Token types: not checked.**  Re-reading cached context might count cheaper than the price list says: the third of my Opus windows with the most re-reading counted about 17% lighter than the third with the least.  But in my data that can't be told apart from "Fable counts harder" yet, because my Fable work is mostly writing and my Opus work mostly re-reading.  So token types stay at list prices, and Opus 1.0x stands for your usual mix of fresh work and re-reading.
+- **Your weights will differ.**  The figures here come from my use.  Mana Pool measures yours from your own meter, and the manual shows them.  Until a model has enough data, it borrows its sibling's weight (Mythos uses Fable's), or Opus's.
+- **What it can't measure:**
+  - **Use elsewhere at the same time.**  Using claude.ai, the phone app or another computer while Claude Code runs on yours looks like a smaller limit, not like use elsewhere.
+  - **A limit change as it happens.**  Mana Pool notices a new limit only after some use under it.
+  - **Answer quality.**  It counts cost, not whether a cheaper model would have done the job as well.
+
+<details><summary>The numbers behind this</summary>
+
+- Measuring on whole windows (0.8.0) beat the earlier rule (single meter readings done mostly on one model): 7.3% to 6.5% error overall, 10.0% to 8.8% on the newest third, where Fable's weight was rising.  An independent review checked the earlier rule on the first two weeks; the 0.8.0 figures come from a replay on the same data.
+- On 47 Opus-only windows, cache reads look like about 0.45x list (90% range 0.33x to 0.63x), but the earlier half alone reaches 1.07x.  A fitted read factor predicts about half a point better.  Not steady enough to use.  If reads really are cheaper, a re-reading-heavy model's weight absorbs it, and a long session switched to another model is off by about that much.
+
+</details>
 
 ## Privacy
 
-It reads `~/.claude/projects/**/*.jsonl` on this computer and keeps token counts, times, model names, message ids and file paths (no conversation text) in the mod's own store and in `~/.claude/plugins/data/manapool/` (under `CLAUDE_CONFIG_DIR` when set): `samples.jsonl` (the tick log: 5H and 7D readings kept 120 days), `scan-cache.json` (what was already read from each transcript, so a refresh reads only new lines; it lists each transcript's full path and the full path of the folder each session ran in), `ticks.json` (each meter tick's percent and work per model, kept 180 days so the model weights outlive deleted transcripts) and `history.json` (one row per day for the History pane: work per model, per hour, per project and elsewhere, where a project is the name of the folder a session ran in; kept for 400 days). It also sees each theme a mod sets or clears in the session and keeps only the Runenir colour's name (and whether it was cleared), changing nothing, and with Sync on it runs `/runenir <colour>` when you pick a colour in its Theme menu.  Nothing is sent anywhere, not even to Llama. The scanner imports only the Python standard library and has no network code. The only other programs it runs are Python 3 (the scanner) and, on macOS, `osascript` (the notification fallback).
+Mana Pool reads Claude Code's session logs on your computer (`~/.claude/projects/**/*.jsonl`).  From them it keeps token counts, times, model names, message ids and file paths.  It never keeps conversation text.
+
+- **Nothing leaves your computer.**  The scanner uses only Python's standard library and has no network code.  The only programs it runs are Python 3 and, on macOS, `osascript` (for a notification when Claude Code's own can't show).
+- **What it saves,** in the mod's own store and in `~/.claude/plugins/data/manapool/` (under `CLAUDE_CONFIG_DIR` when set):
+
+| File | Holds | Kept |
+|---|---|---|
+| `samples.jsonl` | 5H and 7D meter readings | 120 days |
+| `scan-cache.json` | How far each log has been read, so a refresh reads only new lines.  Lists each log's full path and the folder each session ran in. | While the log exists |
+| `ticks.json` | Each meter reading's percent and work per model, so the weights outlive Claude Code deleting old logs | 180 days |
+| `history.json` | One row per day: work per model, hour, project (the folder a session ran in) and elsewhere | 400 days |
+
+- **Themes:** it notices when a theme mod sets a colour and keeps only Runenir's colour name.  With Sync on, it runs `/runenir <colour>` when you pick a colour in its Theme menu.
 
 ## Files
 
@@ -121,15 +229,15 @@ It reads `~/.claude/projects/**/*.jsonl` on this computer and keeps token counts
 - `hooks/history.ts`: the History pane's charts
 - `hooks/manual.ts`: the manual pane's text
 - `hooks/spinner.tsx`: the refresh spinner in a terminal
-- `hooks/scan.py`: reads the transcripts, adds up tokens, fits weights, keeps the daily history, writes the CSV export
+- `hooks/scan.py`: reads the logs, adds up tokens, fits weights, keeps the daily history, writes the CSV export
 - `types/index.d.ts`: the mod's saved-state contract
-- `tests/test_scan.py`: tests of the scanner on synthetic transcripts. Run `python3 tests/test_scan.py`. GitHub Actions runs them on macOS, Linux and Windows on every push.
-- `CHANGELOG.md`: what changed in each version. Unlike some limits, every change is written down.
+- `tests/test_scan.py`: tests of the scanner on made-up logs.  Run `python3 tests/test_scan.py`.  GitHub Actions runs them on macOS, Linux and Windows on every push.
+- `CHANGELOG.md`: what changed in each version.
 
 ## Thanks
 
-Incremental scanning, cache-lifetime pricing and the Windows fixes came from a friend's review, which pointed to [Gnomonkit](https://github.com/joshualytle/Gnomonkit) for the same ideas. Thanks also to Fable, who was asked for one sentence.
+Incremental scanning, cache-lifetime pricing and the Windows fixes came from a friend's review, which pointed to [Gnomonkit](https://github.com/joshualytle/Gnomonkit) for the same ideas.
 
 ## License
 
-MIT. See `LICENSE`. The license, unlike the pool, will not shrink.
+MIT.  See `LICENSE`.  The license, unlike the pool, will not shrink.

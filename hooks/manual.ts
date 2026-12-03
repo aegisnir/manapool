@@ -5,32 +5,41 @@ import { CMD, MODELS, cap, day, derive, fmt, grp, herePer1, pctTxt, usd } from '
 
 // ---------------------------------------------------------------------------
 // The manual (side pane).  Pure: no `$`.
+// Written for someone who just installed Mana Pool: each entry opens with
+// what it tells you, and the rules and edge cases wait in "Details" at the
+// end, so the answer is never buried under the method.
 // ---------------------------------------------------------------------------
 export const manualText = (v: View | null, last: number | null, now: number, ledger: LedgerRow[]): string => {
   const L: string[] = []
   L.push('# Mana Pool: user manual', '')
-  L.push('Mana Pool reads the token counts Claude Code writes on this computer and shows three things: **runway** on the 5H and 7D limits, **session cost** against a new session, and **limit size**, the work 1% buys. It never calls a model, so it uses no tokens.', '')
+  L.push('Mana Pool answers three questions:', '')
+  L.push('- **Will I make it to the reset?**  The 5H and 7D bars.')
+  L.push('- **Is this session getting expensive?**  Last turn and the Cost pill.')
+  L.push('- **Is my limit its usual size?**  The Limit check.', '')
+  L.push('It never calls a model, so it uses none of your limit.', '')
 
   L.push('## The band, row by row', '')
-  L.push('- **7D / 5H bars**: how much of the weekly and 5-hour limits is used. The colour runs green (plenty left) to red (nearly full). `~` marks an estimated hundredth: the meter itself moves in whole points.')
-  L.push('- **Inside each bar** (above it in a terminal): the **pace** over the last hour of real ticks (5H), or since the meter\'s value 24 hours ago, over the full 24 hours (7D: a busy morning after time away is not a day\'s pace; none in a 7D window\'s first 3 hours), and when the limit **resets**. If at that pace it would hit 100% first it says **runs out in N · resets in M**. Short of room, the pace goes first, then the reset time shortens. In Mini, a limit that would run out turns into a ring with its percent and **out in N** beside it, so the line keeps its other parts.')
-  L.push('- **Last turn**: what the last message and its full reply cost (every model call in it, subagents included), in % of the 5H limit; what the same turn would cost **in a new session** that took over through a hand-off note, with the ratio in brackets; and how many turns a **hand-off** takes to pay for itself (writing the note plus the new session caching its start). The **Cost pill** on the right states the result (rules below).')
-  L.push('- **Next turn** ("next" on the Last turn line): what the next turn here should cost, in % of 5H: the middle of the last 3 finished turns, re-priced on the model you are on now, plus the one-time re-cache when the cache is cold. A forecast; Last turn is the measured one.')
-  L.push('- **Turns**: one small bar per turn of this whole session: grey is the part spent **re-reading** the old conversation, violet the **new work**. Dim bars were before the current 5H window started (a thin line marks its start). Then the turn count, how much of the 5H limit this session has **used** since the window began, and its share of **last hour\'s use** (everything Claude Code used on this computer in the last hour, subagents included). Open the band in each session to see which one uses the most.')
-  L.push('- **Context**: context size, how much of the window is used, how much it grows per turn, and how close auto-compact is, with the **Context pill**: a warning that the session is getting long enough for the model to lose track of earlier detail.')
-  L.push('- **Cache**: the prompt cache clock. **Active** means the conversation is still in the prompt cache, so the next message reads it cheaply (a *cache read*). An hour after the last reply the cache **expires**, and the next message here costs extra to re-cache the whole conversation (a *cache write*), once. A cache belongs to one model: after switching models it shows **Model changed**, and the next message pays that re-cache too.')
-  L.push('- **Limit check** (once past windows are recorded): how much work 1% of the 5H limit buys in this window, against the usual amount: halfway between the 25th and 75th percentile of finished 5H windows that reached 20% (with under 4 such windows, halfway between the lowest and highest). **Normal** within 15% of usual; red when it buys 15%+ less (a shrinking limit), or when the meter moved with no Claude Code use on this computer (**elsewhere**: see below). "Work" is usage weighted by token type and model; see "Limit audit". Points moved elsewhere are left out: work per 1% is the work here over the points it moved, so a window used partly in the cloud does not also read as a smaller limit. The **elsewhere** points of this window show on this row (and in Mini and the `/manapool` summary) whenever above 0, before there are past windows to compare with too.')
-  L.push('- **Other models**: one column for each model you are not on, and two ways to move to it, each shown as a one-time cost, then the cost per turn after it. **Switch now**: this session changes model, so the whole conversation is cached on the new model once, and every later turn still re-reads it. **Hand off**: write a hand-off note here and start a new session on that model; it caches only its small start, and its turns carry no old conversation. Per-turn costs are the last 3 turns re-priced on that model (assuming it would use the same tokens: Fable tends to think more, Haiku to write less). Green marks the cheaper path over the next 5 turns. As a session grows, switching now costs more and handing off costs less.')
-  L.push('- **▤ / ⓘ / ⊖ / ⊕**: the History pane / this manual / Mini (one line) / back to Full. Mini shows the bars with their percent inside, **elsewhere** when above 0, the last turn as a pill coloured by whichever of Cost and Context is worse (a dotted border for amber, dashed for red), and the cache clock.', '')
+  L.push('- **7D / 5H bars:** how much of the weekly and 5-hour limits you\'ve used.  Green means plenty left, red nearly full.  A `~` marks an estimate: the meter only shows whole percents, so Mana Pool estimates the decimals.')
+  L.push('- **Inside each bar** (above it in a terminal): your pace and when the limit resets.  If you\'d hit 100% first, it says **runs out in N · resets in M**.  In Mini, a limit that would run out turns into a ring with **out in N** beside it.')
+  L.push('- **Last turn:** what your last message and its full reply cost, in % of 5H (every model call, subagents included).  Beside it: what the same turn would cost in a new session, and how many turns a hand-off takes to pay for itself.  The **Cost pill** on the right sums it up.')
+  L.push('- **next** (on the Last turn line): a forecast of your next turn here, from your last 3 turns on the model you\'re on now, plus the re-cache if the cache has expired.')
+  L.push('- **Turns:** one small bar per turn this session.  Grey is re-reading the conversation, violet is new work.  Dim bars are from before this 5-hour window (a thin line marks where it began).  Then the turn count, how much of 5H this session has used this window, and its share of the last hour\'s use across all your sessions.  Open the band in each session to see which one uses the most.')
+  L.push('- **Context:** how big the conversation is, how much of the context window it fills, how fast it grows, and how close auto-compact is.  The **Context pill** warns when a session is long enough for Claude to start losing track of earlier detail.')
+  L.push('- **Cache:** the prompt cache clock.  **Active** means the conversation is still cached, so the next message re-reads it cheaply.  An hour after the last reply it **expires**, and the next message pays once to cache the whole conversation again.  Each model has its own cache: after a switch it shows **Model changed**, and the next message pays that too.')
+  L.push('- **Limit check** (once past windows are recorded): whether your 5-hour limit is its usual size right now.  **Normal** means within 15% of usual.  Red means a smaller limit (15%+ less work per 1%), or limit used **elsewhere**.  Elsewhere points for this window show here whenever there are any.')
+  L.push('- **Other models:** what moving to each other model would cost, two ways.  **Switch now:** this session changes model; the whole conversation is cached on the new model once, and every turn still re-reads it.  **Hand off:** write a short note and start a new session on that model; it starts small and carries no old conversation.  Each shows a one-time cost, then a cost per turn.  Green marks the cheaper path over the next 5 turns.  The longer a session gets, the more a hand-off wins.')
+  L.push('- **▤ ⓘ ⊖ ⊕:** the History pane, this manual, Mini (one line) and Full.  Mini shows the bars, **elsewhere** when there is any, the last turn as a pill (coloured by whichever of Cost and Context is worse), and the cache clock.', '')
 
   L.push('## The pills', '')
   L.push('| Pill | Green | Blue | Amber | Red |', '|---|---|---|---|---|')
-  L.push('| **Cost** | Keep going | Good moment to switch: the prompt cache expired and turns here cost 1.3x+ a new session, so switching now costs little extra | Consider handoff: turns cost 1.5x+ a new session and a hand-off pays back within 5 turns | Hand off: 2.5x+ and it pays back within 2 turns |')
-  L.push('| **Context** | Fine | | Getting long: context 50%+ used, or auto-compact is about 5 turns away | Hand off: auto-compact is about 2 turns away, or it already ran (a `/compact` you ran yourself does not count) |')
-  L.push('', 'The Cost pill uses the median of the last 3 finished turns, so one odd turn does not flip it. Lost detail cannot be measured directly (nobody can measure model quality), so it uses stand-ins: how full the context is, how near **auto-compact** is (when the context fills up, Claude Code compacts the old conversation into a summary on its own, and detail is lost), and how fast the context grows. A written hand-off note keeps more detail than an automatic compaction.', '')
+  L.push('| **Cost** | Keep going | Good moment to switch: the cache expired and turns here cost 1.3x+ a new session, so switching now costs little extra | Consider a hand-off: turns cost 1.5x+ a new session, and a hand-off pays back within 5 turns | Hand off: 2.5x+, paying back within 2 turns |')
+  L.push('| **Context** | Fine | | Getting long: 50%+ of the context used, or auto-compact about 5 turns away | Hand off: auto-compact about 2 turns away, or it already ran (a `/compact` you ran yourself doesn\'t count) |')
+  L.push('', 'The Cost pill uses the middle of your last 3 turns, so one odd turn doesn\'t flip it.', '')
+  L.push('How much detail Claude has lost can\'t be measured, so the Context pill uses stand-ins: how full the context is, how fast it grows, and how close **auto-compact** is.  (When the context fills up, Claude Code summarizes the old conversation on its own, and detail is lost.)  A hand-off note you write keeps more than an automatic summary.', '')
+
   L.push('## Alerts', '')
-  L.push('- **In-app toast** (8 seconds, no sound) when a pill gets *worse* (to amber or red). Once per state per session; it shows again only after the pill has stayed better for 15 minutes, so a pill that flickers at a threshold toasts once. Toasts also show over Remote Control.')
-  L.push('- **System notification** when the 5H limit will run out within about 30 minutes at the current pace. Once per 5H window, across all sessions. It tries Claude Code\'s own notification first and falls back to a macOS notification (Mac only).', '')
+  L.push('- **Pop-up** (8 seconds, no sound) when a pill gets worse.  Once per pill state per session; it can show again only after the pill has been better for 15 minutes, so a pill flickering at a threshold pops up once.  Also shows over Remote Control.')
+  L.push('- **System notification** when the 5-hour limit will run out within about 30 minutes at your current pace.  Once per window, across all sessions.  On a Mac it falls back to a macOS notification if Claude Code\'s own can\'t show.', '')
 
   if (v && v.wins.length > 0) {
     const d = derive(v, last, now)
@@ -45,7 +54,7 @@ export const manualText = (v: View | null, last: number | null, now: number, led
     L.push('')
     if (d.ses) {
       const s = d.ses
-      L.push(`**This session:** ${s.turnCount} turns, ${s.subagentCalls} subagent calls, started from a ${fmt(s.base)} context; grows about ${fmt(s.grow)} a turn; ${s.compactions} auto-compacts so far. Since the 5H window began: ${grp(s.since5h.units)} work units = ${d.ok ? pctTxt(d.sesPct) : '?'} of 5H.`, '')
+      L.push(`**This session:** ${s.turnCount} turns, ${s.subagentCalls} subagent calls, started from a ${fmt(s.base)} context, grows about ${fmt(s.grow)} a turn, ${s.compactions} auto-compacts so far.  This 5-hour window: ${grp(s.since5h.units)} work units = ${d.ok ? pctTxt(d.sesPct) : '?'} of 5H.`, '')
       const rows = s.turns.slice(-12)
       if (rows.length) {
         L.push('| Turn started | Model | Calls (subagent) | Context at start | Cost | Re-reading | New session | Ratio |', '|---|---|---|---|---|---|---|---|')
@@ -57,11 +66,65 @@ export const manualText = (v: View | null, last: number | null, now: number, led
     }
   }
 
+  L.push('## History pane', '')
+  L.push(`The ▤ button (or \`/${CMD} history\`) opens charts of past use over 7, 30 or 90 days.  Hover anything for exact numbers.  Each model keeps one colour everywhere: Opus violet, Sonnet blue, Fable gold, Mythos orange, Haiku teal, grey for any other.`, '')
+  L.push('- **Tiles:** 7D used; **Per day left**, what\'s left of 7D spread evenly over the days until it resets; and **Re-reading**, the share of the last 7 days spent re-reading.')
+  L.push('- **Daily:** work per day by model, in % of 7D.  Hatched on top: elsewhere.  A day with no meter readings says **not measured**.')
+  L.push('- **5H pace:** this window against your usual windows, with a projection to 100% and a dashed even-pace line.  Each rise is coloured by the model that did most of the work behind it; grey rises are elsewhere.  The shaded range is the middle half of your past windows.')
+  L.push('- **7D pace:** this week against an even pace and against last week (once 3 weeks are logged, against your usual weeks).')
+  L.push('- **5H windows:** every 5-hour window on a timeline.  Top: how far each climbed.  Bottom: how big the limit was, green above usual and red below.  A run of red is a shrinking limit.  The right scale shows the same figure as dollars at Opus API prices: what that work would cost through the API, not what your plan costs.')
+  L.push('- **Limit by time:** how big the limit is by weekday and 4-hour block.  Green is bigger, red smaller.  An outlined cell has too little data to trust.  It measures how much the limit holds at that time, not how much you got done.')
+  L.push('- **Projects:** work by the folder a session ran in (a worktree counts as its repository).  Over 30 or 90 days a project can pass 100%: more than one week\'s limit.')
+  L.push('- **Hours:** work by weekday and hour, in local time.')
+  L.push('- **Re-reading:** per day, the share of work spent re-reading.', '')
+
+  const fit = v?.fit
+  L.push('## Model cost on this meter', '')
+  if (fit) {
+    const ms = fit.measured ?? {}
+    L.push('How hard the 5H meter counts each model, on top of its API price, against Opus (1.00x).  **Cost = price × weight.**  Sonnet 5.5 costs half of Opus 5.5, so a Sonnet weight of 1.5x still means about 0.75x Opus.  Fable 5.2 costs 2x Opus to write and 1x to re-read.', '')
+    L.push('- **Measured:** what your 5H windows show.')
+    L.push('- **Used:** the weight in costs.  It starts at the sibling\'s weight (Mythos uses Fable\'s) or 1x, and moves toward Measured as windows build up.')
+    L.push('- **Windows:** windows where the model did 10%+ of the work.  It needs 2, and 0.2%+ of all work, for a weight of its own.')
+    L.push('- **90% range:** where the weight sits, 90% sure, over the measured period.  A weight that\'s changing can leave it.', '')
+    L.push('Recent windows count more (30 days old counts half).  With Opus in under 2 windows, the yardstick is the average instead.', '')
+    L.push('| Model | Measured | Windows | Used | 90% range |', '|---|---|---|---|---|')
+    for (const k of MODELS) {
+      const m = ms[k]
+      if (k === 'opus' && fit.anchor === 'opus') {
+        // the yardstick: 1.0x by definition, so no measurement and no range of its own
+        L.push(`| Opus | Reference | ${fit.model_windows?.[k] ?? 0} | 1.00x | - |`)
+        continue
+      }
+      L.push(`| ${cap(k)} | ${m ? `${m.x.toFixed(2)}x` : '-'} | ${fit.model_windows?.[k] ?? 0} | ${(fit.MM[k] ?? 1).toFixed(2)}x | ${m?.lo != null && m.hi != null ? `${m.lo.toFixed(2)}x to ${m.hi.toFixed(2)}x` : m ? '-' : 'needs 2 windows'} |`)
+    }
+    if (fit.per1) L.push('', `1% of 5H ≈ **${usd(fit.per1.units)}** of Opus work at API prices (${fmt(fit.per1.units)} units; 90% range ${fmt(fit.per1.lo)} to ${fmt(fit.per1.hi)}).`)
+    L.push('', `${fit.windows ?? 0} windows measured.  Token types stay at list prices (see **How accurate**).  A stronger model that needs fewer turns can still be cheaper for a task; this table can't see that.`, '')
+  } else {
+    L.push('Appears once there are enough 5-hour windows to compare models.', '')
+  }
+
+  L.push('## How accurate', '')
+  L.push('Treat every number as an estimate.  Here\'s what has been checked and what hasn\'t.', '')
+  L.push('- **The meter shows whole percents only.**  Claude Code reports 12%, never 12.4%.  Mana Pool works around this by catching the moment the meter steps from 12% to 13%: the work between two steps is one point.  The meter also lags the work a little, so one step can still be off.  Many windows together even that out.')
+  L.push('- **Model weights: checked.**  On the author\'s 82 five-hour windows (November 2026), Mana Pool predicted each window from the ones before it.  Plain list prices missed by about **30%**.  With weights, about **6.5%** (about 2% of that is the meter\'s rounding).')
+  L.push('- **Token types: not checked.**  Re-reading cached context might count cheaper than the price list says: the third of the author\'s Opus windows with the most re-reading counted about 17% lighter than the third with the least.  But that can\'t be told apart from "Fable counts harder" yet, because their Fable work is mostly writing and their Opus work mostly re-reading.  So token types stay at list prices, and Opus 1.00x stands for your usual mix of fresh work and re-reading.')
+  L.push('- **Your weights will differ.**  The figures in this section come from the author\'s use; the table above shows yours.  Until a model has enough data, it borrows its sibling\'s weight (Mythos uses Fable\'s), or Opus\'s.')
+  L.push('- **What it can\'t measure:**')
+  L.push('  - **Use elsewhere at the same time.**  Using claude.ai, the phone app or another computer while Claude Code runs on yours looks like a smaller limit, not like use elsewhere.')
+  L.push('  - **A limit change as it happens.**  Mana Pool notices a new limit only after some use under it.')
+  L.push('  - **Answer quality.**  It counts cost, not whether a cheaper model would have done the job as well.', '')
+  L.push('**Measured:** token counts, calls, turns, subagents, context size, cache timing, auto-compacts, and the whole-number percents.', '')
+  L.push('**Estimated** (shown with `~`): the decimals, pace and runway, every % of a turn or a switch, and the new-session price (it assumes the hand-off note\'s size).', '')
+  L.push('**Prices:** each call at its exact model version.  Mythos 5, 5.1 and 5.2 at the price of Fable of the same version; Mythos Preview has no listed price and is left out.  Cache writes by lifetime (the 1-hour kind at 2x input, the 5-minute kind at 1.25x).  Fast mode at 2x (forecasts on a model in fast mode are priced fast too; other models at standard speed).  Haiku 5.5 prompts over 100k at its higher tier.', '')
+  const unp = Object.entries(v?.unpriced ?? {})
+  if (unp.length) L.push(`**Not priced:** ${unp.map(([m, n]) => `${m} (${n} calls)`).join(', ')}.  Not in the price table, so left out of every figure.`, '')
+
   L.push('## Limit audit', '')
-  L.push('Anthropic does not say how much work a 5H or 7D window holds. The **ledger** keeps one row per finished window, the newest 3,000 (well over a year of heavy use), so a shrinking limit shows up as a drop in **work units per 1%**. `/manapool export` writes it as a CSV (`~/Documents/Mana Pool/manapool-ledger.csv`).', '')
-  L.push('- **Work units** weigh each token by type and model at API list prices for the exact model version, 1 unit = one Sonnet 5.5 input token. Raw token counts mislead: a cache-read token costs 1/50 to 1/200 of an output token, so light work in a long session looks huge in raw tokens. The ledger always uses plain list weights, so rows stay comparable even when the cost weights below are re-fitted.')
-  L.push('- **Elsewhere**: points the meter moved with almost no work on this computer behind them (under a quarter of a usual point). Cloud sessions, claude.ai chat, the phone app and other computers share the limit but write nothing here. Only such ticks count: elsewhere use that runs alongside work here moves the meter the same way a smaller limit would, so it shows in the limit check as buying less, not here. A window starts at 0%, so use before the first reading here (a cloud session while no session was open) counts too. A whole 5H window used elsewhere that resets before a session here reads the meter shows only on 7D: a 7D jump of 2+ points with almost no work here, less what 5H ticks already counted, counts as well. A call still running at a reading counts towards it (a reply is logged when it finishes, but the meter counts it while it runs). A tick only counts when this computer was quiet around it: the meter lags the work and shows whole points, so the work of the 15 minutes before a tick counts towards it, plus under a point of rounding from earlier. Use elsewhere at the same time as work here can\'t be told from that lag. On 7D, where every quiet night ticks 1 point, it takes 2. Elsewhere ticks are left out of the model weights. Each point is weighed at the window\'s work here over the points that work moved; a window with under 3 such points borrows the usual figure. Remote Control sessions run on this computer and are counted as work here.')
-  L.push('- **Meter** is the last reading seen in that window. If no session was open near its end, the true final figure may be a little higher.', '')
+  L.push(`Anthropic doesn't say how much work a 5-hour or weekly window holds.  So Mana Pool keeps a **ledger**: one row per finished window, the newest 3,000 (over a year of heavy use).  If the limit shrinks, **Per 1%** drops.  \`/${CMD} export\` saves it as a CSV (\`~/Documents/Mana Pool/manapool-ledger.csv\`).`, '')
+  L.push('- **Work units:** tokens priced at API list prices for the exact model version, so different token types add up fairly.  1 unit = one Sonnet 5.5 input token ($2 per million).  Raw token counts mislead: a cache-read token costs 1/50 to 1/200 of an output token.  The ledger always uses plain list prices, so its rows stay comparable when the weights change.')
+  L.push('- **Meter:** the last reading seen in that window.  If no session was open near its end, the real final figure may be a little higher.')
+  L.push('- **Elsewhere:** limit used outside Claude Code on your computer: claude.ai, the phone app, cloud sessions or another computer.  Mana Pool spots it when the meter moves while your computer was quiet.  How it decides is under **Details**.', '')
   if (ledger.length === 0) {
     L.push('_No finished window recorded yet._', '')
   } else {
@@ -71,66 +134,60 @@ export const manualText = (v: View | null, last: number | null, now: number, led
     }
     L.push('')
   }
-  const fit = v?.fit
-  L.push('## History pane', '')
-  L.push('The ▤ button (or `/manapool history`) opens charts of past use over 7, 30 or 90 days. Hover a bar, dot or cell for its numbers. Each model keeps one colour everywhere: Opus violet, Sonnet blue, Fable gold, Mythos orange, Haiku teal, grey for any other.')
-  L.push('- **Tiles**: **7D used**; **Per day left**, what is left of 7D spread evenly over the days until it resets; **Re-reading**, the share of the last 7 days spent re-reading the conversation.')
-  L.push('- **Daily**: work per day, one colour per model, in **% of 7D** (work units over the current 7D window\'s units per 1%; plain work units until there is a 7D reading). Hatched on top: **elsewhere**, each elsewhere point times its window\'s work per 1%, on the day of the reading that showed it (the tooltip says "since" when it started on an earlier day). Elsewhere only shows between two readings, so a day with none says **not measured**.')
-  L.push('- **5H pace**: this window\'s readings against past windows, with the projection to 100% and an even pace (dashed: 100% at reset). Clock times sit under the hours. Usual is the middle past window at each minute; the usual range is the middle half of them. Both follow the range buttons: the windows that started in the last 7, 30 or 90 days. The line is in model colours, as in Daily: each rise takes the colour of the model that did most of the work behind it (weighed at the weights in use), and the band below each flat stretch is split by each model\'s share of the rise before it, so a model that helped but never led still shows. The legend lists every model that did work here this window with its share of that work. A rise with no work here is grey, **Elsewhere**. The projection and the dot take the colour of the last model that did work here. Sonnet is blue, Mythos orange, and a model with no list price grey, **Other**.')
-  L.push('- **7D pace** (in model colours, as in 5H pace): this week against an even pace (100% at reset) and last week; once 3 past weeks are logged, against their middle half, like 5H pace. 7D readings are kept 120 days for this.')
-  L.push('- **5H windows**: every 5H window on a real timeline. Top: how far each window climbed (7D: its readings as steps, thinned to one point per 5 minutes; 30D and 90D: each day\'s highest climb), with the 7D meter behind it in dark grey on the same scale (it drops to 0 where 7D resets). Climbs are in model colours, as in Daily: 7D colours each rise by the model that did most of it; 30D and 90D stack the day\'s highest climb by its window\'s share of work per model. A window whose readings have no per-model figures stays violet. Tooltips list each model\'s share of the window (30D and 90D: of the day\'s highest window). A chart that would take the pane past what the app can draw (about 255k characters in all, 131k in one chart) is left out with a note, so the rest still shows. A climb gets stronger from 50% and is solid at 100%. Bottom: work per 1% in each window, weighed at the measured model weights (as in the Limit check), so a window run on a pricier model, such as Fable, does not look like a smaller limit. The left scale is work units, the right the same figure in Opus dollars at list price (1 unit is $2 per million tokens): what that work would cost through the API on Opus, not what a subscription costs. Usual is the median of every solid window; the shaded band is ±10% around it (windows normally scatter 5 to 7%). Green above usual (a bigger limit), red below (a smaller one), full colour at 10% off. The scale runs from the lowest to the highest solid window on show, never narrower than usual ±15%. A waveform joins the dots, filled to the usual line. Hollow dots used under 15% (elsewhere points not counted) and are rough: the line through them is dashed and the fill skips them. A window with under 8 points of work here has no figure (the meter shows whole points, so smaller windows read 15 to 40% low). 30D and 90D show the middle of each day\'s windows, with a line for their range. The header calls a trend only from 8 solid windows, and only at 15% or more: a run of Fable-heavy windows can sit about 9% low.')
-  L.push('- **Limit by time**: work per 1% of 5H by weekday and 4-hour block, against the usual figure (kept 180 days, so the range buttons do not change it). Green is a bigger limit, red a smaller one, as in 5H windows. Built from single ticks, not windows, since a window can span a morning and an afternoon. Work is model-adjusted, so a slot where you used a pricier model does not look like a smaller limit. Left out: ticks over 90 minutes or crossing a block, and elsewhere ticks. Usual is all kept ticks pooled. Same colour rules as 5H windows: faint at usual, full colour at 10% off, and the header names a slot only at 15% or more. A cell is an outline, too little data to trust, when it pools under 3 days or its 90% range is wider than 15%. The range is measured between days, not ticks: ticks from one session share its models and way of working, so a single busy morning is one sample however many ticks it has. This measures how much the limit holds at that time, not how much you got done. A row pools every matching weekday, so the right edge says how many days went in, not a date.')
-  L.push('- **Hover** any chart for a crosshair and the raw numbers.')
-  L.push('- **Projects**: work by the folder a session ran in (a worktree counts as its repository). Over 30 or 90 days a project can pass 100%: more than one week\'s limit. **Hours**: work by weekday and hour, local time.')
-  L.push('- **Re-reading**: the share of work spent on cache reads, the old conversation sent again on every call. (The turn strip on the band counts a turn\'s re-reading more exactly.)')
-  L.push('- Work here is weighed at plain list prices, like the ledger, so days stay comparable when the fitted weights change.')
-  L.push('- Older days come from a one-time read of every transcript the first time the pane has data; Claude Code deletes old transcripts, so `history.json` keeps them.', '')
-  L.push('## Model cost on this meter', '')
-  if (fit) {
-    const ms = fit.measured ?? {}
-    L.push('How much each model moves the 5H meter per unit of list-price work, against Opus (Opus = 1.0x), a fixed ruler, so the figures stay comparable when your mix of models changes. When Opus led under 2 windows the ruler is the average instead. 1.0x = the same as Opus per unit of list price. **Measured** matches each 5H window\'s points to its work on each model, so windows that mix models count too (one tick alone is too noisy). **Windows** counts the windows where a model did 10%+ of the work; a model needs 2 of them, and 0.2%+ of all work, for a weight of its own. Until then a model is priced like its same-price sibling (Mythos like Fable) when that one is measured, else like Opus. **Used in costs** starts from that figure and moves toward the measured value as windows build up. **90% range** covers the whole measured period; a weight that is changing can move outside it. Recent windows count more (a window 30 days old counts half), and ticks are kept 180 days. Opus is the reference as you usually use it: Opus work that re-reads a lot of cached context moves the meter less per unit than fresh Opus work (about 17% between one user\'s lightest and heaviest third of windows), and every weight compares with that usual mix.', '')
-    L.push('| Model | Measured | Windows | Used in costs | 90% range |', '|---|---|---|---|---|')
-    for (const k of MODELS) {
-      const m = ms[k]
-      if (k === 'opus' && fit.anchor === 'opus') {
-        // the ruler: 1.0x by definition, so no measurement and no range of its own
-        L.push(`| Opus | Reference | ${fit.model_windows?.[k] ?? 0} | 1.00x | - |`)
-        continue
-      }
-      L.push(`| ${cap(k)} | ${m ? `${m.x.toFixed(2)}x` : '-'} | ${fit.model_windows?.[k] ?? 0} | ${(fit.MM[k] ?? 1).toFixed(2)}x | ${m?.lo != null && m.hi != null ? `${m.lo.toFixed(2)}x to ${m.hi.toFixed(2)}x` : m ? '-' : 'needs 2 windows'} |`)
-    }
-    if (fit.per1) L.push('', `1% of 5H = ${fmt(fit.per1.units)} units of Opus work (${usd(fit.per1.units)} at Opus list price), 90% range ${fmt(fit.per1.lo)} to ${fmt(fit.per1.hi)}. Every weight above is a ratio to this.`)
-    L.push('', `Token-type weights: list prices, not measured (see **How accurate**). ${fit.windows ?? 0} windows measured. Fewer turns on a stronger model can still make it the cheaper pick for a task; this table cannot see that.`, '')
-  }
-
-  L.push('## How accurate', '')
-  L.push('Anthropic publishes none of this: how a plan weighs models and token types is not public. Every cost here is an estimate, built from two things that are measured (your transcripts and the meter) and one assumption (list prices as the starting point).')
-  L.push('- **The meter shows whole points only.** Most ticks move exactly 1 point, so a single tick can be off by up to a point. Only many ticks together say anything.')
-  L.push('- **Model weights are measured.** On one user\'s four weeks (82 windows, November 2026), predicting each window\'s points from the windows before it missed by about 30% at list prices and about 6.5% with the model weights (9% on the newest third, while Fable\'s weight was rising). Rounding alone accounts for about 2%. Figures from a replay of this rule; an independent review checked the earlier rule on the first two weeks.')
-  L.push('- **Token-type weights are not.** Whether cache reads cost more or less than the price list says could not be told apart from the model weights: Fable work is mostly output, Opus work mostly re-reading, so "reads are cheap" and "Fable costs more" fit the meter equally well. A read factor predicts held-out windows a little better (about half a point), but its size is not steady: on 47 Opus-only windows (no Fable to confuse it with) cache reads come out at about 0.45x list (90% range 0.33x to 0.63x), yet the earlier half alone still reaches 1.07x. So all token types stay at list prices until that settles. If reads really cost less than listed, the weight of a re-reading-heavy model (Opus) carries that, and long-session costs on another model are off by the same amount.')
-  L.push('- **Your numbers are your own.** The figures above are one person\'s; the table above shows yours, with each weight\'s 90% range. A model you rarely use (under 2 windows, or under 0.2% of the work) is priced like its sibling or like Opus.')
-  L.push('- **What it cannot see:** use elsewhere at the same moment as work here (it reads as a smaller limit), changes Anthropic makes to the plan between ticks, and anything about answer quality.', '')
 
   L.push('## How the costs are worked out', '')
-  L.push('1. Every model call in the transcripts is priced in work units at the current weights.')
-  L.push('2. **Rate**: the 5H meter\'s percent over this window\'s work units (carried over from the last window until this one reaches 8%).')
-  L.push('3. A turn = one prompt to the next: every call between them, subagents included. **Re-reading** is the old conversation (context at the turn\'s start minus the context the session started from) read on each main call; from the prompt cache it is a cheap cache read; after the cache expired it is a full cache write.')
-  L.push(`4. **New session** = the same turn minus the re-reading, plus reading a hand-off allowance of ${grp(v?.handoff?.extra ?? 15000)} tokens per call (the note and a few re-read files). An assumption; real hand-offs vary.`)
-  L.push(`5. **Pays back in N turns** = the one-time cost of a hand-off (about ${grp(v?.handoff?.noteOut ?? 3000)} output tokens to write the note, plus the new session storing its starting context) over the saving per turn (median of the last 3 turns).`)
-  L.push('6. **Other models**: switch now = caching the whole conversation on that model once, then the recent turns re-priced on it; hand off = the note on the current model plus that model caching the new session\'s start, then the recent turns as a new session would run them (history gone, hand-off allowance read), re-priced on it. Cheaper = lower total over the next 5 turns.', '')
+  L.push('1. Every model call in your session logs is priced in work units, at the current weights.')
+  L.push('2. **Rate:** this window\'s 5H percent over its work units.  Until this window reaches 8%, the last window\'s rate is used.')
+  L.push('3. **A turn** runs from one message of yours to the next: every call in between, subagents included.  **Re-reading** is the old conversation sent again on each call: cheap while cached, full price after the cache expires.')
+  L.push(`4. **New session** = the same turn without the re-reading, plus reading a hand-off note of about ${grp(v?.handoff?.extra ?? 15000)} tokens per call (the note and a few re-read files).  An assumption; real hand-offs vary.`)
+  L.push(`5. **Pays back in N turns** = the one-time cost of a hand-off (about ${grp(v?.handoff?.noteOut ?? 3000)} tokens to write the note, plus caching the new session's start) over the saving per turn (the middle of your last 3 turns).`)
+  L.push('6. **Other models:** *switch now* = caching the whole conversation on that model once, then your recent turns re-priced on it.  *Hand off* = writing the note on this model and caching the new session\'s start on that one, then your recent turns as a new session would run them, re-priced.  Cheaper = the lower total over the next 5 turns.', '')
 
-  L.push('## Accuracy', '')
-  L.push('- **Measured:** token counts, calls, turns, subagents, context size, cache timing, auto-compacts, the whole-number percents.')
-  L.push('- **Estimated:** the hundredths, the pace and runway, every % of a turn or a switch (they rest on the rate and the weights), the new-session price (it assumes the hand-off allowance).')
-  L.push('- **Prices:** each call at its exact model version (Mythos 5, 5.1 and 5.2 at the price of Fable of the same version; Mythos Preview has no listed price and is left out); cache writes by lifetime (1-hour kind 2x input, 5-minute kind 1.25x input); fast mode 2x (forecasts on a model in fast mode are priced fast too: next turn, re-cache, hand-off; other models at standard speed); Haiku 5.5 prompts over 100k at its higher tier.')
-  const unp = Object.entries(v?.unpriced ?? {})
-  if (unp.length) L.push(`- **Not priced:** ${unp.map(([m, n]) => `${m} (${n} calls)`).join(', ')}. Not in the price table, so left out of every figure.`)
-  L.push('- **Not counted:** claude.ai chat and the phone app\'s own chats move the meter but write nothing on this computer.', '')
+  L.push('## Commands', '')
+  L.push(`- \`/${CMD}\`: opens this manual and prints a short summary (runway and pills first, for a phone).`)
+  L.push(`- \`/${CMD} history\`: opens the History pane (also ▤).`)
+  L.push(`- \`/${CMD} export\`: saves the ledger as a CSV.`)
+  L.push(`- \`/${CMD} test-notify\`: sends a test notification.`)
+  L.push(`- \`/${CMD} close\`: closes this manual and History.`)
+  L.push(`- \`/${CMD} mini\` or \`/${CMD} full\`: sets the band's size (also ⊖ and ⊕).`)
+  L.push(`- \`/${CMD} theme\`: lists the nine colours; \`/${CMD} theme ruby\` picks one (also the Theme menu in the History pane).`, '')
+  L.push(`**With Runenir:** **Sync** keeps Mana Pool and the Runenir theme on one colour (on by default; the switch beside the Theme menu, or \`/${CMD} theme sync off\`).  A pick in the Theme menu runs \`/runenir\` for you, and \`/runenir ruby\` turns Mana Pool Ruby too.  After \`/runenir off\`, Mana Pool goes back to Onyx and keeps its own colour until Runenir is back on.`, '')
 
   L.push('## Where things live', '')
-  L.push('- **Reads:** `~/.claude/projects/**/*.jsonl` (Claude Code\'s transcripts, subagents included). Nothing is sent anywhere.')
-  L.push('- **Keeps**: in `~/.claude/plugins/data/<plugin>/` (or under `CLAUDE_CONFIG_DIR`) the tick log `samples.jsonl` (one shared file, written under a lock; 5H and 7D readings kept 120 days), `scan-cache.json` (what was already read from each transcript, so a refresh reads only new lines; it lists each transcript\'s full path and the full path of the folder each session ran in), `ticks.json` (each meter tick\'s percent and work per model, kept 180 days) `history.json` (one row per day for the History pane: work per model, per project folder name and per hour; kept 400 days), and while the one-time history backfill is unfinished `backfill.lock` (one backfill at a time across sessions) and `backfill.json` (failures so far and when the next try may start: the wait doubles from 1 minute to a day), and `claims.json` (which 5H window the runs-out alert was last sent for, so only one session sends it); in the mod\'s store the ledger, the last numbers for an instant start, and each session\'s turns and alert state (removed after a week unused). Token counts, times, model names and file paths; no conversation text.')
-  L.push('- **Refreshes:** only once the band or a pane has been shown, or after `/manapool` (sessions that never show it, such as `claude -p` runs, read nothing); then about 1.5 seconds after each turn; after a meter tick or a context change too, but at most once every 20 seconds (otherwise within 30 seconds); every 2 minutes when nothing happens. The cache clock redraws every 30 seconds.')
-  L.push(`- **Commands:** \`/${CMD}\` opens this pane and prints a short summary (runway and pills first, for a phone). \`/${CMD} history\` opens the History pane (also the ▤ button on the band). \`/${CMD} export\` writes the ledger CSV. \`/${CMD} test-notify\` sends a test system notification. \`/${CMD} close\` closes this pane and History, and \`/${CMD} mini\` or \`/${CMD} full\` sets the band's size (the ⊖ and ⊕ buttons), for when a click does nothing. \`/${CMD} theme\` lists the colours; \`/${CMD} theme ruby\` picks one (the Theme menu in the History pane's header). With the Runenir theme mod installed, **Sync** (on by default; the switch beside the Theme menu, or \`/${CMD} theme sync off\`) keeps Mana Pool and the Claude theme on one colour: a pick in the Theme menu runs \`/runenir\` for you, and \`/runenir ruby\` turns Mana Pool Ruby too. While synced, change the colour with the menu or \`/runenir\`. After \`/runenir off\`, Sync waits until Runenir is back on: Mana Pool keeps its own colour, and a pick changes only Mana Pool.`, '')
+  L.push('- **Reads:** Claude Code\'s session logs, `~/.claude/projects/**/*.jsonl` (subagents included).  Keeps token counts, times, model names and file paths, never conversation text.  Nothing is sent anywhere.')
+  L.push('- **Saves**, in `~/.claude/plugins/data/manapool/` (under `CLAUDE_CONFIG_DIR` when set):', '')
+  L.push('| File | Holds | Kept |', '|---|---|---|')
+  L.push('| `samples.jsonl` | 5H and 7D meter readings, shared by all sessions | 120 days |')
+  L.push('| `scan-cache.json` | How far each log has been read, so a refresh reads only new lines.  Lists each log\'s full path and the folder each session ran in. | While the log exists |')
+  L.push('| `ticks.json` | Each meter step\'s percent and work per model, for the weights | 180 days |')
+  L.push('| `history.json` | One row per day: work per model, hour, project and elsewhere | 400 days |')
+  L.push('| `claims.json` | Which window the runs-out alert was last sent for, so only one session sends it | Latest only |')
+  L.push('| `backfill.lock`, `backfill.json` | Only while the one-time history read is unfinished | Until it finishes |', '')
+  L.push('- **Mana Pool\'s own store** (in Claude Code): the ledger, the last numbers (for an instant start), and each session\'s turns and alert state (removed after a week unused).')
+  L.push(`- **Refreshes:** about 1.5 seconds after each turn; after a meter step or a context change (at most once every 20 seconds); and every 2 minutes otherwise.  Only once the band or a pane has been shown, or after \`/${CMD}\`, so \`claude -p\` runs read nothing.  The cache clock redraws every 30 seconds.`, '')
+
+  // Everything a curious reader might check, kept out of the way of the
+  // entries above.  Moved here, not cut, in the plain-English rewrite.
+  L.push('## Details', '')
+  L.push('For anyone checking the math.', '')
+  L.push('**Pace.**  5H pace is measured over the last hour of meter steps.  7D pace is measured from the meter\'s value 24 hours ago, over the full 24 hours, so a busy morning after time away isn\'t taken as a day\'s pace.  There\'s no 7D pace in a week\'s first 3 hours.  When the bar is short of room, the pace goes first, then the reset time shortens.', '')
+  L.push('**Mini\'s pill** has a dotted border for amber and a dashed one for red, so the state reads without colour.', '')
+  L.push('**Next turn and Other models** re-price your recent turns on another model assuming it would use the same tokens.  Fable tends to think more, and Haiku to write less.', '')
+  L.push('**Limit check.**  "Usual" is halfway between the 25th and 75th percentile of finished 5-hour windows that reached 20% (with under 4 such windows, halfway between the lowest and highest).  Work per 1% counts only the work on your computer over the points it moved, so a window used partly elsewhere doesn\'t also read as a smaller limit.', '')
+  L.push('**Elsewhere.**', '')
+  L.push('- A meter step counts as elsewhere when there was almost no work on your computer behind it (under a quarter of a usual point).')
+  L.push('- The meter lags the work and shows whole percents, so the work of the 15 quiet minutes before a step counts toward it, plus under a point of rounding carried from earlier.')
+  L.push('- A window starts at 0%, so use before the first reading here counts too (a cloud session while no session was open).')
+  L.push('- A whole 5-hour window used elsewhere that resets before any session here reads the meter shows only on 7D: a 7D jump of 2+ points with almost no work here, less what 5H steps already counted.  On 7D, where every quiet night steps 1 point, it takes 2.')
+  L.push('- A call still running at a reading counts toward it: a reply is logged when it finishes, but the meter counts it while it runs.')
+  L.push('- Each elsewhere point is weighed at the window\'s work per 1%; a window with under 3 points of work here borrows the usual figure.')
+  L.push('- Elsewhere steps are left out of the model weights.  Remote Control sessions run on your computer, so they count as work here.', '')
+  L.push('**Re-reading in a turn** is the context at the turn\'s start minus the context the session started from, read on each main call.  The turn strip counts it more exactly than the History pane\'s Re-reading chart, which counts all cache reads.', '')
+  L.push('**History** uses plain list prices without weights, so past days don\'t shift when the weights update.  It converts work to % of 7D with the current week\'s work per 1% (plain work units until there\'s a 7D reading).  Elsewhere shows on the day of the reading that revealed it (the tooltip says "since" when it started earlier).', '')
+  L.push('**5H pace** rises are coloured at the weights in use, and the band below each flat stretch is split by each model\'s share of the rise before it, so a model that helped but never led still shows.  The legend lists every model that did work here this window with its share.', '')
+  L.push('**5H windows.**  7D shows each window\'s readings as steps (one point per 5 minutes); 30D and 90D show each day\'s highest climb, stacked by its window\'s share of work per model.  A climb gets stronger from 50% and is solid at 100%.  Below, work per 1% is weighed at the measured model weights, so a window run on a pricier model such as Fable doesn\'t look like a smaller limit.  Usual is the median of every solid window; the shaded band is ±10% around it (windows normally scatter 5 to 7%).  Hollow dots used under 15% and are rough.  A window with under 8 points of work here has no figure (smaller windows read 15 to 40% low).  Green and red reach full colour at 10% off usual.  The scale runs from the lowest to the highest window on show, never narrower than usual ±15%.  30D and 90D show the middle of each day\'s windows, with a line for their range.  The header calls a trend only from 8 solid windows, and only at 15% or more: a run of Fable-heavy windows can sit about 9% low.', '')
+  L.push('**Big charts.**  A chart too large for the app to draw (about 255k characters in all, 131k in one chart) is left out with a note, so the rest still shows.', '')
+  L.push('**Limit by time** is built from single meter steps, not windows, since a window can span a morning and an afternoon.  Left out: steps over 90 minutes or crossing a block, and elsewhere steps.  Usual is all steps pooled.  A cell is an outline when it pools under 3 days or its 90% range is wider than 15%.  The range is measured between days, not steps: a single busy morning is one sample however many steps it has.  A row pools every matching weekday, so the right edge says how many days went in, not a date.  Kept 180 days, so the range buttons don\'t change it.  Cells are faint at usual and full colour at 10% off; the header names a slot only at 15% or more.', '')
+  L.push('**Older history** comes from a one-time read of every session log the first time the pane has data.  Claude Code deletes old logs, so `history.json` keeps them.', '')
   return L.join('\n')
 }
