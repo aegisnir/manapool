@@ -12,7 +12,7 @@ import { manualText } from './manual.js'
 
 // The side pane's id.
 const PANE = 'manapool'
-const BUILD = '2026-12-02.3' // bump on each edit: the store's `loaded` key shows which build is running
+const BUILD = '2026-12-03.2' // bump on each edit: the store's `loaded` key shows which build is running
 const view = atom({ plugin: 'manapool', key: 'view' } as const, null, { shape: 'view-3' })
 const mode = atom({ plugin: 'manapool', key: 'mode' } as const, 'full', { shape: 'mode-3' })
 const lastReply = atom({ plugin: 'manapool', key: 'lastReply' } as const, null, { shape: 'last-3' })
@@ -48,6 +48,15 @@ const histAtom = atom({ plugin: 'manapool', key: 'hist' } as const, null, { shap
 const HIST_EVERY_MS = 5 * 60 * 1000
 // The History pane's id.
 const HPANE = `${PANE}-history`
+// /manapool share: where the file goes (next to the CSV export), and the
+// GitHub issue form the user attaches it to by hand.  The full https://
+// address, so the reply can draw it as a link to click.
+const SHARE_PATH = '~/Documents/Mana Pool/manapool-share.json'
+const SHARE_FORM = 'https://github.com/aegisnir/manapool/issues/new?template=share.yml'
+// The words /manapool takes.  They show dim after the name while it's typed
+// (the way /runenir lists its colours), so nobody has to open the manual to
+// find them.  Add a word here when the command below learns a new one.
+const ARGS = ['history', 'theme', 'mini', 'full', 'export', 'share', 'close', 'test-notify']
 
 // A window's percent only ever goes up: a lower reading is stale (an older
 // copy of the mod in another session), so the log is cleaned on every read.
@@ -531,7 +540,7 @@ export const register: Register = on => {
 
   on('session.start', async ($, e, next) => {
     // A failure here must not stop the band loading.
-    await $.command.register({ name: CMD, description: 'Mana Pool: limit runway, turn cost, hand-off advice and the limit audit' }).catch(() => undefined)
+    await $.command.register({ name: CMD, description: 'Mana Pool: limit runway, turn cost, hand-off advice and the limit audit', argumentHint: ARGS.join(' | ') }).catch(() => undefined)
     sid = await $.session.id().catch(() => '')
     alerts = undefined
     // The version shown next to the title comes from plugin.json, so it can't drift.
@@ -639,6 +648,38 @@ export const register: Register = on => {
       let path = '~/Documents/Mana Pool/manapool-ledger.csv'
       try { path = JSON.parse(r.stdout).exported ?? path } catch { /* keep the short form */ }
       return { text: `Ledger written: ${path} (${ledger.length} windows).` }
+    }
+    // /manapool share: writes a file the user may choose to post publicly.
+    // Nothing is sent: the user reads the file, then attaches it to the
+    // repo's "Share usage data" issue form themselves.  scan.py builds it
+    // field by field from an allowlist (no times of day, projects, paths,
+    // ids or raw model names); see the share section in scan.py.
+    if (arg === 'share') {
+      if (!ioRef) return { text: 'Not ready yet. Send a message first.' }
+      const ledger = ((await $.store.get('ledger')) ?? []) as LedgerRow[]
+      const v = await read($, view)
+      const cc = await $.session.version().then(r => r.version).catch(() => '')
+      const meta = { manapool: version, claudeCode: cc, weights: v?.fit?.MM ?? {} }
+      const r = await ioRef.scan([`--share=${SHARE_PATH}`], JSON.stringify({ ledger, meta }))
+      if (r.exitCode !== 0) return { text: `Share file not written: ${r.stderr.slice(-300)}` }
+      let out: { shared?: string; windows?: number; first?: string; last?: string } = {}
+      try { out = JSON.parse(r.stdout) } catch { /* answered below */ }
+      if (!out.windows) return { text: 'No finished 5-hour windows yet.  Try again after one ends.' }
+      const weeks = out.first === out.last ? `week ${out.first}` : `weeks ${out.first} to ${out.last}`
+      return {
+        text: [
+          `Saved ${out.windows} windows (${weeks}) to ${out.shared ?? SHARE_PATH}`,
+          'Contains: tokens per model and meter points for each 5-hour window, by week.',
+          'Not included: times of day, project names, file paths, conversation text.',
+          'Nothing was sent.',
+          '',
+          // A command's reply is drawn as markdown, so [words](address) is a
+          // link: coloured, and a click opens the form.  It says GitHub in
+          // plain words too, so where the click goes is no surprise.
+          `To share: attach the file to the [Share usage data](${SHARE_FORM}) form on GitHub.`,
+          'Anything posted there is public.',
+        ].join('\n'),
+      }
     }
     // The panes' close and the band's ⊖/⊕ as commands, for when a click does
     // nothing: some terminals drop mouse input, and a desktop side pane's own

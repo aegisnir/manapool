@@ -24,7 +24,7 @@ Only the latest release gets fixes. To update: `claude plugin update manapool@ae
 
 ## Scope
 
-Mana Pool runs on your computer, inside Claude Code. It reads transcripts in `~/.claude/projects/`, writes to `~/.claude/plugins/data/manapool/`, and runs Python 3 and, on macOS, `osascript`.  It sees each theme a mod sets in the session, passes it on unchanged and keeps only a Runenir colour name from it.  With Sync on, a colour picked in its Theme menu runs `/runenir <colour>`, the Runenir theme mod's own command. It has no network code.
+Mana Pool runs on your computer, inside Claude Code. It reads transcripts in `~/.claude/projects/`, writes to `~/.claude/plugins/data/manapool/` (and, when you ask with `/manapool export` or `/manapool share`, to `~/Documents/Mana Pool/`), and runs Python 3 and, on macOS, `osascript`.  It sees each theme a mod sets in the session, passes it on unchanged and keeps only a Runenir colour name from it.  With Sync on, a colour picked in its Theme menu runs `/runenir <colour>`, the Runenir theme mod's own command. It has no network code.
 
 Out of scope:
 

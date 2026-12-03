@@ -40,6 +40,8 @@ A band above the prompt, in two sizes (Full and Mini):
 
 ![The band in Full size, with every row showing](docs/screenshots/full-band.png)
 
+In the desktop app, Full looks best with **Settings → Claude Code → Transcript width** set to **Wide**.
+
 | Row | Shows |
 |-----|-------|
 | 7D / 5H | How much of each limit is used, your pace, and when it resets.  Says **runs out in** when it would hit 100% first.  In Mini, a limit that would run out turns into a ring with its percent and **out in** beside it. |
@@ -71,6 +73,7 @@ Plus:
 - A manual in a side pane (the ⓘ button) with every formula, every assumption and your live numbers.
 - `/manapool` opens the manual and prints the key numbers as text, for places that can't draw the band (a phone, for example).
 - `/manapool export` saves the window log to `~/Documents/Mana Pool/manapool-ledger.csv`.
+- `/manapool share` saves a file you can choose to post, to help tune model weights for everyone.  See [Privacy](#privacy).
 - `/manapool test-notify` sends a test notification.
 - `/manapool close` closes the manual and History panes.  `/manapool mini` or `/manapool full` sets the band's size.
 - `/manapool theme` lists the nine colours; `/manapool theme ruby` picks one, as does the Theme menu in the History pane.
@@ -98,7 +101,7 @@ Install the Mana Pool plugin (github.com/aegisnir/manapool) with auto-update on:
 1. Run: claude plugin marketplace add aegisnir/claude-plugins
 2. Run: claude plugin install manapool@aegisnir-plugins
 3. In my user settings.json, add "autoUpdate": true to the aegisnir-plugins entry under extraKnownMarketplaces.
-Then tell me to run /reload-plugins.
+Then tell me to run /reload-plugins.  If this is the Claude desktop app, also tell me to set Settings → Claude Code → Transcript width to Wide.
 ```
 
 ### Install it yourself
@@ -219,6 +222,7 @@ Mana Pool reads Claude Code's session logs on your computer (`~/.claude/projects
 | `ticks.json` | Each meter reading's percent and work per model, so the weights outlive Claude Code deleting old logs | 180 days |
 | `history.json` | One row per day: work per model, hour, project (the folder a session ran in) and elsewhere | 400 days |
 
+- **Sharing is up to you.**  `/manapool share` writes `~/Documents/Mana Pool/manapool-share.json`: tokens per model and meter points for each 5-hour window, by week.  No times of day, project names, file paths, ids or conversation text.  Nothing is sent: read the file, then attach it yourself to the [Share usage data](https://github.com/aegisnir/manapool/issues/new?template=share.yml) form.  Anything posted there is public, so treat it as permanent.
 - **Themes:** it notices when a theme mod sets a colour and keeps only Runenir's colour name.  With Sync on, it runs `/runenir <colour>` when you pick a colour in its Theme menu.
 
 ## Files
@@ -229,9 +233,12 @@ Mana Pool reads Claude Code's session logs on your computer (`~/.claude/projects
 - `hooks/history.ts`: the History pane's charts
 - `hooks/manual.ts`: the manual pane's text
 - `hooks/spinner.tsx`: the refresh spinner in a terminal
-- `hooks/scan.py`: reads the logs, adds up tokens, fits weights, keeps the daily history, writes the CSV export
+- `hooks/scan.py`: reads the logs, adds up tokens, fits weights, keeps the daily history, writes the CSV export and the share file
 - `types/index.d.ts`: the mod's saved-state contract
 - `tests/test_scan.py`: tests of the scanner on made-up logs.  Run `python3 tests/test_scan.py`.  GitHub Actions runs them on macOS, Linux and Windows on every push.
+- `tools/shares/check.py`: checks files posted with the Share usage data form before they're used.  Run `python3 tools/shares/check.py <files>`.
+- `tools/shares/fold.py`: combines checked share files into suggested starting weights.  Prints a report, writes nothing.  The steps around both tools: `tools/shares/README.md`.
+- `.github/ISSUE_TEMPLATE/share.yml`: the Share usage data form.
 - `CHANGELOG.md`: what changed in each version.
 
 ## Thanks

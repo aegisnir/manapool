@@ -2,6 +2,13 @@
 
 All notable changes to Mana Pool.  Versions follow `version` in `.claude-plugin/plugin.json`.  To update: `claude plugin update manapool@aegisnir-plugins` from a shell (or `manapool@manapool` if you installed from the older listing); the new version loads in the next session.
 
+## Unreleased
+
+- **Share your data, if you want to.**  `/manapool share` saves `~/Documents/Mana Pool/manapool-share.json`: for each 5-hour window, the week it was in, its meter points and the tokens each model used, by type.  No times of day, project names, file paths, ids or conversation text.  Nothing is sent: you read the file and attach it yourself to the new **Share usage data** issue form.  Files from many people can settle questions one person's data can't: whether cache reads count cheaper than list price, better starting weights for new installs, and whether Pro, Max and Ultra weigh models the same.
+- **For developers:** `tools/shares/fold.py` turns checked share files into suggested starting weights (a report only; the steps are in `tools/shares/README.md`), and `scan.py` has a `START` table to hold them.  Every starting weight is still 1.0, so no number you see changed: checked against the old scanner on real data, identical output.
+- **Options as you type.**  Type `/manapool` and its options show after it: `history | theme | mini | full | export | share | close | test-notify`.
+- **Looks best wide.**  The README and manual now say: in the desktop app, set **Settings → Claude Code → Transcript width** to **Wide** for the Full band.  The install prompt mentions it too.
+
 ## 0.9.2 (2026-12-02)
 
 Plain-English README, manual and release notes, for anyone landing here for the first time.

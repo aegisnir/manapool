@@ -7,10 +7,36 @@ Nothing outside a temporary folder is read or written.
 
 Run from the repository root:  python3 tests/test_scan.py
 (or pass the path to a scan.py to test another copy)."""
-import json, math, os, re, subprocess, sys, tempfile, shutil
+import ast, atexit, json, math, os, re, subprocess, sys, tempfile, shutil
 from datetime import datetime, timezone
 
-SCAN = sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "hooks", "scan.py")
+# The scanner as it ships.  Facts read from its text (rule numbers, the price
+# table, the starting weights) and the files beside it come from here.
+SCAN_FILE = sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "hooks", "scan.py")
+_scan_copies = tempfile.mkdtemp()
+atexit.register(shutil.rmtree, _scan_copies, True)
+
+
+def scanner_with(**start):
+    """A copy of the scanner with every starting weight (START) at 1.0, list
+    price, except the ones given."""
+    src = open(SCAN_FILE, encoding="utf-8").read()
+    line = re.search(r"^START = (\{.*\})$", src, re.M)
+    assert line, "scan.py: START must stay on one line"
+    table = {k: 1.0 for k in ast.literal_eval(line.group(1))}
+    assert set(start) <= set(table), "no such model in START"
+    table.update(start)
+    path = os.path.join(_scan_copies, "scan-" + "-".join(f"{k}{v}" for k, v in sorted(start.items())) + ".py")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(src.replace(line.group(0), f"START = {table!r}"))
+    return path
+
+
+# Every scan below runs a copy with all starting weights at 1.0.  The tests
+# check the scanner's arithmetic against list prices, and that must not
+# change the day a starting weight is edited on the evidence of shared data.
+# The values that ship have their own test (64).
+SCAN = scanner_with()
 # The scanner honours CLAUDE_CONFIG_DIR; the tests set HOME instead.
 BASE_ENV = {k: v for k, v in os.environ.items() if k != "CLAUDE_CONFIG_DIR"}
 
@@ -25,8 +51,8 @@ def env_home(home, **extra):
 NOW = 1_800_000_000  # fixed clock
 fails = 0
 # The ledger rule the scanner builds rows under now (rows below it are rebuilt).
-RULE_NOW = int(re.search(r"^RULE = (\d+)", open(SCAN).read(), re.M).group(1))
-ORULE_NOW = int(re.search(r"^ORULE = (\d+)", open(SCAN).read(), re.M).group(1))
+RULE_NOW = int(re.search(r"^RULE = (\d+)", open(SCAN_FILE, encoding="utf-8").read(), re.M).group(1))
+ORULE_NOW = int(re.search(r"^ORULE = (\d+)", open(SCAN_FILE, encoding="utf-8").read(), re.M).group(1))
 
 
 def iso(t):
@@ -614,7 +640,7 @@ for rule, n in ((3, 0), (RULE_NOW, 1)):
     check(f"limit check counts a rule-{rule} row it cannot rebuild", d["_check"]["n"], n)
 
 # 27. The History pane's limit chart uses the same rule (numbers.ts).
-reg = open(os.path.join(os.path.dirname(os.path.abspath(SCAN)), "numbers.ts")).read()
+reg = open(os.path.join(os.path.dirname(os.path.abspath(SCAN_FILE)), "numbers.ts")).read()
 m_ = re.search(r"LEDGER_RULE = (\d+)", reg)
 check("numbers.ts LEDGER_RULE equals scan.py RULE", int(m_.group(1)) if m_ else None, RULE_NOW)
 
@@ -1232,6 +1258,334 @@ check("running call: a jump while a long call runs is not elsewhere", sum(v.get(
 late = asst(T + 30, "long1", "claude-sonnet-5-5", o=10)
 d = run({"s.jsonl": before + [user(T + 20), late, full]}, [NOW - 3 * 86400], {"samples": smp, "ledger": []})
 check("running call: a call started after the jump does not explain it", sum(v.get("e", 0) for v in d["_history"]["days"].values()) > 0, True)
+
+# 62. /manapool share: the file is built from an allowlist.  A ledger row
+#     carrying private strings (a path, a project name, a custom model id,
+#     an extra field) must leave none of them in the file, and no time of day.
+out_dir = tempfile.mkdtemp()
+share_path = os.path.join(out_dir, "share.json")
+start = 1_795_000_000          # 2026-11-18 (UTC), a Wednesday in ISO week 47
+secret_row = {
+    "kind": "five_hour", "resetsAt": iso(start + 5 * 3600), "start": start, "end": start + 5 * 3600,
+    "pct": 37, "seen": start + 4 * 3600, "units": 1, "per1": 1, "tokens": [1, 2, 3, 4],
+    "byModel": {"claude-opus-5-5": [100, 200, 300, 400, 50], "claude-opus-5-5#fast": [1, 1, 1, 1, 0],
+                "claude-haiku-5-5#long": [5, 6, 7, 8, 0], "/Users/x/secret-acme-model": [9, 9, 9, 9, 0]},
+    "models": ["SecretProject"], "outside": 4, "weights": "list", "at": start + 6 * 3600, "readings": 12,
+    "rule": RULE_NOW, "orule": ORULE_NOW, "project": "/Users/x/SecretProject", "cwd": "/Users/x/SecretProject",
+}
+weekly_row = dict(secret_row, kind="seven_day", start=start - 86400)
+later = dict(secret_row, start=start + 8 * 86400, byModel={"claude-fable-5-2": [1, 2, 3, 4, 0]})
+meta = {"manapool": "0.9.3", "claudeCode": "2.1.333 /Users/x", "weights": {"fable": 2.506, "opus": 1, "acme": 3, "sonnet": True}}
+res = subprocess.run([sys.executable, "-I", SCAN, f"--share={share_path}"],
+                     input=json.dumps({"ledger": [later, weekly_row, secret_row], "meta": meta}),
+                     capture_output=True, text=True, env=env_home(out_dir))
+text = open(share_path).read() if os.path.exists(share_path) else ""
+sd = json.loads(text) if text else {}
+check("share: writes the 5H windows only, oldest first", [w["n"] for w in sd.get("data", [])], [1, 2])
+check("share: no private string survives", [x for x in ("Users", "secret", "Secret", "acme", "cwd", "project") if x in text], [])
+check("share: no time fields", [k for k in ("start", "end", "resetsAt", "seen", "at") if f'"{k}"' in text], [])
+check("share: header keys", sorted(sd), ["claudeCode", "data", "format", "manapool", "weights", "windows"])
+check("share: a bad version string is dropped", sd.get("claudeCode"), "")
+check("share: weights keep known families only", sd.get("weights"), {"fable": 2.506, "opus": 1.0})
+w1 = (sd.get("data") or [{}])[0]
+check("share: window keys", sorted(w1), ["elsewhere", "models", "n", "orule", "pct", "readings", "rule", "week"])
+check("share: ISO week, not a date", w1.get("week"), "2026-W47")
+check("share: model keys from the price table", sorted(w1.get("models", {})), ["haiku-5.5-long", "opus-5.5", "opus-5.5-fast", "other"])
+check("share: tokens as input, output, 1h write, 5m write, read", w1.get("models", {}).get("opus-5.5"), [100, 200, 250, 50, 400])
+# The maintainer's checker accepts what the scanner writes...
+CHECKER = os.path.join(os.path.dirname(os.path.abspath(SCAN_FILE)), "..", "tools", "shares", "check.py")
+def checker(raw):
+    p_ = os.path.join(out_dir, "in.json")
+    # UTF-8 by name: some bad files below hold full-width digits, and
+    # Windows would otherwise write them in its own older encoding and fail.
+    with open(p_, "w", encoding="utf-8") as f:
+        f.write(raw)
+    r = subprocess.run([sys.executable, "-I", CHECKER, p_], capture_output=True, text=True)
+    return r.returncode == 0, r.stdout.strip()
+check("checker: accepts the scanner's file", checker(text)[0], True)
+# ...and rejects anything that doesn't match it.
+bad_files = {
+    "an extra key": text.replace('"format": 1,', '"format": 1, "note": "hi",'),
+    "NaN": text.replace('"pct": 37', '"pct": NaN', 1),
+    "true as a number": text.replace('"readings": 12', '"readings": true', 1),
+    "a duplicate key": text.replace('"pct": 37,', '"pct": 37, "pct": 99,', 1),
+    "a raw model id": text.replace('"opus-5.5"', '"claude-opus-5-5"', 1),
+    "a negative count": text.replace('[100, 200, 250, 50, 400]', '[-1, 200, 250, 50, 400]', 1),
+    "a date for a week": text.replace('"2026-W47"', '"2026-11-18"', 1),
+    "deep nesting": "[" * 100000 + "]" * 100000,
+    "a huge number": text.replace('"readings": 12', '"readings": 1' + "0" * 5000, 1),
+    "not JSON": "hello",
+    # Strings that only look right.  In Python "$" also matches before a final
+    # newline and "\\d" matches digits from every alphabet, so these once passed.
+    "a newline after the week": text.replace('"2026-W47"', '"2026-W47\\n"', 1),
+    "a week in full-width digits": text.replace('"2026-W47"', '"２０２６-W４７"', 1),
+    "a version in full-width digits": text.replace('"0.9.3"', '"０.９.３"', 1),
+    "a model key in full-width digits": text.replace('"opus-5.5"', '"opus-５.５"', 1),
+    "a model version with no price": text.replace('"opus-5.5"', '"opus-99.9"', 1),
+    "a second spelling of a version": text.replace('"opus-5.5"', '"opus-05.50"', 1),
+    "a long tier the model doesn't have": text.replace('"opus-5.5"', '"opus-5.5-long"', 1),
+    # What the scanner can never write: padded, spliced or hand-typed files.
+    "no readings": text.replace('"readings": 12', '"readings": 0', 1),
+    "more readings than points": text.replace('"readings": 12', '"readings": 39', 1),
+    "elsewhere above the window's points": text.replace('"elsewhere": 4', '"elsewhere": 38', 1),
+    "weeks going backwards": text.replace('"2026-W48"', '"2026-W46"', 1),
+    "a week that doesn't exist": text.replace('"2026-W47"', '"2021-W53"', 1),
+    "a week in the future": text.replace('"2026-W47"', '"2099-W01"').replace('"2026-W48"', '"2099-W01"'),
+    "points with two decimals": text.replace('"pct": 37', '"pct": 37.25', 1),
+    "a rule newer than the scanner's": text.replace(f'"rule": {RULE_NOW}', f'"rule": {RULE_NOW + 1}', 1),
+    "an elsewhere rule newer than the scanner's": text.replace(f'"orule": {ORULE_NOW}', f'"orule": {ORULE_NOW + 1}', 1),
+}
+# Files built from the scanner's own, for the rules that need more windows.
+def share_with(windows):
+    return json.dumps(dict(sd, windows=len(windows), data=[dict(w, n=i + 1) for i, w in enumerate(windows)]))
+one_week = [dict(w1, models={"opus-5.5": [i + 1, 0, 0, 0, 0]}) for i in range(35)]
+bad_files["the same window twice"] = share_with([w1, w1])
+bad_files["35 windows in one week"] = share_with(one_week)
+check("checker: rejects every bad file", [k for k, v in bad_files.items() if checker(v)[0]], [])
+# Every replace above must have changed the file, or that case tested nothing.
+check("checker: every bad file differs from the good one", [k for k, v in bad_files.items() if v == text], [])
+check("checker: accepts 34 windows in one week", checker(share_with(one_week[:34]))[0], True)
+check("checker: accepts the same tokens twice under 1 point", checker(share_with([dict(w1, pct=0, elsewhere=0, readings=1)] * 2))[0], True)
+# The checker's own lists must equal the scanner's: its model keys come from
+# the price table (PRICES and LONG), its rule numbers from RULE and ORULE.
+import importlib.util
+sys.dont_write_bytecode = True  # loading the tools below must not leave a __pycache__ folder in the repo
+_spec = importlib.util.spec_from_file_location("share_check", CHECKER)
+share_check = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(share_check)
+scan_src = open(SCAN_FILE, encoding="utf-8").read()
+priced = re.findall(r'^    \("(\w+)", "([\d.]+)"\): \(', scan_src[scan_src.index("PRICES = {"):scan_src.index("WRITE_5M")], re.M)
+long_ = re.findall(r'\("(\w+)", "([\d.]+)"\)', re.search(r"^LONG = (.*)$", scan_src, re.M).group(1))
+check("checker: model versions equal scan.py PRICES", sorted((f, v) for f, vs in share_check.VERSIONS.items() for v in vs), sorted(priced))
+check("checker: long versions equal scan.py LONG", sorted(share_check.LONG), sorted(f"{f}-{v}" for f, v in long_))
+check("checker: rule numbers equal scan.py", (share_check.RULE_MAX, share_check.ORULE_MAX), (RULE_NOW, ORULE_NOW))
+check("checker: rejects a file over the size cap", checker(text + " " * 2_000_001)[0], False)
+shutil.rmtree(out_dir)
+
+# 63. tools/shares/fold.py: many people's share files into suggested starting
+#     weights.  A file is a stranger's claim, so what is tested here is the
+#     guards: header weights ignored, one source one vote, 5 sources needed,
+#     never more than 25% from the maintainer's own figure, and no file able
+#     to stop the run.  The files are made from a fixed pattern (no random
+#     numbers), so every run and every computer sees the same ones.
+FOLD_PY = os.path.join(os.path.dirname(CHECKER), "fold.py")
+_spec = importlib.util.spec_from_file_location("share_fold", FOLD_PY)
+FOLD = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(FOLD)
+
+
+def made_share(fable_w, seed, read_f=1.0, n=44):
+    """A share file from a pretend user whose meter weighs Fable fable_w times
+    Opus and cache reads read_f times list.  Opus in every window, Fable in
+    every other one (so half the windows are Opus only)."""
+    data = []
+    for i in range(n):
+        a = (i * 7919 + seed * 104729) % 1000 / 1000   # two patterns between 0 and 1
+        b = (i * 3571 + seed * 1299709) % 1000 / 1000
+        models = {"opus-5.5": [200 + i, int(150_000 + 300_000 * a), int(400_000 + 700_000 * b), 0,
+                               int(15_000_000 + 60_000_000 * ((a * 7 + b * 3) % 1))]}
+        if i % 2 == 0:
+            models["fable-5.2"] = [100 + i, int(40_000 + 100_000 * b), int(100_000 + 200_000 * a), 0,
+                                   int(3_000_000 + 9_000_000 * ((a + b) % 1))]
+        work = 0
+        for k, t in models.items():
+            other, reads = FOLD.units_of(k, t)
+            work += (other + read_f * reads) * (fable_w if k.startswith("fable") else 1)
+        pct = round(work / 400_000)
+        data.append({"week": f"2026-W{40 + i // 20}", "n": i + 1, "pct": pct, "elsewhere": 0, "readings": min(pct, 9) + 1,
+                     "rule": RULE_NOW, "orule": ORULE_NOW, "models": models})
+    return {"format": 1, "manapool": "0.9.3", "claudeCode": "2.1.333", "weights": {"fable": round(fable_w, 3), "opus": 1.0},
+            "windows": n, "data": data}
+
+
+def fold_of(shares_, mine_=None, read_factor=1.0):
+    """Runs the fold on a fresh folder.  shares_: [(issue, account, plan,
+    plan_changed, file content)], content a share (dict) or raw text."""
+    d_ = tempfile.mkdtemp()
+    lines = ["issue,account,plan,plan_changed,file"]
+    for issue, account, plan, changed, content in shares_:
+        with open(os.path.join(d_, f"{issue}.json"), "w", encoding="utf-8") as f:
+            f.write(content if isinstance(content, str) else json.dumps(content))
+        lines.append(f"{issue},{account},{plan},{changed},{issue}.json")
+    with open(os.path.join(d_, "shares.csv"), "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+    mine_path = None
+    if mine_ is not None:
+        mine_path = os.path.join(d_, "mine.txt")  # not .json: it isn't a submission
+        with open(mine_path, "w", encoding="utf-8") as f:
+            f.write(json.dumps(mine_))
+    try:
+        return FOLD.fold(d_, mine_path, read_factor)
+    finally:
+        shutil.rmtree(d_)
+
+
+def scaled(share_, factor):
+    """A copy of a share with every token count multiplied: what someone
+    posting another person's file under a second account might do."""
+    c = json.loads(json.dumps(share_))
+    for w_ in c["data"]:
+        w_["models"] = {k: [round(x * factor) for x in t] for k, t in w_["models"].items()}
+    return c
+
+
+every = [made_share(w_, seed) for seed, w_ in enumerate((2.3, 2.4, 2.5, 2.6, 2.7), 1)]
+mine = made_share(2.5, 9)
+honest = [(10 + i, f"user-{i}", "Max", "no", s_) for i, s_ in enumerate(every)]
+check("fold: the made-up files stay in the meter's range", [s_["data"][i]["pct"] for s_ in every + [mine] for i in range(44)
+                                                              if not 10 <= s_["data"][i]["pct"] <= 100], [])
+r = fold_of(honest, mine)
+fb = r["models"]["fable"]
+check("fold: every honest file votes", [f["votes"] for f in r["files"]], [True] * 5)
+check("fold: each file's Fable weight is recovered", max(abs(f["weights"]["fable"] - w_) for f, w_ in zip(r["files"], (2.3, 2.4, 2.5, 2.6, 2.7))), 0, tol=0.05)
+check("fold: 5 sources, the median is suggested", (fb["sources"], round(fb["suggested"], 1)), (5, 2.5))
+check("fold: the maintainer's own figure is fitted the same way", fb["mine"], 2.5, tol=0.05)
+# The weights written in a file's header are one number anyone can edit.
+liars = [(i_, a_, p_, c_, dict(s_, weights={"fable": 9.9, "opus": 1.0})) for i_, a_, p_, c_, s_ in honest]
+check("fold: header weights change nothing", fold_of(liars, mine)["models"], r["models"])
+# Three of five sources agreeing on double the weight own the median: the
+# suggestion stops 25% above the maintainer's own figure.
+three = honest[:2] + [(20 + i, f"fake-{i}", "Max", "no", made_share(3.9, 30 + i)) for i in range(3)]
+r3 = fold_of(three, mine)["models"]["fable"]
+check("fold: 3 of 5 fakes move the median", r3["median"], 3.9, tol=0.1)
+check("fold: ...but the suggestion is held to 25% above the maintainer's figure", r3["suggested"], r3["mine"] * 1.25, tol=1e-9)
+two = honest[:3] + [(20 + i, f"fake-{i}", "Max", "no", made_share(3.9, 30 + i)) for i in range(2)]
+r2 = fold_of(two, mine)["models"]["fable"]
+check("fold: 2 of 5 fakes leave the median among the honest files", 2.3 - 0.05 <= r2["median"] <= 2.5 + 0.05, True)
+wild = fold_of(honest[:4] + [(70, "wild", "Max", "no", made_share(4.4, 41))], mine)["files"][-1]
+check("fold: a weight outside the scanner's 0.25 to 4 range isn't counted", ("fable" in wild["weights"], any("outside" in n for n in wild["notes"])), (False, True))
+# One source, one vote.
+copy_ = honest[:4] + [(99, "second-account", "Ultra", "no", scaled(every[0], 3))]
+rc = fold_of(copy_, mine)
+check("fold: a scaled copy under a second account doesn't vote", [(f["issue"], f["votes"]) for f in rc["files"]][-1], (99, False))
+check("fold: ...and says which file it copies", "same source as #10" in rc["files"][-1]["none"], True)
+check("fold: ...so 4 sources are left and nothing is suggested", (rc["models"]["fable"]["sources"], rc["models"]["fable"]["suggested"]), (4, None))
+rm = fold_of(honest[:4] + [(99, "copycat", "Max", "no", scaled(mine, 2))], mine)
+check("fold: a copy of the maintainer's own file never votes", "your own file" in rm["files"][-1]["none"], True)
+again = honest + [(50, "user-0", "Max", "no", made_share(3.5, 77))]
+ra = fold_of(again, mine)
+check("fold: one file per account, the newest", [(f["issue"], f["votes"]) for f in ra["files"] if f["account"] == "user-0"], [(10, False), (50, True)])
+# Someone shares (#10), a copier posts their file (#20), they share again
+# (#50).  Their first file is replaced by the newer one, but it still proves
+# they had those windows first: the copier must not take their place.
+rs = fold_of([honest[0], (20, "copier", "Max", "no", scaled(every[0], 2)), (50, "user-0", "Max", "no", every[0])], mine)
+check("fold: sharing again doesn't hand your place to a copier", [(f["issue"], f["votes"]) for f in rs["files"]], [(10, False), (20, False), (50, True)])
+check("fold: 4 sources is no change", fold_of(honest[:4], mine)["models"]["fable"]["suggested"], None)
+# Which windows a fit may use.  In each case 11 of the 44 windows (every
+# fourth) carry a meter figure that would wreck the fit if they were used.
+def spoiled(change):
+    c = json.loads(json.dumps(every[2]))  # the 2.5x user
+    for w_ in c["data"][::4]:
+        change(w_)
+        w_["readings"] = min(w_["readings"], int(w_["pct"]) + 1)
+    return fold_of(honest[:2] + [(12, "user-2", "Max", "no", c)] + honest[3:], mine)["files"][2]
+old = spoiled(lambda w_: w_.update(rule=RULE_NOW - 1, pct=100))
+check("fold: windows from an older accounting rule are left out", old["left"].get("older accounting rule"), 11)
+check("fold: ...and the weight is still right", old["weights"]["fable"], 2.5, tol=0.05)
+unpriced = spoiled(lambda w_: (w_["models"].update(other=[0, 9_000_000, 0, 0, 0]), w_.update(pct=100)))
+check("fold: windows with work on a model with no price are left out", unpriced["left"].get("work on a model with no price"), 11)
+check("fold: ...and the weight is still right", unpriced["weights"]["fable"], 2.5, tol=0.05)
+empty_other = spoiled(lambda w_: w_["models"].update(other=[0, 0, 0, 0, 0]))
+check("fold: a model with no price and no tokens stops nothing", (empty_other["votes"], round(empty_other["weights"]["fable"], 1)), (True, 2.5))
+# (four windows only: each one left out is one fewer for the fit)
+far = spoiled(lambda w_: w_.update(pct=w_["pct"] // 4) if w_["n"] in (1, 9, 17, 25) else None)
+check("fold: the four spoiled windows had 40+ points", [w_["pct"] for w_ in every[2]["data"] if w_["n"] in (1, 9, 17, 25) and w_["pct"] < 40], [])
+check("fold: windows far from the fit are left out", [n for n in far["notes"] if "far from the fit" in n] != [], True)
+check("fold: ...and the weight is still right", far["weights"]["fable"], 2.5, tol=0.1)
+check("fold: no file of the maintainer's own is no change", fold_of(honest)["models"]["fable"]["suggested"], None)
+opus_only = made_share(2.5, 9)
+for w_ in opus_only["data"]:
+    w_["models"].pop("fable-5.2", None)
+check("fold: no measurement of the maintainer's own for a model is no change", fold_of(honest, opus_only)["models"]["fable"]["suggested"], None)
+changed = honest[:4] + [(14, "user-4", "Max", "yes", every[4])]
+check("fold: a file whose plan changed doesn't vote", fold_of(changed, mine)["files"][-1]["votes"], False)
+# No file can stop the run: a rejected one and one too small to fit are
+# reported and the rest are still counted.
+tiny = dict(every[0], windows=3, data=every[0]["data"][:3])
+rb = fold_of(honest + [(60, "broken", "Pro", "no", "hello"), (61, "tiny", "Pro", "no", tiny)], mine)
+check("fold: a rejected file and an unfittable one are reported", [("check.py" in rb["files"][5]["none"]), rb["files"][6]["votes"]], [True, False])
+check("fold: ...and the run carries on", rb["models"]["fable"]["sources"], 5)
+# Cache reads: pretend meters that count a read at half its list price.
+half = [(10 + i, f"user-{i}", "Max", "no", made_share(2.5, seed, read_f=0.5)) for i, seed in enumerate((1, 2, 3, 4, 5))]
+rr = fold_of(half, made_share(2.5, 9, read_f=0.5))["read"]
+check("fold: the cache-read factor is recovered from Opus-only windows", rr["suggested"], 0.5, tol=0.05)
+check("fold: ...from 5 sources", rr["sources"], 5)
+# The command itself: prints a report, writes nothing anywhere.
+d_ = tempfile.mkdtemp()
+home_ = tempfile.mkdtemp()
+for issue, account, plan, changed_, content in honest:
+    with open(os.path.join(d_, f"{issue}.json"), "w", encoding="utf-8") as f:
+        f.write(json.dumps(content))
+with open(os.path.join(d_, "shares.csv"), "w", encoding="utf-8") as f:
+    f.write("\ufeffissue,account,plan,plan_changed,file\n" + "".join(f"{i_},{a_},{p_},{c_},{i_}.json\n" for i_, a_, p_, c_, _ in honest))
+with open(os.path.join(home_, "mine.json"), "w", encoding="utf-8") as f:
+    f.write(json.dumps(mine))
+before = (sorted(os.listdir(d_)), sorted(os.listdir(home_)), sorted(os.listdir(os.path.dirname(FOLD_PY))))
+res = subprocess.run([sys.executable, "-I", FOLD_PY, d_, "--mine", os.path.join(home_, "mine.json")],
+                     capture_output=True, text=True, env=env_home(home_))
+check("fold: the command runs and suggests the median", (res.returncode, "5 of 5 files vote" in res.stdout, res.stderr), (0, True, ""))
+check("fold: the command writes nothing", (sorted(os.listdir(d_)), sorted(os.listdir(home_)), sorted(os.listdir(os.path.dirname(FOLD_PY)))), before)
+with open(os.path.join(d_, "shares.csv"), "a", encoding="utf-8") as f:
+    f.write("77,evil,Max,no,../../etc/passwd\n")
+res = subprocess.run([sys.executable, "-I", FOLD_PY, d_], capture_output=True, text=True, env=env_home(home_))
+check("fold: a path in shares.csv stops the run, naming the line", (res.returncode != 0, "line 7" in res.stderr), (True, True))
+shutil.rmtree(d_)
+shutil.rmtree(home_)
+
+# 64. Starting weights (scan.py START): what a model counts for before this
+#     computer has measured it, and the figure its measurement is pulled away
+#     from.  Each case runs a copy of the scanner with chosen values (the
+#     rest at 1.0), on the weight cases of test 23.  The first three checks
+#     are on the values that ship.
+start_now = FOLD.scan_values("START", "MODELS")
+check("start: one starting weight per model", sorted(start_now["START"]), sorted(start_now["MODELS"]))
+check("start: Opus is the ruler", start_now["START"]["opus"], 1.0, tol=0)
+check("start: every value is inside the range a measured weight is kept to", [k for k, v in start_now["START"].items() if not 0.25 <= v <= 4], [])
+
+
+def run_started(start_, files, args, stdin):
+    """run(), on a copy of the scanner with these starting weights (the rest 1.0)."""
+    global SCAN
+    usual, SCAN = SCAN, scanner_with(**start_)
+    try:
+        return run(files, args, stdin)
+    finally:
+        SCAN = usual
+
+
+start = NOW - 4 * 3600
+# One Fable window is too little to measure Fable (test 23: "stays at list").
+# It now stays at its starting weight, and its work is counted at that weight
+# when Opus's own rate is worked out.  The meter here weighs Fable 2x.
+recs, smp = weight_case(20, 4, start)
+plain = run({"w.jsonl": recs}, [start], {"samples": smp, "ledger": []})
+d = run_started({"fable": 2.0}, {"w.jsonl": recs}, [start], {"samples": smp, "ledger": []})
+check("start: an unmeasured model is priced at its starting weight", (d["_fit"]["MM"]["fable"], "fable" in d["_fit"]["measured"]), (2.0, False))
+check("start: ...and with the right one, Opus's own rate comes out right", d["_fit"]["per1"]["units"], 2000, tol=40)
+check("start: ...where at 1.0 the Fable window drags it down", plain["_fit"]["per1"]["units"] < d["_fit"]["per1"]["units"] - 40, True)
+# Two Fable windows measure it (2.0x), on thin evidence.  The value used sits
+# between the starting weight and the measurement, whichever side it starts.
+recs, smp = weight_case(20, 8, start)
+d = run_started({"fable": 3.0}, {"w.jsonl": recs}, [start], {"samples": smp, "ledger": []})
+f3 = d["_fit"]["measured"]["fable"]
+check("start: a thin measurement is pulled toward the starting weight", f3["x"] < d["_fit"]["MM"]["fable"] < 3.0, True)
+check("start: ...the measurement itself doesn't depend on it", f3["x"], 2.0, tol=0.1)
+d = run_started({"haiku": 0.5}, {"w.jsonl": recs}, [start], {"samples": smp, "ledger": []})
+check("start: a model with no work sits at its starting weight", d["_fit"]["MM"]["haiku"], 0.5, tol=0)
+# No Opus (test 26's case: Fable and Sonnet, which this meter counts alike).
+# The ruler is then the average unit of the user's own work, and starting
+# weights, written against Opus, are restated against it.  Doubling both
+# says nothing new about Fable against Sonnet, so nothing may change; a
+# model with no work (Haiku, 1.0 against Opus) is half that average.
+spec = []
+for nf, nsn in [(1, 3), (3, 2), (2, 4), (1, 5), (2, 2)]:
+    spec += [[("s.jsonl", "claude-fable-5-1", dict(o=40))]] * nf + [[("s.jsonl", "claude-sonnet-5-5", dict(o=200))]] * nsn
+fl, smp = tick_case(spec, start, per_win=6)
+plain = run(fl, [start], {"samples": smp, "ledger": []})["_fit"]
+both = run_started({"fable": 2.0, "sonnet": 2.0}, fl, [start], {"samples": smp, "ledger": []})["_fit"]
+check("start, no Opus: still measured against the average", both["anchor"], "average")
+check("start, no Opus: doubling every starting weight changes no measured weight", [both["MM"][k] for k in ("fable", "sonnet")], [plain["MM"][k] for k in ("fable", "sonnet")])
+check("start, no Opus: a model with no work is restated too", both["MM"]["haiku"], 0.5, tol=0.001)
 
 print("\nFAILURES:", fails)
 sys.exit(1 if fails else 0)

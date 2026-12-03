@@ -28,7 +28,7 @@ export const manualText = (v: View | null, last: number | null, now: number, led
   L.push('- **Cache:** the prompt cache clock.  **Active** means the conversation is still cached, so the next message re-reads it cheaply.  An hour after the last reply it **expires**, and the next message pays once to cache the whole conversation again.  Each model has its own cache: after a switch it shows **Model changed**, and the next message pays that too.')
   L.push('- **Limit check** (once past windows are recorded): whether your 5-hour limit is its usual size right now.  **Normal** means within 15% of usual.  Red means a smaller limit (15%+ less work per 1%), or limit used **elsewhere**.  Elsewhere points for this window show here whenever there are any.')
   L.push('- **Other models:** what moving to each other model would cost, two ways.  **Switch now:** this session changes model; the whole conversation is cached on the new model once, and every turn still re-reads it.  **Hand off:** write a short note and start a new session on that model; it starts small and carries no old conversation.  Each shows a one-time cost, then a cost per turn.  Green marks the cheaper path over the next 5 turns.  The longer a session gets, the more a hand-off wins.')
-  L.push('- **▤ ⓘ ⊖ ⊕:** the History pane, this manual, Mini (one line) and Full.  Mini shows the bars, **elsewhere** when there is any, the last turn as a pill (coloured by whichever of Cost and Context is worse), and the cache clock.', '')
+  L.push('- **▤ ⓘ ⊖ ⊕:** the History pane, this manual, Mini (one line) and Full.  Mini shows the bars, **elsewhere** when there is any, the last turn as a pill (coloured by whichever of Cost and Context is worse), and the cache clock.  In the desktop app, Full looks best with **Settings → Claude Code → Transcript width** set to **Wide**.', '')
 
   L.push('## The pills', '')
   L.push('| Pill | Green | Blue | Amber | Red |', '|---|---|---|---|---|')
@@ -147,6 +147,7 @@ export const manualText = (v: View | null, last: number | null, now: number, led
   L.push(`- \`/${CMD}\`: opens this manual and prints a short summary (runway and pills first, for a phone).`)
   L.push(`- \`/${CMD} history\`: opens the History pane (also ▤).`)
   L.push(`- \`/${CMD} export\`: saves the ledger as a CSV.`)
+  L.push(`- \`/${CMD} share\`: saves \`~/Documents/Mana Pool/manapool-share.json\` (tokens per model and meter points per 5-hour window, by week; no times of day, projects, paths or conversation text).  Nothing is sent.  Post it yourself with the repo's Share usage data form, to help tune weights for everyone.  Anything posted there is public.`)
   L.push(`- \`/${CMD} test-notify\`: sends a test notification.`)
   L.push(`- \`/${CMD} close\`: closes this manual and History.`)
   L.push(`- \`/${CMD} mini\` or \`/${CMD} full\`: sets the band's size (also ⊖ and ⊕).`)

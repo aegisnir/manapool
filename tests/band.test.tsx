@@ -828,6 +828,62 @@ test('the manual shows the model weights measured on windows', async ($, on) => 
   await ui.unmount()
 })
 
+// /manapool share: the mod passes the ledger and its own versions to scan.py
+// (which writes the file) and answers with what's in it and where to post it.
+test('/manapool share writes the file and says nothing was sent', async ($, on) => {
+  const argvs: string[][] = []
+  let stdin = ''
+  on('process.run', (_: unknown, e: any) => {
+    const argv = [...(e.argv ?? [])] as string[]
+    argvs.push(argv)
+    if (argv.includes('-c')) return { value: { exitCode: 0, stdout: '3', stderr: '' } } as any
+    if (argv.some(a => a.startsWith('--share='))) {
+      stdin = String(e.init?.stdin ?? '')
+      return { value: { exitCode: 0, stdout: JSON.stringify({ shared: '/Users/u/Documents/Mana Pool/manapool-share.json', windows: 87, first: '2026-W45', last: '2026-W49' }), stderr: '' } } as any
+    }
+    return { value: { exitCode: 0, stdout: JSON.stringify({ _samples: [], _check: null }), stderr: '' } } as any
+  })
+  on('command.register', () => ({ value: { command: 'manapool' } }))
+  on('session.start', (_: unknown, e: any) => ({ cwd: e.cwd }))
+  on('session.id', () => ({ value: 'test-session' }))
+  on('session.usage', () => ({ value: { rateLimits: [{ kind: 'five_hour', percentUsed: 12, resetsAt: iso(NOW + 2 * 3600e3) }] } }) as any)
+  on('session.model', () => ({ value: 'claude-opus-5-5' }))
+  on('session.version', () => ({ value: { version: '2.1.333', base: '2.1.333', builtAt: '' } }) as any)
+  on('fs.read', () => ({ value: '{"version":"9.9.9"}' }))
+  on('store.get', (_: unknown, e: any) => ({ value: e?.key === 'ledger' ? [{ kind: 'five_hour', start: 1 }] : undefined }))
+  on('store.set', () => ({ value: undefined }))
+  on('store.keys', () => ({ value: [] }))
+  on('clock.now', () => ({ value: Date.now() }))
+  on('clock.sleep', () => ({ value: undefined }))
+  on('clock.every', () => ({ value: undefined }))
+  on('state.set', () => ({ value: { isSet: true, version: 2 } }))
+  seed(on, viewOf(12, 30, { fit: { source: 'fit-windows', ticks: 0, K: [1, 1, 1, 1], MM: { fable: 2.5, opus: 1 } } }))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true } as any)
+  await wait(300)
+  const r: any = await ($ as any).command.run({ command: 'manapool', args: 'share' })
+  const text = String(r?.text)
+  expect(text).toMatch(/^Saved 87 windows \(weeks 2026-W45 to 2026-W49\) to .*manapool-share\.json$/m)
+  expect(text).toMatch(/^Nothing was sent\.$/m)
+  // The form is a markdown link, so the reply draws it coloured and clickable.
+  expect(text).toContain('[Share usage data](https://github.com/aegisnir/manapool/issues/new?template=share.yml) form on GitHub.')
+  expect(text).toMatch(/^Anything posted there is public\.$/m)
+  expect(argvs.some(a => a.includes('--share=~/Documents/Mana Pool/manapool-share.json'))).toBe(true)
+  const sent = JSON.parse(stdin)
+  expect(sent.meta).toEqual({ manapool: '9.9.9', claudeCode: '2.1.333', weights: { fable: 2.5, opus: 1 } })
+  expect(sent.ledger).toEqual([{ kind: 'five_hour', start: 1 }])
+})
+
+// The words /manapool takes show dim after its name while it's typed, as
+// /runenir's colours do.
+test('/manapool lists its options as the hint', async ($, on) => {
+  let spec: any
+  on('command.register', (_: unknown, e: any) => { spec = e; return { value: { command: 'manapool' } } })
+  on('session.start', (_: unknown, e: any) => ({ cwd: e.cwd }))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true } as any)
+  expect(spec?.name).toBe('manapool')
+  expect(spec?.argumentHint).toBe('history | theme | mini | full | export | share | close | test-notify')
+})
+
 test('/manapool answers with the plain-text summary', async ($, on) => {
   on('ui.open', () => ({ value: { isPlaced: true } })); on('clock.now', () => ({ value: Date.now() }))
   seed(on, viewOf(12, 30, { check: CHECK, session: SESSION }))

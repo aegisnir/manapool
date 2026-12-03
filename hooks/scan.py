@@ -23,6 +23,8 @@ Called by the mod (hooks/register.tsx) with:
          samples here only seed the tick log file the first time)
 
   scan.py --export=<csv path>   with the same stdin: writes the ledger as CSV
+  scan.py --share=<json path>   stdin {"ledger": [...], "meta": {...}}: writes the
+         file /manapool share makes, built field by field from an allowlist
 
 Prints one JSON object (see the bottom of this file for its fields).
 
@@ -93,6 +95,7 @@ from datetime import datetime, timedelta, timezone
 starts, session_id, since5h, now, busy, export = [], "", 0.0, 0.0, False, ""
 backfill = False  # --backfill: build the daily history from every transcript once (slow; run in the background)
 claim = ""  # --claim=<name>|<value>: claim a once-only alert across sessions (see below)
+share = ""  # --share=<path>: write the file /manapool share makes (see below)
 cur_model, data_dir, readings = "", "", []
 # Claude Code's own folder: ~/.claude, or wherever CLAUDE_CONFIG_DIR points.
 CONFIG = os.path.expanduser(os.environ.get("CLAUDE_CONFIG_DIR") or "~/.claude")
@@ -121,6 +124,8 @@ for a in sys.argv[1:]:
         claim = a.split("=", 1)[1]
     elif a.startswith("--export="):
         export = os.path.expanduser(a.split("=", 1)[1])
+    elif a.startswith("--share="):
+        share = os.path.expanduser(a.split("=", 1)[1])
     else:
         starts.append(float(a))
 if not now:
@@ -301,9 +306,20 @@ def ts(s):
 # (the newest main-thread reply of this session).  Used by re-pricing only.
 FAST_NOW, FAST_FAM = False, ""
 
+# Starting weights: what a model counts for against Opus before this
+# computer has measured it, and the figure its own measurement is pulled
+# away from (see "Model multipliers" below).  1.0 = what list prices say,
+# which is all Mana Pool knows on its own.  A value moves off 1.0 only by
+# hand, on the evidence of many people's share files (tools/shares/README.md:
+# 5 sources, and never more than 25% from the maintainer's own measurement).
+# Opus is the ruler and stays 1.0; the rest must stay within 0.25 to 4, the
+# range a measured weight is kept to.  A test checks both.
+# shortcut: the fit still reports its source as "list" while a model is at
+# its starting weight; give it a name of its own when a value here moves.
+START = {"mythos": 1.0, "fable": 1.0, "opus": 1.0, "sonnet": 1.0, "haiku": 1.0}
 # Fitted multipliers per token type (K) and per model (MM); 1.0 = list price.
 K = [1.0, 1.0, 1.0, 1.0]
-MM = {k: 1.0 for k in MODELS}
+MM = dict(START)
 # The version each family is re-priced on ("what if this ran on Opus"): the
 # newest one you have actually used, filled in after the transcripts are read.
 DEFAULT = dict(NEWEST)
@@ -371,6 +387,118 @@ if export:
                 r.get("weights", "list"), et(r.get("at", 0)) if r.get("at") else "",
             ])
     print(json.dumps({"exported": export, "rows": len(ledger)}))
+    sys.exit(0)
+
+
+# ---------------------------------------------------------------------------
+# Share file (/manapool share): what a user may choose to post publicly.
+# Built FIELD BY FIELD from an allowlist, never by copying a ledger row and
+# deleting the private parts: a field added to the ledger later can't leak
+# here by accident.  Every value is a number or a word this code makes
+# itself.  Left out on purpose: every time of day (window start, end and
+# reset times give away working hours and time zone), project names, paths,
+# session and message ids, raw model ids (a custom or gateway model name can
+# say who someone works for).  Design and privacy review: the vault note
+# "Mana Pool Share Design 2026-12-02".
+# ---------------------------------------------------------------------------
+SHARE_FORMAT = 1
+VERSION_RE = re.compile(r"^\d{1,4}(\.\d{1,4}){0,3}$")
+
+
+def share_version(v):
+    """A version string as given, only if it looks like one ("2.1.333")."""
+    v = str(v or "")
+    return v if VERSION_RE.match(v) else ""
+
+
+def share_model(model_id):
+    """A raw model id as a key from the price table ("opus-5.5"), plus
+    "-fast" or "-long" for calls in fast mode or past the long-prompt tier.
+    Never part of the raw id: anything not in the price table is "other"."""
+    base = (model_id or "").split("#")[0]
+    fam, ver = key_of(base), ver_of(base)
+    key = f"{fam}-{ver}" if fam and (fam, ver) in PRICES else "other"
+    if "#fast" in (model_id or ""):
+        key += "-fast"
+    if "#long" in (model_id or ""):
+        key += "-long"
+    return key
+
+
+def share_int(x):
+    """A whole, non-negative number (bools and junk count as 0)."""
+    if isinstance(x, bool) or not isinstance(x, (int, float)) or not math.isfinite(x):
+        return 0
+    return max(0, int(round(x)))
+
+
+def share_pts(x):
+    """Meter points, 0 to 100, to one decimal."""
+    if isinstance(x, bool) or not isinstance(x, (int, float)) or not math.isfinite(x):
+        return 0
+    v = round(min(100.0, max(0.0, float(x))), 1)
+    return int(v) if v == int(v) else v
+
+
+def share_rows(ledger_):
+    """The allowlisted windows: finished 5-hour windows only, oldest first."""
+    rows = [r for r in ledger_ if isinstance(r, dict) and r.get("kind") == "five_hour"
+            and isinstance(r.get("start"), (int, float)) and not isinstance(r.get("start"), bool)]
+    out_ = []
+    for n, r in enumerate(sorted(rows, key=lambda r: r["start"]), 1):
+        # The ISO week (UTC) the window started in: enough to see a limit
+        # change over time, without the day or the hour.
+        y, wk, _ = datetime.fromtimestamp(r["start"], timezone.utc).isocalendar()
+        models = {}
+        bm = r.get("byModel")
+        for mid, t in (bm.items() if isinstance(bm, dict) else []):
+            if not isinstance(t, list):
+                continue
+            t = [share_int(v) for v in t] + [0] * 5
+            # ledger: [input, output, cache write (all), cache read, of the writes 5-minute]
+            # share:  [input, output, write 1-hour, write 5-minute, read]
+            w5 = min(t[4], t[2])
+            row = [t[0], t[1], t[2] - w5, w5, t[3]]
+            k = share_model(mid)
+            models[k] = [a + b for a, b in zip(models.get(k, [0] * 5), row)]
+        out_.append({
+            "week": f"{y}-W{wk:02d}", "n": n,
+            "pct": share_pts(r.get("pct")), "elsewhere": share_pts(r.get("outside")),
+            "readings": share_int(r.get("readings")),
+            "rule": share_int(r.get("rule")), "orule": share_int(r.get("orule")),
+            "models": dict(sorted(models.items())),
+        })
+    return out_
+
+
+if share:
+    # stdin was read above (`given`): the ledger, plus "meta" from the mod
+    led = ledger if isinstance(ledger, list) else []
+    meta = given.get("meta") if isinstance(given, dict) and isinstance(given.get("meta"), dict) else {}
+    wins_ = share_rows(led)
+    if not wins_:
+        print(json.dumps({"shared": "", "windows": 0}))
+        sys.exit(0)
+    # This user's measured model weights (derived from the windows below, so
+    # they add no new information; they save a refit).  Known families only.
+    mm = meta.get("weights") if isinstance(meta.get("weights"), dict) else {}
+    weights = {}
+    for fam in sorted(NEWEST):
+        x = mm.get(fam)
+        if isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x) and 0.1 <= x <= 10:
+            weights[fam] = round(float(x), 3)
+    head = {"format": SHARE_FORMAT, "manapool": share_version(meta.get("manapool")),
+            "claudeCode": share_version(meta.get("claudeCode")), "weights": weights, "windows": len(wins_)}
+    # One window per line, so the file reads top to bottom before it's shared.
+    lines = ["{"] + [f"  {json.dumps(k)}: {json.dumps(v)}," for k, v in head.items()] + ['  "data": [']
+    lines += [f"    {json.dumps(w)}{',' if i < len(wins_) - 1 else ''}" for i, w in enumerate(wins_)]
+    lines += ["  ]", "}"]
+    os.makedirs(os.path.dirname(share) or ".", exist_ok=True)
+    tmp = share + ".tmp"
+    with open(tmp, "w", newline="\n") as f:
+        f.write("\n".join(lines) + "\n")
+    os.replace(tmp, share)
+    print(json.dumps({"shared": share, "windows": len(wins_), "first": wins_[0]["week"], "last": wins_[-1]["week"]}))
     sys.exit(0)
 
 def clean(lst):
@@ -1156,7 +1284,8 @@ usable = [t for t in ticks if sum(t[1]) > 0]
 #   with windows).
 # - Before a model has a weight of its own (see MIN_SHARE) it is priced like
 #   its same-price sibling when that one is measured (Mythos like Fable:
-#   SIBLING), else like Opus (1.0x).  Once measured it starts from that same
+#   SIBLING), else at its starting weight (START: 1.0x, like Opus, unless
+#   shared data has moved it).  Once measured it starts from that same
 #   figure and is pulled toward its measured value by how certain the
 #   measurement is (starting belief: within about 2x).  The pull is weak on
 #   purpose: a few points already move it most of the way, so a model priced
@@ -1265,7 +1394,8 @@ def window_weights(wins):
     """wins: [(points, {model: K-weighted units}, last tick end)], one per 5H
     window.  Sets MM and fit["measured"] / ["anchor"] / ["model_windows"] /
     ["per1"]; a model with too little work to tell is priced like its
-    sibling (SIBLING) when that one is measured, else like Opus (1.0x)."""
+    sibling (SIBLING) when that one is measured, else at its starting weight
+    (START: like Opus, 1.0x, today)."""
     fit["windows"] = len(wins)
     fit["anchor"] = "average"
     fit["measured"] = {}
@@ -1293,7 +1423,8 @@ def window_weights(wins):
             r = [x.get(k, 0.0) for k in own]
             for k, s_ in sib.items():
                 r[own.index(s_)] += x.get(k, 0.0)
-            o = sum(x.get(k, 0.0) for k in rest)
+            # at its starting weight (1.0x today, so the same as plain Opus work)
+            o = sum(START[k] * x.get(k, 0.0) for k in rest)
             if opus:
                 r[own.index("opus")] += o
             elif rest:
@@ -1325,9 +1456,16 @@ def window_weights(wins):
         o = own.index("opus")
         ref = coef[o]
         fit["anchor"] = "opus"
+        scale = 1.0
     else:
         o = None
         ref = sum(W[i] * Y[i] for i in range(n)) / sum(W[i] * sum(X[i]) for i in range(n))
+        # Starting weights are written against Opus.  Here the ruler is the
+        # average unit of this user's work instead, so each starting weight
+        # is restated against that average: divided by the starting weight
+        # of the average unit.  (All 1.0 today, so this is 1.0.)
+        den = sum(W[i] * sum(wins[i][1].get(k, 0.0) for k in MODELS) for i in range(n))
+        scale = sum(W[i] * sum(START[k] * wins[i][1].get(k, 0.0) for k in MODELS) for i in range(n)) / den if den > 0 else 1.0
     if ref <= 0 or (o is not None and coef[o] <= 0):
         return
     # Models with a sibling go last, so the sibling's weight is known.
@@ -1340,8 +1478,8 @@ def window_weights(wins):
             var += cov(o, o) / coef[o] ** 2 - 2 * cov(j, o) / (coef[j] * coef[o])
         pts = sum(y * share(x, k) for y, x, _ in wins)
         se = max(math.sqrt(max(var, 0.0)), POINT_SD / math.sqrt(max(pts, 1.0)))
-        # the starting belief: its sibling's weight if measured, else Opus's (1.0x)
-        start = math.log(MM[SIBLING[k]]) if SIBLING.get(k) in fit["measured"] else 0.0
+        # the starting belief: its sibling's weight if measured, else its starting weight (START)
+        start = math.log(MM[SIBLING[k]]) if SIBLING.get(k) in fit["measured"] else math.log(START[k] / scale)
         trust = PRIOR_SD ** 2 / (PRIOR_SD ** 2 + se ** 2)  # 0 = the starting belief, 1 = measured
         post, post_se = start + (raw - start) * trust, math.sqrt(trust) * se
         MM[k] = min(4.0, max(0.25, math.exp(post)))
@@ -1349,6 +1487,11 @@ def window_weights(wins):
                               "lo": round(math.exp(post - 1.645 * post_se), 3), "hi": round(math.exp(post + 1.645 * post_se), 3)}
     for k, s_ in sib.items():
         MM[k] = MM[s_]  # not measured: priced like its sibling
+    if not opus:
+        # not measured, no sibling: its starting weight, on the same ruler as the rest
+        for k in MODELS:
+            if k not in fit["measured"] and k not in sib:
+                MM[k] = min(4.0, max(0.25, START[k] / scale))
     if opus:
         fit["measured"]["opus"] = {"x": 1.0, "windows": main["opus"], "used": 1.0, "trust": 1.0, "lo": 1.0, "hi": 1.0}
         # What the ruler hides: Opus's own rate, as list-price units per 1% of
@@ -1374,7 +1517,7 @@ for a, b, dp, groups, _n in all_ticks:
 fit["kept"] = len(all_ticks)
 window_weights([tuple(v) for v in _wins.values() if sum(v[1].values()) > 0])
 fit["MM"] = {k: round(v, 3) for k, v in MM.items()}
-if any(v != 1.0 for v in MM.values()):
+if any(MM[k] != START[k] for k in MM):
     fit["source"] = "fit-windows"
 
 # ---------------------------------------------------------------------------

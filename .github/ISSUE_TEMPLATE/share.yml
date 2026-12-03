@@ -1,0 +1,57 @@
+# The "Share usage data" form: where a /manapool share file is posted.
+# Nothing reads these issues automatically: no workflow runs on issues, so
+# the text and files people post never reach a GitHub Action.  The
+# maintainer downloads files by hand and checks them with
+# tools/shares/check.py before using them.
+name: Share usage data
+description: Post the file /manapool share made, to help tune model weights for everyone.
+title: "Data: "
+labels: ["data-share"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Everything on this page is **public**, under your GitHub account.  Treat anything posted here as permanent.
+
+        Work account?  Check that your employer allows sharing usage numbers.
+
+        The file holds tokens per model and meter points for each 5-hour window, by week.  No times of day, project names, file paths or conversation text.  Open it and read it before you attach it.
+  - type: dropdown
+    id: plan
+    attributes:
+      label: Plan
+      options:
+        # The plans with Claude Code (claude.com/pricing, 2026-12-02).
+        # Free has no Claude Code.  Max 5x and Max 20x are now Max and Ultra.
+        - Pro
+        - Max
+        - Ultra
+        - Team
+        - Enterprise
+    validations:
+      required: true
+  - type: dropdown
+    id: plan-changed
+    attributes:
+      label: Plan changed during this data
+      options:
+        - "No"
+        - "Yes"
+    validations:
+      required: true
+  - type: textarea
+    id: file
+    attributes:
+      label: File
+      description: Drag manapool-share.json here (from ~/Documents/Mana Pool).
+    validations:
+      required: true
+  - type: checkboxes
+    id: consent
+    attributes:
+      label: Before posting
+      options:
+        - label: I opened the file and I'm fine with it being public.
+          required: true
+        - label: The data can be used and republished under CC0 (public domain).
+          required: true
