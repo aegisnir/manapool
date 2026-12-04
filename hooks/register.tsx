@@ -12,7 +12,7 @@ import { manualText } from './manual.js'
 
 // The side pane's id.
 const PANE = 'manapool'
-const BUILD = '2026-12-03.2' // bump on each edit: the store's `loaded` key shows which build is running
+const BUILD = '2026-12-03.3' // bump on each edit: the store's `loaded` key shows which build is running
 const view = atom({ plugin: 'manapool', key: 'view' } as const, null, { shape: 'view-3' })
 const mode = atom({ plugin: 'manapool', key: 'mode' } as const, 'full', { shape: 'mode-3' })
 const lastReply = atom({ plugin: 'manapool', key: 'lastReply' } as const, null, { shape: 'last-3' })
@@ -647,7 +647,9 @@ export const register: Register = on => {
       if (r.exitCode !== 0) return { text: `Export failed: ${r.stderr.slice(-300)}` }
       let path = '~/Documents/Mana Pool/manapool-ledger.csv'
       try { path = JSON.parse(r.stdout).exported ?? path } catch { /* keep the short form */ }
-      return { text: `Ledger written: ${path} (${ledger.length} windows).` }
+      // The path sits in backticks (shown as code): a reply is drawn as
+      // markdown, which would otherwise eat a Windows path's backslashes.
+      return { text: `Ledger written: \`${path}\` (${ledger.length} windows).` }
     }
     // /manapool share: writes a file the user may choose to post publicly.
     // Nothing is sent: the user reads the file, then attaches it to the
@@ -668,7 +670,7 @@ export const register: Register = on => {
       const weeks = out.first === out.last ? `week ${out.first}` : `weeks ${out.first} to ${out.last}`
       return {
         text: [
-          `Saved ${out.windows} windows (${weeks}) to ${out.shared ?? SHARE_PATH}`,
+          `Saved ${out.windows} windows (${weeks}) to \`${out.shared ?? SHARE_PATH}\``,  // backticks: see export above
           'Contains: tokens per model and meter points for each 5-hour window, by week.',
           'Not included: times of day, project names, file paths, conversation text.',
           'Nothing was sent.',

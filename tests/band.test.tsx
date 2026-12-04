@@ -502,6 +502,40 @@ for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) {
 }
 
 
+// The phone app and VS Code each have their own rules for what a mod may
+// draw.  The Full band with every row filled, the manual and the History
+// pane must come out on both: a tree a surface refuses shows nothing there.
+// This checks those rules, not how it looks on a real phone.
+for (const surface of ['vscode', 'mobile'] as const) {
+  const pane = (requestId: string, title: string) => ({ plugin: 'manapool', component: 'Pane', requestId, surface,
+    props: { title, isFocused: false, bodyColumns: 60, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} } }) as any
+  test(`${surface}: the Full band draws with every row filled`, async ($, on) => {
+    seed(on, viewOf(12, 30, { check: CHECK, session: SESSION }))
+    const ui = await $.ui.mount({ plugin: 'manapool', component: 'AbovePrompt', surface, props: { bodyColumns: 120, hasSurvey: false } } as any)
+    const all = JSON.stringify(await ui.findAll({} as any))
+    for (const row of ['Mana Pool', 'Last turn', 'Context', 'Cache', 'Other models']) expect(all).toContain(row)
+    await ui.unmount()
+  })
+  test(`${surface}: the manual pane draws`, async ($, on) => {
+    seed(on, viewOf(12, 30, { check: CHECK, session: SESSION }))
+    on('store.get', () => ({ value: [] }))
+    const ui = await $.ui.mount(pane('manapool', 'Mana Pool'))
+    const all = JSON.stringify(await ui.findAll({} as any))
+    expect(all).toContain('# Mana Pool: user manual')
+    expect(all).toContain('/manapool share')
+    await ui.unmount()
+  })
+  test(`${surface}: the History pane draws`, async ($, on) => {
+    seedState(on, { hist: ['hist-1', viewOf(12, 30, { check: CHECK, session: SESSION })], range: ['range-1', 7] })
+    on('store.get', () => ({ value: [] }))
+    const ui = await $.ui.mount(pane('manapool-history', 'Mana Pool History'))
+    const all = JSON.stringify(await ui.findAll({} as any))
+    for (const part of ['History', 'Theme', '7D', '30D', '90D']) expect(all).toContain(part)
+    await ui.unmount()
+  })
+}
+
+
 // Safety net for the register.tsx split (2026-12-01).  Colours live in one
 // file and are read by others; these prove a chosen look still reaches both
 // the band and the History pane, and that the manual and /manapool reply
@@ -862,7 +896,8 @@ test('/manapool share writes the file and says nothing was sent', async ($, on) 
   await wait(300)
   const r: any = await ($ as any).command.run({ command: 'manapool', args: 'share' })
   const text = String(r?.text)
-  expect(text).toMatch(/^Saved 87 windows \(weeks 2026-W45 to 2026-W49\) to .*manapool-share\.json$/m)
+  // The path is in backticks, so markdown leaves a Windows path's backslashes alone.
+  expect(text).toMatch(/^Saved 87 windows \(weeks 2026-W45 to 2026-W49\) to `.*manapool-share\.json`$/m)
   expect(text).toMatch(/^Nothing was sent\.$/m)
   // The form is a markdown link, so the reply draws it coloured and clickable.
   expect(text).toContain('[Share usage data](https://github.com/aegisnir/manapool/issues/new?template=share.yml) form on GitHub.')

@@ -1292,6 +1292,21 @@ check("share: window keys", sorted(w1), ["elsewhere", "models", "n", "orule", "p
 check("share: ISO week, not a date", w1.get("week"), "2026-W47")
 check("share: model keys from the price table", sorted(w1.get("models", {})), ["haiku-5.5-long", "opus-5.5", "opus-5.5-fast", "other"])
 check("share: tokens as input, output, 1h write, 5m write, read", w1.get("models", {}).get("opus-5.5"), [100, 200, 250, 50, 400])
+# The command passes "~/Documents/Mana Pool/...", not a full path.  On every
+# system "~" must become the home folder (Windows finds it from USERPROFILE),
+# missing folders are made, and the path handed back is in the system's own
+# form (backslashes on Windows), since the reply shows it to the user.
+home_t = tempfile.mkdtemp()
+for flag_t, name_t, key_t in (("--share", "manapool-share.json", "shared"), ("--export", "manapool-ledger.csv", "exported")):
+    want_t = os.path.join(home_t, "Documents", "Mana Pool", name_t)
+    res_t = subprocess.run([sys.executable, "-I", SCAN, f"{flag_t}=~/Documents/Mana Pool/{name_t}"],
+                           input=json.dumps({"ledger": [secret_row], "meta": meta}),
+                           capture_output=True, text=True, env=env_home(home_t))
+    try:
+        got_t = json.loads(res_t.stdout).get(key_t, "")
+    except ValueError:
+        got_t = res_t.stderr[-200:]
+    check(f"{flag_t}: ~ is the home folder, the file lands in Documents/Mana Pool", (os.path.isfile(want_t), got_t), (True, want_t))
 # The maintainer's checker accepts what the scanner writes...
 CHECKER = os.path.join(os.path.dirname(os.path.abspath(SCAN_FILE)), "..", "tools", "shares", "check.py")
 def checker(raw):

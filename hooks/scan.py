@@ -122,10 +122,12 @@ for a in sys.argv[1:]:
         backfill = True
     elif a.startswith("--claim="):
         claim = a.split("=", 1)[1]
+    # normpath: the path is shown back to the user, so it is put in the
+    # system's own form.  Without it Windows shows C:\Users\x/Documents/...
     elif a.startswith("--export="):
-        export = os.path.expanduser(a.split("=", 1)[1])
+        export = os.path.normpath(os.path.expanduser(a.split("=", 1)[1]))
     elif a.startswith("--share="):
-        share = os.path.expanduser(a.split("=", 1)[1])
+        share = os.path.normpath(os.path.expanduser(a.split("=", 1)[1]))
     else:
         starts.append(float(a))
 if not now:

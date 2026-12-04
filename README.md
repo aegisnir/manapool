@@ -74,6 +74,7 @@ Plus:
 - `/manapool` opens the manual and prints the key numbers as text, for places that can't draw the band (a phone, for example).
 - `/manapool export` saves the window log to `~/Documents/Mana Pool/manapool-ledger.csv`.
 - `/manapool share` saves a file you can choose to post, to help tune model weights for everyone.  See [Privacy](#privacy).
+- Both files are saved on the computer the session runs on, also when the command is sent from the phone app.
 - `/manapool test-notify` sends a test notification.
 - `/manapool close` closes the manual and History panes.  `/manapool mini` or `/manapool full` sets the band's size.
 - `/manapool theme` lists the nine colours; `/manapool theme ruby` picks one, as does the Theme menu in the History pane.
