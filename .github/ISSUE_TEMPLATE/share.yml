@@ -15,7 +15,7 @@ body:
 
         Work account?  Check that your employer allows sharing usage numbers.
 
-        The file holds tokens per model and meter points for each 5-hour window, by week.  No times of day, project names, file paths or conversation text.  Open it and read it before you attach it.
+        The file holds tokens per model and meter points for each 5-hour window, by week.  No times of day, project names, file paths or conversation text.  Open it and read it before you add it below: dropping a file uploads it to GitHub at once, before you press Create.
   - type: dropdown
     id: plan
     attributes:
@@ -39,19 +39,22 @@ body:
         - "Yes"
     validations:
       required: true
-  - type: textarea
-    id: file
-    attributes:
-      label: File
-      description: Drag manapool-share.json here (from ~/Documents/Mana Pool).
-    validations:
-      required: true
+  # The tick boxes come before the File box on purpose.  GitHub uploads a
+  # dropped file at once, before Create is pressed, and anyone with its
+  # address can open it.  So the reader agrees first, then drops the file.
   - type: checkboxes
     id: consent
     attributes:
-      label: Before posting
+      label: Before adding the file
       options:
         - label: I opened the file and I'm fine with it being public.
           required: true
         - label: The data can be used and republished under CC0 (public domain).
           required: true
+  - type: textarea
+    id: file
+    attributes:
+      label: File
+      description: Drag manapool-share.json here (from Documents/Mana Pool).  Dropping it uploads it to GitHub at once, before you press Create.
+    validations:
+      required: true
