@@ -15,7 +15,7 @@ body:
 
         Work account?  Check that your employer allows sharing usage numbers.
 
-        The file holds tokens per model and meter points for each 5-hour window, by week.  No times of day, project names, file paths or conversation text.  Open it and read it before you add it below: dropping a file uploads it to GitHub at once, before you press Create.
+        The file holds tokens per model and meter points for each 5-hour window, by week.  No times of day, project names, file paths or conversation text.  Open it and read it before you add it below: GitHub uploads a dropped file at once, before you press Create (the File box says how).
   - type: dropdown
     id: plan
     attributes:
@@ -55,6 +55,12 @@ body:
     id: file
     attributes:
       label: File
-      description: Drag manapool-share.json here (from Documents/Mana Pool).  Dropping it uploads it to GitHub at once, before you press Create.
+      # The upload timing is GitHub's, the same on every issue page.  A form
+      # cannot switch it off or hold the file back until Create, so the text
+      # says what happens and when.
+      description: |
+        Drag `manapool-share.json` here (from Documents/Mana Pool).
+
+        Note: GitHub uploads the file as soon as you drop it, not when you press Create.  Attachments work like that on every GitHub issue and I can't turn it off.  Create just posts the link here.  If you close the page instead, the file stays on GitHub but nothing links to it.
     validations:
       required: true
