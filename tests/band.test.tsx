@@ -5,6 +5,7 @@
 import { expect, test } from 'claude-code/testing'
 import type { Mounted } from 'claude-code/testing'
 import { lookFromScene, lookOf, mixV, paint, setLook, swatchSvg } from '../hooks/look.js'
+import { historyReply } from '../hooks/numbers.js'
 
 const NOW = Date.now()
 const iso = (ms: number) => new Date(ms).toISOString()
@@ -906,6 +907,14 @@ test('/manapool share writes the file and says nothing was sent', async ($, on) 
   const sent = JSON.parse(stdin)
   expect(sent.meta).toEqual({ manapool: '9.9.9', claudeCode: '2.1.333', weights: { fable: 2.5, opus: 1 } })
   expect(sent.ledger).toEqual([{ kind: 'five_hour', start: 1 }])
+})
+
+// Sent from the phone app (over Remote Control), /manapool history must not
+// claim a pane the phone never shows: it says where the pane opened.
+test('/manapool history from a phone says where it opened', () => {
+  expect(historyReply('bridge')).toBe('History opened on the remote computer.  This app may not show it.')
+  expect(historyReply('composer')).toBe('History opened.')
+  expect(historyReply(undefined)).toBe('History opened.')
 })
 
 // The words /manapool takes show dim after its name while it's typed, as

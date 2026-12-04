@@ -140,7 +140,7 @@ export const TILE = 'var(--tile)'  // a tile inside the tiles card, one step up
 // dataviz validator (colour-blind dE >= 10.8, normal vision dE >= 20).
 // Light (0.9.0, "set B"): colour-blind worst dE 12.9, normal vision 17.1 on
 // the Amethyst light card, Other included.  Accepted: Fable's gold is lighter
-// than the validator's band (0.82; Ben read it fine), and Sonnet, Fable and
+// than the validator's band (0.82; it read fine by eye), and Sonnet, Fable and
 // Haiku are under 3:1 on the light card, so legends and tooltips name them.
 const MODEL_DUO: Record<string, [string, string]> = {
   opus: ['#8d7cd5', '#826dd2'], sonnet: ['#a8ceff', '#81b4f6'], fable: ['#eac75e', '#eabf31'],

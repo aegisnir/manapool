@@ -40,7 +40,7 @@ A band above the prompt, in two sizes (Full and Mini):
 
 ![The band in Full size, with every row showing](docs/screenshots/full-band.png)
 
-In the desktop app, Full looks best with **Settings → Claude Code → Transcript width** set to **Wide**.
+In the desktop app, Full looks best with **Settings → Appearance → Transcript width** set to **Wide**.
 
 | Row | Shows |
 |-----|-------|
@@ -102,7 +102,7 @@ Install the Mana Pool plugin (github.com/aegisnir/manapool) with auto-update on:
 1. Run: claude plugin marketplace add aegisnir/claude-plugins
 2. Run: claude plugin install manapool@aegisnir-plugins
 3. In my user settings.json, add "autoUpdate": true to the aegisnir-plugins entry under extraKnownMarketplaces.
-Then tell me to run /reload-plugins.  If this is the Claude desktop app, also tell me to set Settings → Claude Code → Transcript width to Wide.
+Then tell me to run /reload-plugins.  If this is the Claude desktop app, also tell me to set Settings → Appearance → Transcript width to Wide.
 ```
 
 ### Install it yourself

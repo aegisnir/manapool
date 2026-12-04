@@ -2,7 +2,7 @@ import { atom, read, update } from 'claude-code'
 import type { Register } from 'claude-code'
 
 import type { Check, LedgerRow, Sample, Session, View, Win } from '../types'
-import { CMD, KEEP_SESSION_MS, MAX_LEDGER, MAX_SESSIONS, NO_TOKENS, SPAN, TTL_MS, WALL_MS, cap, clock, derive, dur, esc, fmt, pctTxt, summaryText } from './numbers.js'
+import { CMD, KEEP_SESSION_MS, MAX_LEDGER, MAX_SESSIONS, NO_TOKENS, SPAN, TTL_MS, WALL_MS, cap, clock, derive, dur, esc, fmt, historyReply, pctTxt, summaryText } from './numbers.js'
 import type { Pill } from './numbers.js'
 import { DEFAULT_LOOK, HIST, INK, LOOKS, LOOK_NAMES, LVL, LVL_KEY, ME, SEP, SPIN_SVG, SURFACE, SWITCH_ON, darkOf, switchSvg, hexOk, lookFromScene, lookOf, mix, palette, setLook, shiftEnd, shiftStart, swatchSvg, tipOk, toLook, toneKey } from './look.js'
 import type { LookName } from './look.js'
@@ -12,7 +12,7 @@ import { manualText } from './manual.js'
 
 // The side pane's id.
 const PANE = 'manapool'
-const BUILD = '2026-12-03.3' // bump on each edit: the store's `loaded` key shows which build is running
+const BUILD = '2026-12-03.7' // bump on each edit: the store's `loaded` key shows which build is running
 const view = atom({ plugin: 'manapool', key: 'view' } as const, null, { shape: 'view-3' })
 const mode = atom({ plugin: 'manapool', key: 'mode' } as const, 'full', { shape: 'mode-3' })
 const lastReply = atom({ plugin: 'manapool', key: 'lastReply' } as const, null, { shape: 'last-3' })
@@ -722,7 +722,7 @@ export const register: Register = on => {
     }
     if (arg === 'history') {
       await $.ui.open({ id: HPANE, title: 'Mana Pool History' })
-      return { text: 'History opened.' }
+      return { text: historyReply(e.origin?.kind) }
     }
     if (arg === 'test-notify') {
       const how = ioRef ? await wallNotify(ioRef, 'Test from Mana Pool.') : 'not ready'

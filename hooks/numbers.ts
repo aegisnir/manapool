@@ -7,6 +7,14 @@ import type { LedgerRow, Sample, Session, Turn, View, Win } from '../types'
 // The slash command.
 export const CMD = 'manapool'
 
+// What /manapool history answers.  The pane opens on the computer the session
+// runs on.  A command sent over Remote Control (origin `bridge`: the phone app
+// or the web) may come from an app that shows no panes: the iPhone app showed
+// none when checked on 2026-12-03, yet the reply said "History opened."  So
+// from there the reply says where it opened, and doesn't claim it shows.
+export const historyReply = (origin: string | undefined) =>
+  origin === 'bridge' ? 'History opened on the remote computer.  This app may not show it.' : 'History opened.'
+
 // Window lengths in seconds.  Named windows are always there; a kind read
 // from data may not be, so a lookup by name can be undefined.
 type ByKind = { readonly five_hour: number; readonly seven_day: number; readonly [kind: string]: number | undefined }

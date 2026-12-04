@@ -400,8 +400,7 @@ if export:
 # itself.  Left out on purpose: every time of day (window start, end and
 # reset times give away working hours and time zone), project names, paths,
 # session and message ids, raw model ids (a custom or gateway model name can
-# say who someone works for).  Design and privacy review: the vault note
-# "Mana Pool Share Design 2026-12-02".
+# say who someone works for).
 # ---------------------------------------------------------------------------
 SHARE_FORMAT = 1
 VERSION_RE = re.compile(r"^\d{1,4}(\.\d{1,4}){0,3}$")
