@@ -6,6 +6,7 @@ import { expect, test } from 'claude-code/testing'
 import type { Mounted } from 'claude-code/testing'
 import { lookFromScene, lookOf, mixV, paint, setLook, swatchSvg } from '../hooks/look.js'
 import { historyReply } from '../hooks/numbers.js'
+import { dataStatus } from '../hooks/manual.js'
 
 const NOW = Date.now()
 const iso = (ms: number) => new Date(ms).toISOString()
@@ -861,6 +862,82 @@ test('the manual shows the model weights measured on windows', async ($, on) => 
   expect(all).toContain('1% of 5H ≈ **$1.92** of Opus work at API prices (958k units; 90% range 936k to 980k).')
   expect(all).toContain('82 windows measured.')
   await ui.unmount()
+})
+
+// Data status: the accuracy check from scan.py plus what the numbers rest on.
+const SEC = Math.floor(NOW / 1000)
+const STATUS_SAMPLES = [
+  { at: SEC - 30 * 86400, kind: 'five_hour', pct: 3 },
+  { at: SEC - 120, kind: 'five_hour', pct: 4 },
+  { at: SEC - 600, kind: 'seven_day', pct: 41 },
+]
+const statusFit = (score: Record<string, unknown>) => ({
+  source: 'fit-windows', ticks: 20, K: [1, 1, 1, 1], windows: 101, anchor: 'opus', kept: 2420,
+  MM: { mythos: 2.5, fable: 2.4, opus: 1, sonnet: 1.5, haiku: 1 }, model_windows: {},
+  span: [SEC - 33 * 86400, SEC - 3600], score,
+})
+
+test('the manual shows Data status with the accuracy check', async ($, on) => {
+  const fit = statusFit({ level: 'high', n: 30, need: 10, of: 30, miss: 0.0688, list: 0.3253, better: 28 })
+  const history = { full: true, from: '2026-09-08', days: { '2026-11-01': { m: {}, p: {}, h: [], r: 0, n: 0 }, '2026-12-08': { m: {}, p: {}, h: [], r: 0, n: 0 } } }
+  seed(on, viewOf(12, 30, { check: CHECK, session: SESSION, fit, samples: STATUS_SAMPLES, history, unpriced: { 'claude-mythos-preview': 12 } }))
+  on('store.get', () => ({ value: [] }))
+  const ui = await $.ui.mount({ plugin: 'manapool', component: 'Pane', requestId: 'manapool', surface: 'desktop',
+    props: { title: 'Mana Pool', isFocused: false, bodyColumns: 60, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} } } as any)
+  const all = JSON.stringify(await ui.findAll({} as any))
+  expect(all).toContain('## Data status')
+  expect(all).toContain('| Accuracy | **High** |')
+  expect(all).toContain('| Average miss | 6.9% |')
+  expect(all).toContain('| Without weights | 32.5% |')
+  expect(all).toContain('| Better in | 28 of 30 windows |')
+  expect(all).toMatch(/\| Last reading \| (Today|\w{3} \d+) at \d+:\d\d [AP]M \(2m ago\) \|/)
+  expect(all).toMatch(/\| Weights from \| 101 windows, \w{3} \d+ to \w{3} \d+ \|/)
+  expect(all).toContain('| History | Sep 8 to Dec 8 |')
+  expect(all).toContain('| Unpriced models | claude-mythos-preview, 12 calls (last 29 days) |')
+  // listed once, in Data status: the old "Not priced" line is gone
+  expect(all).not.toContain('**Not priced:**')
+  // Data status sits just before the weights it vouches for
+  expect(all.indexOf('## Data status')).toBeLessThan(all.indexOf('## Model cost on this meter'))
+  await ui.unmount()
+})
+
+test('Data status: learning, same as list, low and no 5H meter', () => {
+  const base = viewOf(12, 30, { samples: STATUS_SAMPLES }) as any
+  const at = (score: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
+    dataStatus({ ...base, fit: statusFit(score), ...extra }, NOW).join('\n')
+  // too few windows scored: no figures yet
+  const learning = at({ level: 'learning', n: 4, need: 10, of: 30, miss: 0.08, list: 0.3, better: 3 })
+  expect(learning).toContain('| Accuracy | **Learning** (4 of 10 windows) |')
+  expect(learning).not.toContain('Average miss')
+  // every weight 1.0x: one forecast, so one figure and no comparison
+  const list = at({ level: 'list', n: 30, need: 10, of: 30, miss: 0.074, list: 0.074, better: 0 })
+  expect(list).toContain('| Accuracy | **Same as list prices** (one model) |')
+  expect(list).toContain('| Average miss | 7.4% |')
+  expect(list).not.toContain('Without weights')
+  // weights no better than list prices: said plainly
+  const low = at({ level: 'low', n: 30, need: 10, of: 30, miss: 0.142, list: 0.129, better: 11 })
+  expect(low).toContain('| Accuracy | **Low** |')
+  expect(low).toContain('| Better in | 11 of 30 windows |')
+  expect(low).toContain('| Unpriced models | None (last 29 days) |')
+  // only 7D readings: no 5H meter, so no weights and no accuracy check
+  const none = at({ level: 'none', n: 0, need: 10, of: 30 }, { samples: [{ at: SEC - 120, kind: 'seven_day', pct: 41 }] })
+  expect(none).toContain('| Accuracy | **No 5H meter** |')
+  expect(none).toMatch(/\| Last reading \| .* \(7D, 2m ago\) \|/)
+  expect(none).toContain('(7D only)')
+  expect(none).toContain('| Weights from | Needs 5H readings |')
+  expect(none).not.toContain('Average miss: the last')
+  // no readings at all yet: a fresh install as scan.py reports it, and an older scan with no score
+  for (const fit of [{ score: { level: 'learning', n: 0, need: 10, of: 30 } }, undefined]) {
+    const fresh = dataStatus({ ...base, samples: [], fit } as any, NOW).join('\n')
+    expect(fresh).toContain('| Accuracy | **Learning** (0 of 10 windows) |')
+    expect(fresh).toContain('| Last reading | None yet |')
+    expect(fresh).toContain('| Weights from | None yet |')
+  }
+  // the quick-start view holds only the current windows' readings: all 7D
+  // right after a 5H reset, which must not read as "no 5H meter"
+  const reset = at({ level: 'high', n: 30, need: 10, of: 30, miss: 0.07, list: 0.3, better: 28 }, { samples: [{ at: SEC - 120, kind: 'seven_day', pct: 41 }] })
+  expect(reset).toContain('| Accuracy | **High** |')
+  expect(reset).not.toContain('7D only')
 })
 
 // /manapool share: the mod passes the ledger and its own versions to scan.py
