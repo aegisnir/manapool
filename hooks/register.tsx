@@ -9,7 +9,7 @@ import type { LookName } from './look.js'
 import { historyView } from './history.js'
 import type { Chart, HistRange } from './history.js'
 import { manualText } from './manual.js'
-import { bandRow, creditsCommand, dueReminders, loadExtras, pruneExtras, resetsCommand, seenUse, useOne, useText } from './extras.js'
+import { applyUse, bandRow, creditsCommand, dueReminders, loadExtras, pruneExtras, resetsCommand, seenUse, useText } from './extras.js'
 
 // The side pane's id.
 const PANE = 'manapool'
@@ -305,9 +305,10 @@ export const register: Register = on => {
     if (v.extras) {
       for (const r of dueReminders(v.extras, now, d.w7 ? d.est(d.w7) : undefined)) {
         if (remindSent.has(r.name + r.value)) continue
-        remindSent.add(r.name + r.value)
         const won = await io.scan([`--claim=${r.name}|${r.value}`], '{}', 15000)
-          .then(x => x.exitCode === 0 && JSON.parse(x.stdout).claimed === true).catch(() => false)
+          .then(x => (x.exitCode === 0 ? JSON.parse(x.stdout).claimed === true : null)).catch(() => null)
+        if (won === null) continue  // no answer (timeout, error): ask again next refresh
+        remindSent.add(r.name + r.value)
         if (!won) continue
         io.toast(r.text)
         await wallNotify(io, r.text)
@@ -473,8 +474,11 @@ export const register: Register = on => {
         const won = await io.scan([`--claim=resetUsed|${use.at}`], '{}', 15000)
           .then(r => r.exitCode === 0 && JSON.parse(r.stdout).claimed === true).catch(() => false)
         if (won) {
-          extras = { ...(useOne(extras, use.type) ?? extras), used: use }
-          io.toast(useText(use, extras, nowMs))
+          // read the list again: a /manapool resets typed during the claim is kept
+          extras = pruneExtras(loadExtras(await io.get('extras').catch(() => xRaw)), nowMs)
+          const r = applyUse(extras, use)
+          extras = r.next
+          if (r.told) io.toast(useText(use, extras, nowMs))
         }
       }
       if (JSON.stringify(extras) !== JSON.stringify(loadExtras(xRaw))) await save(io, 'extras', extras, nowMs)
@@ -759,7 +763,7 @@ export const register: Register = on => {
       const x = pruneExtras(loadExtras(await $.store.get('extras').catch(() => undefined)), now)
       const r = mx[1]!.toLowerCase() === 'resets' ? resetsCommand(mx[2]!, x, now) : creditsCommand(mx[2]!, x, now)
       if (r.next) {
-        await $.store.set('extras', r.next as any)
+        try { await $.store.set('extras', r.next as any) } catch { return { text: 'Not saved: Mana Pool storage is full.' } }
         await update($, view, v => (v ? { ...v, extras: r.next } : v) as any).catch(() => undefined)
       }
       return { text: r.text }

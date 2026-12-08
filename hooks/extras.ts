@@ -32,7 +32,10 @@ export const loadExtras = (raw: unknown): Extras => {
     && typeof e.id === 'number' && (e.kind === 'reset' || e.kind === 'credit') && Number.isFinite(e.expires)
     && (e.kind === 'credit' || ((e.type === 'full' || e.type === 'fable') && typeof e.count === 'number' && e.count > 0)))
   const u = r.used
-  const used = u && typeof u.at === 'number' && (u.type === 'full' || u.type === 'fable') ? u : undefined
+  const t = u?.took
+  const took = t && typeof t.id === 'number' && (t.type === 'full' || t.type === 'fable') && Number.isFinite(t.expires) ? t : undefined
+  const used = u && typeof u.at === 'number' && (u.type === 'full' || u.type === 'fable') && typeof u.kind === 'string'
+    && Number.isFinite(u.from) && Number.isFinite(u.to) ? { ...u, took } : undefined
   return { list: list.slice(0, MAX_ITEMS), used }
 }
 
@@ -135,12 +138,44 @@ export const resetsCommand = (args: string, x: Extras, now: number): { text: str
 
 // Counts one reset of `type` down: the one that expires first, as claude.ai's
 // own button does.  No type, or none of it listed: the first of any type.
-export const useOne = (x: Extras, type?: ResetUse['type']): Extras | null => {
+// `took` is the one counted down (null: none listed).
+const takeOne = (x: Extras, type?: ResetUse['type']): { next: Extras; took: ResetUse['took'] } => {
   const R = resets(x)
   const e = R.find(o => !type || o.type === type) ?? (type ? undefined : R[0])
-  if (!e) return null
+  if (!e) return { next: x, took: undefined }
   const list = x.list.map(o => (o.id === e.id ? { ...o, count: (o.count ?? 1) - 1 } : o)).filter(o => o.kind !== 'reset' || (o.count ?? 0) > 0)
-  return { ...x, list }
+  return { next: { ...x, list }, took: { id: e.id, type: e.type!, expires: e.expires } }
+}
+export const useOne = (x: Extras, type?: ResetUse['type']): Extras | null => {
+  const r = takeOne(x, type)
+  return r.took ? r.next : null
+}
+
+// Puts a counted-down reset back (its line returns if it had reached 0).
+const giveBack = (x: Extras, t: NonNullable<ResetUse['took']>): Extras => {
+  const e = x.list.find(o => o.id === t.id && o.kind === 'reset' && o.expires === t.expires)
+  if (e) return { ...x, list: x.list.map(o => (o === e ? { ...o, count: (o.count ?? 0) + 1 } : o)) }
+  const id = x.list.some(o => o.id === t.id) ? nextId(x) : t.id
+  return { ...x, list: [...x.list, { id, kind: 'reset', type: t.type, count: 1, expires: t.expires }] }
+}
+
+// A use seen on the meter, counted against the list.  The same use can be
+// seen twice: 5H and 7D marked in different scans.  A second mark within 15
+// minutes of the first is that same use, never a second reset: a 7D mark
+// re-types it (Full or Fable), giving back the wrong one counted down; a
+// 5H-only mark after a 7D one changes nothing (7D tells the type apart).
+// told: whether the user should hear about it.
+const SAME_USE_S = 900
+export const applyUse = (x: Extras, use: ResetUse): { next: Extras; told: boolean } => {
+  const prev = x.used
+  if (prev && use.at > prev.at && use.at - prev.at <= SAME_USE_S) {
+    const keep = use.kind === 'five_hour' && prev.kind === 'seven_day'
+    if (keep || prev.type === use.type) return { next: { ...x, used: { ...(keep ? prev : use), at: use.at, took: prev.took } }, told: false }
+    const r = takeOne(prev.took ? giveBack(x, prev.took) : x, use.type)
+    return { next: { ...r.next, used: { ...use, took: r.took } }, told: true }
+  }
+  const r = takeOne(x, use.type)
+  return { next: { ...r.next, used: { ...use, took: r.took } }, told: true }
 }
 
 const leftText = (x: Extras, now: number) => {

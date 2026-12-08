@@ -6,7 +6,7 @@ import { expect, test } from 'claude-code/testing'
 import type { Mounted } from 'claude-code/testing'
 import { lookFromScene, lookOf, mixV, paint, setLook, swatchSvg } from '../hooks/look.js'
 import { historyReply, sinceReset } from '../hooks/numbers.js'
-import { bandRow, creditsCommand, dueReminders, loadExtras, parseWhen, resetsCommand, seenUse, useOne } from '../hooks/extras.js'
+import { applyUse, bandRow, creditsCommand, dueReminders, loadExtras, parseWhen, resetsCommand, seenUse, useOne } from '../hooks/extras.js'
 
 const NOW = Date.now()
 const iso = (ms: number) => new Date(ms).toISOString()
@@ -1116,6 +1116,30 @@ test('extras: a reset seen on the meter is told apart as Full or Fable', () => {
   expect(seenUse([{ at: 1000, kind: 'five_hour', pct: 0, resetsAt: 'old', rs: 70 }] as any, wins, none)).toBe(null)
 })
 
+test('extras: one use seen in two scans counts one reset, of the right type', () => {
+  // Full x2 and Fable x1 banked, as on the Usage page
+  const x = loadExtras({ list: [
+    { id: 1, kind: 'reset', type: 'full', count: 2, expires: at(10, 17) },
+    { id: 2, kind: 'reset', type: 'fable', count: 1, expires: new Date(2027, 2, 9, 2, 59).getTime() },
+  ] })
+  const left = (e: any) => e.list.map((o: any) => `${o.type}${o.count}`).join(' ')
+  // the 5H mark first (5H only, a Fable banked: read as Fable) ...
+  const a = applyUse(x, { at: 1000, type: 'fable', kind: 'five_hour', from: 70, to: 0 })
+  expect(left(a.next)).toBe('full2')
+  // ... then the 7D mark, 10 minutes later, says Full: the Fable comes back
+  const b = applyUse(a.next, { at: 1600, type: 'full', kind: 'seven_day', from: 80, to: 1 })
+  expect(b.told).toBe(true)
+  expect(left(b.next)).toBe('full1 fable1')
+  // the other order: 7D first says Full, a later 5H-only mark changes nothing
+  const c = applyUse(x, { at: 1000, type: 'full', kind: 'seven_day', from: 80, to: 1 })
+  const d = applyUse(c.next, { at: 1300, type: 'fable', kind: 'five_hour', from: 70, to: 0 })
+  expect(d.told).toBe(false)
+  expect(left(d.next)).toBe('full1 fable1')
+  expect(d.next.used).toMatchObject({ at: 1300, type: 'full', kind: 'seven_day' })
+  // a second use an hour later is a second reset
+  expect(left(applyUse(c.next, { at: 1000 + 3600, type: 'full', kind: 'seven_day', from: 50, to: 0 }).next)).toBe('fable1')
+})
+
 test('a reset seen on the meter counts one down, once across sessions', async ($, on) => {
   const ra5 = iso(NOW + 2 * 3600e3), ra7 = iso(NOW + 3 * 86400e3), s = Math.floor(NOW / 1000)
   const smp = [
@@ -1188,4 +1212,63 @@ test('/manapool resets add saves the reset', async ($, on) => {
   expect(saved[0]?.list).toEqual([{ id: 1, kind: 'reset', type: 'full', count: 2, expires: at(10, 17) }])
   const l: any = await ($ as any).command.run({ command: 'manapool', args: 'credits' })
   expect(String(l?.text)).toMatch(/^Credits\nNone\./)
+})
+
+test('a reset expiring in 2 days sends one reminder, claimed across sessions', async ($, on) => {
+  const ra5 = iso(NOW + 2 * 3600e3), exp = NOW + 2 * DY
+  const claims: string[] = [], toasts: string[] = [], notes: string[] = []
+  on('process.run', (_: unknown, e: any) => {
+    const argv = [...(e.argv ?? [])] as string[]
+    const c = argv.find(a => a.startsWith('--claim='))
+    if (c) claims.push(c)
+    const out = argv.includes('-c') ? '3' : c ? JSON.stringify({ claimed: true }) : JSON.stringify({ _samples: [], _check: null })
+    return { value: { exitCode: 0, stdout: out, stderr: '' } } as any
+  })
+  on('command.register', () => ({ value: { command: 'manapool' } }))
+  on('session.start', (_: unknown, e: any) => ({ cwd: e.cwd }))
+  on('session.id', () => ({ value: 'test-session' }))
+  on('session.usage', () => ({ value: { rateLimits: [{ kind: 'five_hour', percentUsed: 12, resetsAt: ra5 }] } }) as any)
+  on('session.model', () => ({ value: 'claude-sonnet-5-5' }))
+  on('fs.read', () => ({ value: '{"version":"0.0.0"}' }))
+  on('store.get', (_: unknown, e: any) => ({ value: e?.key === 'extras'
+    ? { list: [{ id: 1, kind: 'reset', type: 'full', count: 2, expires: exp }] } : undefined }))
+  on('store.set', () => ({ value: undefined }))
+  on('store.keys', () => ({ value: [] }))
+  on('store.delete', () => ({ value: undefined }))
+  on('ui.toast', (_: unknown, e: any) => { toasts.push(JSON.stringify(e)); return { value: undefined } })
+  on('ui.notify', (_: unknown, e: any) => { notes.push(JSON.stringify(e)); return { value: { isSent: true, channel: 'test' } } })
+  on('clock.now', () => ({ value: NOW }))
+  on('clock.sleep', () => ({ value: undefined }))
+  on('clock.every', () => ({ value: undefined }))
+  on('state.set', () => ({ value: { isSet: true, version: 2 } }))
+  seed(on, viewOf(12, 30))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true } as any)
+  await wait(400)
+  expect(claims).toContain(`--claim=extra-1|${exp}@3d`)
+  expect(toasts.some(t => /Full resets \(2\) expire/.test(t))).toBe(true)
+  expect(notes.some(t => /Full resets \(2\) expire/.test(t))).toBe(true)
+})
+
+test('the manual lists the resets and credits with what a reset gives back', async ($, on) => {
+  seed(on, viewOf(12, 30, { check: CHECK, session: SESSION, extras: { list: [
+    { id: 1, kind: 'reset', type: 'full', count: 2, expires: NOW + 2 * DY },
+    { id: 2, kind: 'credit', amount: 500, every: 'week', name: 'Claude Duet', expires: NOW + 30 * DY },
+  ] } }))
+  on('store.get', () => ({ value: [] }))
+  const ui = await $.ui.mount({ plugin: 'manapool', component: 'Pane', requestId: 'manapool', surface: 'desktop',
+    props: { title: 'Mana Pool', isFocused: false, bodyColumns: 60, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} } } as any)
+  const all = JSON.stringify(await ui.findAll({} as any))
+  expect(all).toContain('## Limit resets and credits')
+  expect(all).toMatch(/\| Full \| 2 \| [A-Z][a-z]{2}, [^|]+ \| 30\.0% of 7D · 5H 12\.0% \|/)
+  expect(all).toMatch(/\| Claude Duet \| \$500 \| Weekly \| /)
+  await ui.unmount()
+})
+
+test('/manapool resets add on a full store says it was not saved', async ($, on) => {
+  on('clock.now', () => ({ value: T0 }))
+  on('store.get', () => ({ value: undefined }))
+  on('store.set', () => ({ deny: 'store full' }) as any)
+  seed(on, viewOf(12, 30))
+  const r: any = await ($ as any).command.run({ command: 'manapool', args: 'resets add full 2026-12-10 5:00pm' })
+  expect(String(r?.text)).toBe('Not saved: Mana Pool storage is full.')
 })

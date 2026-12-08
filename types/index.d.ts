@@ -80,7 +80,8 @@ export type Extra = {
   name?: string; amount?: number; every?: 'week' | 'month' // credits
 }
 // A used reset Mana Pool saw (a fresh reading well under the window's top).
-export type ResetUse = { at: number; type: 'full' | 'fable'; kind: string; from: number; to: number }
+// took: the reset it counted down, so a re-typed use can give it back (extras.ts applyUse)
+export type ResetUse = { at: number; type: 'full' | 'fable'; kind: string; from: number; to: number; took?: { id: number; type: 'full' | 'fable'; expires: number } }
 export type Extras = { list: Extra[]; used?: ResetUse }
 export type View = {
   wins: Win[]

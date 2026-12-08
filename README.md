@@ -75,6 +75,7 @@ Plus:
 - `/manapool export` saves the window log to `~/Documents/Mana Pool/manapool-ledger.csv`.
 - `/manapool share` saves a file you can choose to post, to help tune model weights for everyone.  See [Privacy](#privacy).
 - Both files are saved on the computer the session runs on, also when the command is sent from the phone app.
+- `/manapool resets` and `/manapool credits` keep the free limit resets and credits claude.ai lists under Settings → Usage, typed in by hand (Claude Code doesn't pass them to mods).  A notification 3 days and 1 day before each expires, and a used reset is counted down when the meter drops.
 - `/manapool test-notify` sends a test notification.
 - `/manapool close` closes the manual and History panes.  `/manapool mini` or `/manapool full` sets the band's size.
 - `/manapool theme` lists the nine colours; `/manapool theme ruby` picks one, as does the Theme menu in the History pane.
@@ -223,6 +224,7 @@ Mana Pool reads Claude Code's session logs on your computer (`~/.claude/projects
 | `ticks.json` | Each meter reading's percent and work per model, so the weights outlive Claude Code deleting old logs | 180 days |
 | `history.json` | One row per day: work per model, hour, project (the folder a session ran in) and elsewhere | 400 days |
 
+- **The mod's own store** holds the last numbers, the window ledger, per-session alert state, and the limit resets and credits you typed in.  `claims.json` (in the data folder above) records which alerts and reminders were sent, so only one session sends each.
 - **Sharing is up to you.**  `/manapool share` writes `~/Documents/Mana Pool/manapool-share.json`: tokens per model and meter points for each 5-hour window, by week.  No times of day, project names, file paths, ids or conversation text.  Nothing is sent: read the file, then attach it yourself to the [Share usage data](https://github.com/aegisnir/manapool/issues/new?template=share.yml) form.  Read the file first: GitHub uploads it as soon as you drop it into the form, not when you press Create.  Attachments work like that on every GitHub issue and I can't turn it off.  Anything posted there is public, so treat it as permanent.
 - **Themes:** it notices when a theme mod sets a colour and keeps only Runenir's colour name.  With Sync on, it runs `/runenir <colour>` when you pick a colour in its Theme menu.
 
