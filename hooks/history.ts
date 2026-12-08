@@ -458,8 +458,13 @@ export const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last
       `<path d="M${grid.map((t, i) => `${sx(t)},${sy(u.p50[i]!)}`).join(' L')}" fill="none" stroke="${HIST}" stroke-width="2"/>`
     return { u, svg }
   }
-  const usualTips = (u: Usual, i: number): TipLine[] => u.p50.length
-    ? [{ s: `Usual ${Math.round(u.p50[i]!)}%`, key: { col: HIST } }, { s: `Usual range ${Math.round(u.p25[i]!)} to ${Math.round(u.p75[i]!)}%`, key: { col: HIST, kind: 'band' } }] : []
+  // est: some of the past windows are estimates (7D pace), so the figures
+  // carry `~`, the sign the band uses for an estimate.
+  const usualTips = (u: Usual, i: number, est = false): TipLine[] => {
+    const t = est ? '~' : ''
+    return u.p50.length
+      ? [{ s: `Usual ${t}${Math.round(u.p50[i]!)}%`, key: { col: HIST } }, { s: `Usual range ${t}${Math.round(u.p25[i]!)} to ${Math.round(u.p75[i]!)}%`, key: { col: HIST, kind: 'band' } }] : []
+  }
   // Each reading holds until the next one: a step line through the points.
   const stepPath = (pts: [number, number][], sx: (t: number) => number, sy: (p: number) => number) => {
     let path = `M${sx(pts[0]![0])},${sy(pts[0]![1])}`
@@ -557,10 +562,92 @@ export const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last
     text.push(`5H ${Math.round(pctNow)}% · ${pace.right}`)
   }
 
+  // --- Estimated weeks: past 7D weeks rebuilt from the daily history ---
+  // A new install has no past 7D readings, so 7D pace had no usual range for
+  // its first weeks.  The daily history reaches further back (the backfill
+  // reads every transcript still on disk), so a past week is rebuilt from
+  // it: each day's work (D: at the measured model weights, elsewhere
+  // included) spread over its 24 hours, added up from the week's start, over
+  // the work 1% of 7D holds.
+  //   - Only while fewer than EST_UNTIL weeks are measured, and only enough
+  //     to make EST_UNTIL in all, newest first.  Estimates reach back to
+  //     before the install, often lighter weeks (on the author's data, filling
+  //     12 weeks halved the usual), so measured weeks replace them one by one.
+  //   - Work per 1% of 7D: measured on the same history, over finished
+  //     measured weeks that reached EST_MIN% (their median), else this week's
+  //     highest reading if it reached EST_MIN%.  Under that the meter's whole
+  //     percents are too coarse to scale from (at 3%, ends were off by 24
+  //     points typically).  None of those: no estimates.
+  //   - Week edges step back from this week's reset in exact 7-day steps: a
+  //     UTC instant, so daylight saving can't move them.  History hours are
+  //     local and placed with the local calendar (a 23- or 25-hour day lands
+  //     right; the repeated fall-back hour is one bucket, at most an hour off).
+  //   - Left out: a week before the second history day (the first may be
+  //     partly covered), one with a measured week's place, one older than a
+  //     7D reset off this week's 7-day grid (the reset time moved), and one
+  //     ending under EST_FLOOR% (idle, or spent in claude.ai: history only sees
+  //     elsewhere once meter readings exist) or over EST_CAP% (a bigger plan
+  //     back then, or a bad scale).
+  // Old work is shown at today's limit and weights: how far that week's work
+  // would push today's meter.
+  const EST_UNTIL = 4, EST_MIN = 10, EST_FLOOR = 5, EST_CAP = 110
+  const estWeeks = (ra7: string, full: [string, Sample[]][], startOf: (ra: string) => number, DAY: number): ((dd: number) => number)[] => {
+    const need = EST_UNTIL - full.length, keys = Object.keys(D).sort()
+    if (need <= 0 || !keys.length) return []
+    // every history hour as [its middle, work], in time order, with a running total
+    const hrs: [number, number][] = []
+    for (const k of keys) {
+      const b = D[k]!, [y, mo, dy] = k.split('-').map(Number) as [number, number, number]
+      const tot = b.h.reduce((a, x) => a + x, 0), e = b.e ?? 0
+      b.h.forEach((u, hr) => {
+        const w = u + e * (tot > 0 ? u / tot : 1 / 24)
+        if (w > 0) hrs.push([new Date(y, mo - 1, dy, hr).getTime() / 1000 + 1800, w])
+      })
+    }
+    hrs.sort((a, b) => a[0] - b[0])
+    const run: number[] = []
+    hrs.reduce((a, [, w], i) => (run[i] = a + w), 0)
+    // work of the hours whose middle is at or before t
+    const upTo = (t: number) => {
+      let lo = 0, hi = hrs.length
+      while (lo < hi) { const m = (lo + hi) >> 1; if (hrs[m]![0] <= t) lo = m + 1; else hi = m }
+      return lo ? run[lo - 1]! : 0
+    }
+    const work = (a: number, b: number) => upTo(b) - upTo(a)
+    const [y0, m0, d0] = keys[0]!.split('-').map(Number) as [number, number, number]
+    const covered = new Date(y0, m0 - 1, d0 + 1).getTime() / 1000
+    // work per 1%: the top reading of a week counts its work from the week's start
+    const rateOf = (wst: number, ss: Sample[]) => {
+      const tp = ss.reduce((m, s) => (s.pct > m.pct ? s : m), ss[0]!)
+      return tp.pct >= EST_MIN && wst >= covered ? work(wst, tp.at) / tp.pct : 0
+    }
+    const rates = full.map(([ra, ss]) => rateOf(startOf(ra), ss)).filter(r => r > 0)
+    const cur = byWindow('seven_day').get(ra7) ?? []
+    const per1 = rates.length ? median(rates) : cur.length ? rateOf(startOf(ra7), cur) : 0
+    if (!(per1 > 0)) return []
+    // the reset time moved: weeks before the newest off-grid reset are not estimated
+    const WK = 7 * DAY, end0 = Date.parse(ra7) / 1000
+    const off = v.samples.filter(s => s.kind === 'seven_day' && s.resetsAt).map(s => Date.parse(s.resetsAt!) / 1000)
+      .filter(t => { const r = (((end0 - t) % WK) + WK) % WK; return Math.min(r, WK - r) > 3600 })
+    const since = Math.max(covered, ...off)
+    const taken = new Set(full.map(([ra]) => Math.round(Date.parse(ra) / 1000 / 3600)))
+    const out: ((dd: number) => number)[] = []
+    for (let k = 1; k <= 14 && out.length < need; k++) {
+      const end = end0 - k * WK, wst = end - WK
+      if (wst < since) break
+      if (taken.has(Math.round(end / 3600))) continue
+      const total = work(wst, end) / per1
+      if (total < EST_FLOOR || total > EST_CAP) continue
+      out.push(dd => work(wst, wst + Math.min(7, dd) * DAY) / per1)
+    }
+    return out
+  }
+
   // --- 7D pace: this week against even pace and past weeks ---
   // Drawn like 5H pace.  With 3+ past weeks it shows their middle half as a
   // band; until then last week as a grey line.  The even-pace line (100% at
   // reset) is always there: it is what "Per day left" in the tiles spreads out.
+  // Until 4 weeks have been measured, estimated weeks fill in (below).
   let pace7: Chart | null = null
   if (w7?.resetsAt) {
     const H = 124 + AXIS2, x0 = 34, top = 8, base = H - 16 - AXIS2, DAY = 86400
@@ -580,7 +667,12 @@ export const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last
     const st = startOf(w7.resetsAt)
     const nowD = Math.max(0, Math.min(7, (now / 1000 - st) / DAY))
     const pctNow = d.est(w7)
-    const band7 = full.length >= 3 ? usualBand(grid, grid.map(dd => full.map(([ra, ss]) => at(ss, startOf(ra), dd))), sx, sy) : null
+    // Each past week as its % at a given day into it: measured weeks from
+    // their readings, then estimated ones, newest first.
+    const est = estWeeks(w7.resetsAt, full, startOf, DAY)
+    const weeks: ((dd: number) => number)[] = [...full.map(([ra, ss]) => (dd: number) => at(ss, startOf(ra), dd)), ...est]
+    const nEst = est.length, tl = nEst ? '~' : ''
+    const band7 = weeks.length >= 3 ? usualBand(grid, grid.map(dd => weeks.map(f => f(dd))), sx, sy) : null
     const usual7 = band7?.u ?? NO_USUAL
     if (band7) out += band7.svg
     out += `<line x1="${sx(0)}" y1="${sy(0)}" x2="${sx(7)}" y2="${sy(100)}" stroke="${DIM}" stroke-dasharray="4 4"/>`
@@ -617,7 +709,7 @@ export const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last
         mk += ring(x, sy(p), C7)
       } else if (rw.r > 0) lines.push({ s: `Projected ${Math.round(Math.min(100, pctNow + rw.r * (dd - nowD) * 24))}%`, key: { col: pc7, kind: 'dash' } })
       lines.push({ s: `Even pace ${Math.round((dd / 7) * 100)}%`, key: { col: DIM, kind: 'dash' } })
-      if (usual7.p50.length) lines.push(...usualTips(usual7, i))
+      if (usual7.p50.length) lines.push(...usualTips(usual7, i, nEst > 0))
       else if (showLast) {
         const lp = lastPts.filter(q => q[0] <= dd)
         lines.push({ s: lp.length ? `Last week ${Math.round(lp[lp.length - 1]![1])}%` : 'Last week: no reading yet', key: { col: HIST } })
@@ -625,13 +717,13 @@ export const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last
       out += hover(hitRect(x - cw / 2, top, cw, base - top), mk, tipBox(x, top, H, lines))
     })
     const even = (nowD / 7) * 100
-    const usual = usual7.p50.length ? quant(full.map(([ra, ss]) => at(ss, startOf(ra), nowD)), 0.5) : null
+    const usual = usual7.p50.length ? quant(weeks.map(f => f(nowD)), 0.5) : null
     pace7 = {
-      svg: svgDoc(H, out), alt: `7D window at ${Math.round(pctNow)}%, even pace ${Math.round(even)}% by now${usual !== null ? `, usual ${Math.round(usual)}%` : ''}`,
-      right: runwayRight(rw, usual !== null ? `Usual ${Math.round(usual)}% by now` : `Even pace ${Math.round(even)}% by now`),
+      svg: svgDoc(H, out), alt: `7D window at ${Math.round(pctNow)}%, even pace ${Math.round(even)}% by now${usual !== null ? `, usual ${tl}${Math.round(usual)}%` : ''}`,
+      right: runwayRight(rw, usual !== null ? `Usual ${tl}${Math.round(usual)}% by now` : `Even pace ${Math.round(even)}% by now`),
       rightBad: rw.bad,
       legend: [...(mx7 ? legendOf(mx7) : [{ name: 'This week', col: C7 }]),
-        ...(usual7.p50.length ? [{ name: 'Usual', col: HIST }, { name: `Usual range: middle half of ${full.length} weeks`, col: mixV(CARD, HIST, 0.45) }] : showLast ? [{ name: 'Last week', col: HIST }] : []),
+        ...(usual7.p50.length ? [{ name: 'Usual', col: HIST }, { name: `Usual range: middle half of ${weeks.length} weeks${nEst ? `, ${nEst} estimated` : ''}`, col: mixV(CARD, HIST, 0.45) }] : showLast ? [{ name: 'Last week', col: HIST }] : []),
         { name: 'Dashed: even pace', col: DIM }],
     }
     text.push(`7D ${Math.round(pctNow)}% · ${pace7.right}`)
