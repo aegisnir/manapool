@@ -247,6 +247,103 @@ test('History: a Fable day shows at its weighed share of 7D', async ($, on) => {
   await ui.unmount()
 })
 
+// Estimated weeks: until 4 weeks are measured, 7D pace fills its usual range
+// with past weeks rebuilt from the daily history.  The set-up: this week
+// started 4 days ago and reads 20%; every day did 1,000,000 units at noon.
+// So 1% of 7D holds 200,000 units (4 noons / 20) and every past week comes to
+// 35%.  ds: how many days of history; work(i): the work i days ago.
+// late: the measured weeks' first reading comes this many days in, at 15%.
+const est7 = (ds: number, opts: { pct?: number; measured?: number; work?: (i: number) => number; late?: number } = {}) => {
+  const ra7 = iso(NOW + 3 * 86400e3), pct = opts.pct ?? 20, pad = (n: number) => String(n).padStart(2, '0')
+  const days: Record<string, unknown> = {}
+  for (let i = 0; i <= ds; i++) {
+    const d = new Date(NOW - i * 86400e3), u = (opts.work ?? (() => 1e6))(i), h = Array(24).fill(0)
+    h[12] = u
+    days[`${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`] = { m: { opus: u }, p: { x: u }, h, r: 0, n: 1 }
+  }
+  // measured past weeks: a reading an hour in, and 35% an hour before the end
+  const samples: any[] = [{ at: NOW / 1000 - 1, kind: 'seven_day', pct, resetsAt: ra7 }]
+  for (let k = 1; k <= (opts.measured ?? 0); k++) {
+    const end = (NOW + 3 * 86400e3 - k * 7 * 86400e3) / 1000, ra = iso(end * 1000)
+    const first = opts.late ? { at: end - 7 * 86400 + opts.late * 86400, pct: 15 } : { at: end - 7 * 86400 + 3600, pct: 1 }
+    samples.push({ ...first, kind: 'seven_day', resetsAt: ra }, { at: end - 3600, kind: 'seven_day', pct: 35, resetsAt: ra })
+  }
+  return viewOf(12, pct, { wins: [{ kind: 'seven_day', pct, resetsAt: ra7, tokens: tok }], samples, history: { full: true, days } })
+}
+const histText = async (ui: any) => JSON.stringify(await ui.findAll({} as any))
+
+test('7D pace: a new install gets a usual range from estimated weeks', async ($, on) => {
+  const ui = await openHistory($, on, est7(40))
+  const all = await histText(ui)
+  expect(all).toContain('Usual range: middle half of 4 weeks, 4 estimated')
+  // every past week is 35%; the figures carry the estimate sign
+  expect(all).toMatch(/Usual ~\d+% by now/)
+  expect(all).toContain('Usual range ~35 to 35%')
+  await ui.unmount()
+})
+
+// One pane per test (the harness seeds state once), so each case is its own test.
+const EST_CASES: [string, () => any, string[], string[]][] = [
+  ['2 measured: estimates fill in up to 4 weeks', () => est7(40, { measured: 2 }), ['Usual range: middle half of 4 weeks, 2 estimated'], []],
+  ['4 measured: no estimates', () => est7(40, { measured: 4 }), ['Usual range: middle half of 4 weeks'], ['estimated', 'Usual ~']],
+]
+for (const [name, view, has, hasNot] of EST_CASES) {
+  test(`7D pace, ${name}`, async ($, on) => {
+    const ui = await openHistory($, on, view())
+    const all = await histText(ui)
+    for (const x of has) expect(all).toContain(x)
+    for (const x of hasNot) expect(all).not.toContain(x)
+    await ui.unmount()
+  })
+}
+
+test('7D pace: no estimates while this week is under 10% and none has finished', async ($, on) => {
+  const ui = await openHistory($, on, est7(40, { pct: 6 }))
+  const all = await histText(ui)
+  expect(all).not.toContain('estimated')
+  expect(all).not.toContain('Usual range')
+  await ui.unmount()
+})
+
+// A week first read late (day 5, already at 15%) still counts as measured.
+// The days before its first reading are filled: shaped like the history's
+// work and scaled to land on 15% (4 of 5 noons by now: 12%), or a straight
+// line when there is no history (4/5 of 15%: also 12%).  Before 2026-12 such
+// weeks were dropped, so there was no usual range at all.
+const LATE_CASES: [string, () => any][] = [
+  ['late first readings: the gap is filled from history', () => est7(40, { measured: 4, late: 5 })],
+  ['late first readings, no history: a straight line', () => est7(-1, { measured: 4, late: 5 })],
+]
+for (const [name, view] of LATE_CASES) {
+  test(`7D pace, ${name}`, async ($, on) => {
+    const ui = await openHistory($, on, view())
+    const all = await histText(ui)
+    expect(all).toContain('Usual range: middle half of 4 weeks')
+    expect(all).not.toContain('estimated')
+    expect(all).toContain('Usual 12% by now')
+    await ui.unmount()
+  })
+}
+
+// Estimates need whole weeks of history (the first day may be partly
+// covered), and skip a week that did almost nothing.
+const COVER_CASES: [string, () => any, string | null][] = [
+  ['32 days of history: 3 whole weeks', () => est7(32), 'middle half of 3 weeks, 3 estimated'],
+  ['24 days: only 2 weeks, too few for a range', () => est7(24), null],
+  // the week before last did under 5%: without the skip this would be 4 weeks
+  ['33 days, an idle week: left out', () => est7(33, { work: i => (i >= 11 && i <= 18 ? 1e3 : 1e6) }), 'middle half of 3 weeks, 3 estimated'],
+  ['40 days, an idle week: an older one fills in', () => est7(40, { work: i => (i >= 11 && i <= 18 ? 1e3 : 1e6) }), 'middle half of 4 weeks, 4 estimated'],
+]
+for (const [name, view, legend] of COVER_CASES) {
+  test(`7D pace, ${name}`, async ($, on) => {
+    const ui = await openHistory($, on, view())
+    const all = await histText(ui)
+    if (legend) expect(all).toContain(legend)
+    else expect(all).not.toContain('Usual range')
+    await ui.unmount()
+  })
+}
+
 // 0.7.8: 5H windows replaces Limit size.  85 days of busy 5H windows (three a
 // day, a reading every 2 minutes) must stay inside the pane's limits at every
 // range: one Svg under 131,072 characters, all charts together under about
