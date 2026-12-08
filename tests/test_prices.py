@@ -33,6 +33,7 @@ PRICES = {
     ("haiku", "5.5"): (0.10, 0.50, 0.20, 0.01), ("haiku", "4.5"): (1, 5, 2, 0.10),
 }
 LONG = {("haiku", "5.5"): (100_000, 5.0)}
+SCAN = {"PRICES": PRICES, "LONG": LONG, "WRITE_5M": 1.25, "FAST": 2.0}
 
 fails = 0
 
@@ -59,9 +60,10 @@ def edit_first(old, new):
     return SAMPLE.replace(old, new, 1)
 
 
-def diffs_of(text, prices=PRICES, long_=LONG):
-    page, unnamed = pc.read_page(text)
-    return pc.compare(page, unnamed, prices, long_)
+def diffs_of(text, prices=PRICES, long_=LONG, **scan):
+    """(differences, notes) for a page against the table above, with any of
+    WRITE_5M or FAST swapped in."""
+    return pc.compare(pc.read_page(text), dict(SCAN, PRICES=prices, LONG=long_, **scan))
 
 
 def cant_check(text):
@@ -74,13 +76,19 @@ def cant_check(text):
 
 
 # --- Reading the page -------------------------------------------------------
-page, unnamed = pc.read_page(SAMPLE)
+read = pc.read_page(SAMPLE)
+page = read["models"]
 check("sample: reads all 21 models", len(page), 21)
-check("sample: no unreadable rows", unnamed, [])
+check("sample: no unreadable rows", read["unnamed"] + read["fast_unnamed"], [])
 check("sample: Opus 5.5 prices", page[("opus", "5.5")]["base"], [Decimal("4"), Decimal("20"), Decimal("8"), Decimal("0.20")])
 check("sample: Haiku 5.5 long-prompt tier", page[("haiku", "5.5")]["long"],
       (100_000, [Decimal("0.50"), Decimal("2.50"), Decimal("1"), Decimal("0.05")]))
 check("sample: batch table not read as list prices (Opus 5.5 input is $4, not $2)", page[("opus", "5.5")]["base"][0], Decimal("4"))
+check("sample: 5-minute cache writes", [page[("opus", "5.5")]["w5"], page[("haiku", "5.5")]["w5"], page[("haiku", "5.5")]["long_w5"]],
+      [Decimal("5"), Decimal("0.125"), Decimal("0.625")])
+check("sample: fast mode table", read["fast"], {
+    ("fable", "5.2"): (Decimal("16"), Decimal("80")), ("mythos", "5.2"): (Decimal("16"), Decimal("80")),
+    ("opus", "5.5"): (Decimal("8"), Decimal("40")), ("opus", "5"): (Decimal("10"), Decimal("50"))})
 
 # --- Comparing --------------------------------------------------------------
 check("sample matches the table", diffs_of(SAMPLE), ([], []))
@@ -90,7 +98,8 @@ check("sample matches the table", diffs_of(SAMPLE), ([], []))
 opus_row_out = SAMPLE[SAMPLE.index(">Claude Opus 5.5<"):]
 opus_out_cell = opus_row_out[opus_row_out.index("<div>$20"):][:30]
 changed = SAMPLE.replace(opus_out_cell, opus_out_cell.replace("$20", "$22"), 1)
-check("a changed price is listed", diffs_of(changed)[0], ["Claude Opus 5.5 output: table $20, page $22"])
+check("a changed price is listed (and the fast price no longer 2x it)", diffs_of(changed)[0],
+      ["Claude Opus 5.5 output: table $20, page $22", "Claude Opus 5.5 fast mode: page $8 input, $40 output; FAST (2x) gives $8 and $44"])
 
 no_sonnet4 = {k: v for k, v in PRICES.items() if k != ("sonnet", "4")}
 check("a model the table lacks is listed", diffs_of(SAMPLE, no_sonnet4)[0],
@@ -115,7 +124,7 @@ check("money: a big price", pc.money(Decimal("12.5")), "$12.50")
 check("a change in the third decimal shows", diffs_of(SAMPLE, {**PRICES, ("haiku", "5.5"): (0.10, 0.50, 0.20, 0.012)})[0],
       ["Claude Haiku 5.5 cache read: table $0.012, page $0.01"])
 ten = edit("<div>$0.50<!-- --> <small>/ MTok</small><small data-caption=\"\">for prompts over", "<div>$1<!-- --> <small>/ MTok</small><small data-caption=\"\">for prompts over")
-ten = ten.replace("<div>$2.50<!-- --> <small>/ MTok</small></div></td><td class=\"border-s docs-nowrap\"><div>$0.625", "<div>$5<!-- --> <small>/ MTok</small></div></td><td class=\"border-s docs-nowrap\"><div>$0.625", 1)
+ten = ten.replace("<div>$2.50<!-- --> <small>/ MTok</small></div></td><td class=\"border-s docs-nowrap\"><div>$0.625", "<div>$5<!-- --> <small>/ MTok</small></div></td><td class=\"border-s docs-nowrap\"><div>$1.25", 1)
 ten = ten.replace("<div>$1<!-- --> <small>/ MTok</small></div></td><td class=\"docs-nowrap\"><div>$0.05", "<div>$2<!-- --> <small>/ MTok</small></div></td><td class=\"docs-nowrap\"><div>$0.10", 1)
 check("a 10x multiplier prints as 10, not 1E+1", diffs_of(ten)[0],
       ["Claude Haiku 5.5 long prompts: table 5x over 100,000 tokens, page 10x over 100,000"])
@@ -136,6 +145,26 @@ check("... and named", d[0].startswith("Claude Mythos Preview: a priced row"), T
 hostile = edit(">Claude Haiku 4.5<", ">Claude <b>`@everyone` [x](https://evil)</b><", count=2)  # in both tables; only the first is read
 check("page text in a name is cleaned before it reaches the issue", diffs_of(hostile)[0][0].startswith("Claude everyone x(httpsevil)"), True)
 
+# --- 5-minute cache writes (WRITE_5M) and fast mode (FAST) ------------------
+check("WRITE_5M changed: one line, not one per model", diffs_of(SAMPLE, WRITE_5M=1.5)[0],
+      ["Every model: 5-minute cache writes are 1.25x input on the page, WRITE_5M is 1.5"])
+opus_w5 = edit_first("<div>$5<!-- --> <small>/ MTok</small></div></td><td class=\"docs-nowrap\"><div>$8<!-- -->",
+                     "<div>$6<!-- --> <small>/ MTok</small></div></td><td class=\"docs-nowrap\"><div>$8<!-- -->")
+check("one model's 5-minute cache write changed", diffs_of(opus_w5)[0],
+      ["Claude Opus 5.5: 5-minute cache write is $6 on the page, input x WRITE_5M gives $5"])
+check("FAST changed: each fast mode model listed", len(diffs_of(SAMPLE, FAST=2.5)[0]), 4)
+check("... and named", diffs_of(SAMPLE, FAST=2.5)[0][2], "Claude Opus 5.5 fast mode: page $8 input, $40 output; FAST (2.5x) gives $10 and $50")
+fast_opus = edit("$8 USD / MTok", "$9 USD / MTok")
+check("a changed fast price is listed", diffs_of(fast_opus)[0], ["Claude Opus 5.5 fast mode: page $9 input, $40 output; FAST (2x) gives $8 and $40"])
+fast_new = edit("Claude Opus 5<!--$--><!--/$--></td>", "Claude Opus 9</td>")
+check("a fast price for a model with no list price is listed", diffs_of(fast_new)[0],
+      ["Claude Opus 9 has a fast mode price ($10 input) but no list price on the page"])
+fast_preview = edit("Claude Opus 5<!--$--><!--/$--></td>", "Claude Mythos Preview</td>")
+check("a fast row with no version is never skipped", diffs_of(fast_preview)[0],
+      ["Claude Mythos Preview: a fast mode row whose name the script can't read as Claude <family> <version>"])
+check("fast mode table gone", cant_check(edit(">Fast mode pricing<", ">Speed pricing<")) is not None, True)
+check("fast mode table's columns changed", cant_check(edit("<th>Output</th>", "<th>Output tokens</th>")) is not None, True)
+
 # --- Pages it can't read: must fail loudly, never pass ----------------------
 check("no table at all", cant_check("<html><body>Just a moment...</body></html>") is not None, True)
 check("an empty file", cant_check("") is not None, True)
@@ -144,20 +173,28 @@ check("a price in a new format", cant_check(edit("<div>$8<!-- --> <small>/ ", "<
 check("a row with an extra cell", cant_check(edit_first("</td></tr><tr><td data-captioned", "</td><td>$1 / MTok</td></tr><tr><td data-captioned")) is not None, True)
 check("the long-prompt row missing", cant_check(edit_first("rowSpan=\"2\"", "rowSpan=\"3\"")) is not None, True)
 check("the long-prompt caption changed", cant_check(edit_first("for prompts over 100,000 tokens", "for prompts over 200,000 tokens")) is not None, True)
-check("only the batch table left", cant_check(SAMPLE[SAMPLE.index("<h2 id=\"batch-processing\""):]) is not None, True)
+check("only the batch table left", cant_check(SAMPLE[SAMPLE.index("<h3 id=\"batch-processing\""):]) is not None, True)
 
 # --- Reading scan.py --------------------------------------------------------
-real_prices, real_long = pc.read_scan(os.path.join(ROOT, "hooks", "scan.py"))
-check("scan.py: PRICES read without running it", all(len(k) == 2 and len(v) == 4 for k, v in real_prices.items()) and ("opus", "5.5") in real_prices, True)
-check("scan.py: LONG read", all(len(v) == 2 for v in real_long.values()), True)
+real = pc.read_scan(os.path.join(ROOT, "hooks", "scan.py"))
+check("scan.py: PRICES read without running it", all(len(k) == 2 and len(v) == 4 for k, v in real["PRICES"].items()) and ("opus", "5.5") in real["PRICES"], True)
+check("scan.py: LONG read", all(len(v) == 2 for v in real["LONG"].values()), True)
+check("scan.py: WRITE_5M and FAST read as numbers", all(isinstance(real[n], (int, float)) and real[n] > 1 for n in ("WRITE_5M", "FAST")), True)
 with tempfile.TemporaryDirectory() as tmp:
     bad = os.path.join(tmp, "scan.py")
+    def scan_refused(source):
+        open(bad, "w").write(source)
+        try:
+            pc.read_scan(bad)
+            return False
+        except pc.CantCheck:
+            return True
+
+    check("scan.py with a computed PRICES can't be checked", scan_refused("PRICES = make_table()\nLONG = {}\nWRITE_5M = 1.25\nFAST = 2.0\n"), True)
+    check("scan.py with no FAST can't be checked", scan_refused("PRICES = {}\nLONG = {}\nWRITE_5M = 1.25\n"), True)
+    check("scan.py with FAST as text can't be checked", scan_refused("PRICES = {}\nLONG = {}\nWRITE_5M = 1.25\nFAST = '2'\n"), True)
+    check("scan.py with all four reads", scan_refused("PRICES = {}\nLONG = {}\nWRITE_5M = 1.25\nFAST = 2.0\n"), False)
     open(bad, "w").write("PRICES = make_table()\nLONG = {}\n")
-    try:
-        pc.read_scan(bad)
-        check("scan.py with a computed PRICES can't be checked", "read", "CantCheck")
-    except pc.CantCheck:
-        check("scan.py with a computed PRICES can't be checked", "CantCheck", "CantCheck")
 
     # --- The command line: exit codes the workflow relies on ---------------
     def run(text, scan=None):
@@ -174,7 +211,7 @@ with tempfile.TemporaryDirectory() as tmp:
     # tested no matter what the table holds, scan.py is copied with the
     # table written above.
     fixed_scan = os.path.join(tmp, "fixed_scan.py")
-    open(fixed_scan, "w").write(f"PRICES = {PRICES!r}\nLONG = {LONG!r}\n")
+    open(fixed_scan, "w").write("".join(f"{k} = {v!r}\n" for k, v in SCAN.items()))
     code, text = run(SAMPLE, fixed_scan)
     check("cli: match exits 0", code, 0)
     code, text = run(changed, fixed_scan)

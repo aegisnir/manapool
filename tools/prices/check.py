@@ -1,7 +1,8 @@
 """Compares Anthropic's published API prices with Mana Pool's price table.
 
 Why this exists: hooks/scan.py prices every model call from PRICES (and LONG,
-the long-prompt prices), copied by hand from Anthropic's pricing page.  When
+the long-prompt prices; WRITE_5M, the 5-minute cache write multiple; FAST,
+the fast mode multiple), copied by hand from Anthropic's pricing page.  When
 Anthropic changes a price or adds a model, the copy goes stale and nothing
 notices.  The weekly "Price check" workflow (.github/workflows/price-check.yml)
 downloads the page and runs this script on it.
@@ -46,17 +47,24 @@ class TableReader(html.parser.HTMLParser):
     """Collects every <table> as rows of cells.  Each cell keeps its text
     (text pieces joined with spaces, so "Claude Opus 5.5" and the line under
     it don't run together) and its rowspan, which the Haiku 5.5 row uses for
-    its second price tier."""
+    its second price tier.  Each table also keeps the heading above it
+    (headings[i] for tables[i]), which is how the fast mode table is found."""
+
+    HEADINGS = ("h1", "h2", "h3", "h4", "h5", "h6")
 
     def __init__(self):
         super().__init__(convert_charrefs=True)
         self.tables, self.row, self.cell, self.skip = [], None, None, 0
+        self.headings, self.heading, self.in_heading = [], "", None
 
     def handle_starttag(self, tag, attrs):
         if tag in ("script", "style"):
             self.skip += 1
+        elif tag in self.HEADINGS:
+            self.in_heading = []
         elif tag == "table":
             self.tables.append([])
+            self.headings.append(self.heading)
         elif tag == "tr" and self.tables:
             self.row = []
         elif tag in ("td", "th") and self.row is not None:
@@ -70,6 +78,9 @@ class TableReader(html.parser.HTMLParser):
     def handle_endtag(self, tag):
         if tag in ("script", "style"):
             self.skip = max(0, self.skip - 1)
+        elif tag in self.HEADINGS and self.in_heading is not None:
+            self.heading = " ".join(" ".join(self.in_heading).split())
+            self.in_heading = None
         elif tag in ("td", "th") and self.cell is not None:
             self.cell["text"] = " ".join(" ".join(self.cell["text"]).split())
             self.row.append(self.cell)
@@ -79,15 +90,20 @@ class TableReader(html.parser.HTMLParser):
             self.row = None
 
     def handle_data(self, data):
-        if self.cell is not None and not self.skip and data.strip():
+        if self.skip or not data.strip():
+            return
+        if self.cell is not None:
             self.cell["text"].append(data.strip())
+        elif self.in_heading is not None:
+            self.in_heading.append(data.strip())
 
 
 # "Claude Opus 5.5 For long-running..." -> ("opus", "5.5").  Same family words
 # scan.py's model ids use, lowercased.
 NAME_RE = re.compile(r"^Claude\s+([A-Za-z]+)\s+(\d{1,2}(?:\.\d{1,2})?)(?![\d.])")
-# "$0.125 / MTok" (a caption may follow); commas allowed in big numbers.
-PRICE_RE = re.compile(r"^\$\s?(\d[\d,]*(?:\.\d+)?)\s*/\s*MTok\b")
+# "$0.125 / MTok" or "$16 USD / MTok" (a caption may follow); commas
+# allowed in big numbers.
+PRICE_RE = re.compile(r"^\$\s?(\d[\d,]*(?:\.\d+)?)\s*(?:USD\s*)?/\s*MTok\b")
 # The caption on a tiered price: "for prompts up to 100,000 tokens" / "over".
 TIER_RE = re.compile(r"for prompts (up to|over) (\d[\d,]*) tokens")
 
@@ -129,15 +145,49 @@ def find_model_table(tables):
                 if len(hits) == 1:
                     cols[label] = hits[0]
             if len(cols) == len(COLUMNS):
+                w5 = [j for j, h in enumerate(heads) if "5m" in h]
+                if len(w5) != 1:
+                    raise CantCheck("the price table has no 5m writes column (the layout changed)")
+                cols["w5"] = w5[0]
                 return rows[i + 1:], cols, len(row)
     raise CantCheck("no table on the page has Input, Output, 1h writes and Hits columns (the layout changed)")
 
 
+def read_fast(tables, headings):
+    """The fast mode table: the first table under a "Fast mode pricing"
+    heading, with Model, Input and Output columns.  Its prices are the
+    fast prices themselves ($8 for Opus 5.5, whose list price is $4).
+    Returns ({(family, version): (input, output)}, [names it couldn't read])."""
+    for rows, heading in zip(tables, headings):
+        if "fast mode" not in heading.lower() or not rows:
+            continue
+        heads = [c["text"].lower() for c in rows[0]]
+        if heads != ["model", "input", "output"]:
+            raise CantCheck("the fast mode table no longer has Model, Input and Output columns (the layout changed)")
+        fast, unnamed = {}, []
+        for row in rows[1:]:
+            if len(row) != 3:
+                raise CantCheck(f"a fast mode row with {len(row)} cells where 3 were expected (the layout changed)")
+            m = NAME_RE.match(row[0]["text"])
+            label = safe_name(" ".join(row[0]["text"].split()[:3]))
+            if not m:
+                unnamed.append(label)
+                continue
+            fast[(m.group(1).lower(), m.group(2))] = (price_of(row[1], label, "fast input"), price_of(row[2], label, "fast output"))
+        if not fast and not unnamed:
+            raise CantCheck("the fast mode table has no models in it")
+        return fast, unnamed
+    raise CantCheck("no fast mode price table on the page (the layout changed, or fast mode was dropped)")
+
+
 def read_page(text):
-    """Every model on the page: {(family, version): {"name", "base", "long"}}
-    plus a list of rows the script couldn't name.  "base" is the four prices
-    in PRICES order; "long" is (threshold, four prices) for a model priced by
-    prompt length, else None."""
+    """Everything the check needs from the page, as a dict:
+    "models": {(family, version): {"name", "base", "w5", "long", "long_w5"}}
+        "base" is the four prices in PRICES order, "w5" the 5-minute cache
+        write price; "long" is (threshold, four prices) for a model priced
+        by prompt length, else None, and "long_w5" its 5-minute write price.
+    "unnamed": priced rows whose name the script couldn't read.
+    "fast", "fast_unnamed": the fast mode table (see read_fast)."""
     reader = TableReader()
     reader.feed(text)
     rows, cols, width = find_model_table(reader.tables)
@@ -164,7 +214,8 @@ def read_page(text):
             if key in models:
                 raise CantCheck(f"{label} is listed twice in the price table")
             base = [price_of(row[j], label, lbl) for j, (lbl, _) in zip(order, COLUMNS)]
-            models[key] = {"name": f"Claude {m.group(1)} {m.group(2)}", "base": base, "long": None}
+            models[key] = {"name": f"Claude {m.group(1)} {m.group(2)}", "base": base, "long": None,
+                           "w5": price_of(row[cols["w5"]], label, "cache write (5m)"), "long_w5": None}
             last = key
             tier = tier_of(row[cols["input"]], label)
             if pending == 0 and tier:
@@ -187,6 +238,7 @@ def read_page(text):
                 raise CantCheck(f"{label}: the long-prompt row's caption doesn't match the first row's")
             prices = [price_of(row[j - 1], label, lbl) for j, (lbl, _) in zip(order, COLUMNS)]
             models[last]["long"] = (tier[1], prices)
+            models[last]["long_w5"] = price_of(row[cols["w5"] - 1], label, "long-prompt cache write (5m)")
         else:
             raise CantCheck(f"a price row with {len(row)} cells where {width} were expected (the layout changed)")
     if pending:
@@ -195,17 +247,22 @@ def read_page(text):
         m.pop("_up_to", None)
     if len(models) + len(unnamed) < MIN_MODELS:
         raise CantCheck(f"only {len(models) + len(unnamed)} models found in the price table (the layout probably changed)")
-    return models, unnamed
+    fast, fast_unnamed = read_fast(reader.tables, reader.headings)
+    return {"models": models, "unnamed": unnamed, "fast": fast, "fast_unnamed": fast_unnamed}
 
 
 # ---------------------------------------------------------------------------
 # Reading scan.py's table without running scan.py
 # ---------------------------------------------------------------------------
+SCAN_NAMES = ("PRICES", "LONG", "WRITE_5M", "FAST")
+
+
 def read_scan(path):
-    """PRICES and LONG from scan.py's source text.  scan.py does its work the
-    moment it is loaded (it reads its arguments and ~/.claude at the top
-    level), so it is never imported: the file is parsed as Python text and
-    only those two plain values are evaluated (literal_eval runs no code)."""
+    """PRICES, LONG, WRITE_5M and FAST from scan.py's source text, as a dict.
+    scan.py does its work the moment it is loaded (it reads its arguments and
+    ~/.claude at the top level), so it is never imported: the file is parsed
+    as Python text and only those plain values are evaluated (literal_eval
+    runs no code)."""
     try:
         tree = ast.parse(open(path, encoding="utf-8").read())
     except (OSError, SyntaxError) as e:
@@ -213,14 +270,18 @@ def read_scan(path):
     found = {}
     for node in tree.body:
         if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
-            if node.targets[0].id in ("PRICES", "LONG"):
+            if node.targets[0].id in SCAN_NAMES:
                 try:
                     found[node.targets[0].id] = ast.literal_eval(node.value)
                 except ValueError:
-                    raise CantCheck(f"scan.py's {node.targets[0].id} is no longer a plain table")
-    if set(found) != {"PRICES", "LONG"}:
-        raise CantCheck("scan.py has no PRICES or LONG table")
-    return found["PRICES"], found["LONG"]
+                    raise CantCheck(f"scan.py's {node.targets[0].id} is no longer a plain value")
+    missing = [n for n in SCAN_NAMES if n not in found]
+    if missing:
+        raise CantCheck("scan.py has no " + " or ".join(missing))
+    for n in ("WRITE_5M", "FAST"):
+        if isinstance(found[n], bool) or not isinstance(found[n], (int, float)):
+            raise CantCheck(f"scan.py's {n} is no longer a number")
+    return found
 
 
 # ---------------------------------------------------------------------------
@@ -242,14 +303,16 @@ def times(d):
     return f"{Decimal(d).normalize():f}"
 
 
-def compare(page, unnamed, prices, long_):
-    """(differences, notes).  A difference means the table is wrong or
-    incomplete and opens the issue.  A note is worth knowing but needs no
-    change (a model dropped from the page still has to price old logs)."""
+def compare(page, scan):
+    """(differences, notes) between read_page() and read_scan().  A
+    difference means the table is wrong or incomplete and opens the issue.
+    A note is worth knowing but needs no change (a model dropped from the
+    page still has to price old logs)."""
+    models, prices, long_ = page["models"], scan["PRICES"], scan["LONG"]
     diffs, notes = [], []
-    for name in unnamed:
+    for name in page["unnamed"]:
         diffs.append(f"{name}: a priced row whose name the script can't read as Claude <family> <version>.  Price it by hand if Claude Code can use it")
-    for key, m in page.items():
+    for key, m in models.items():
         name = m["name"]
         if key not in prices:
             diffs.append(f"{name} is on the page but not in PRICES (page: " + ", ".join(f"{lbl} {money(p)}" for (lbl, _), p in zip(COLUMNS, m["base"])) + ")")
@@ -273,9 +336,50 @@ def compare(page, unnamed, prices, long_):
         elif mine_long[0] != over or Decimal(str(mine_long[1])) != ratio:
             diffs.append(f"{name} long prompts: table {times(str(mine_long[1]))}x over {mine_long[0]:,} tokens, page {times(ratio)}x over {over:,}")
     for key in prices:
-        if key not in page:
+        if key not in models:
             notes.append(f"{key[0].capitalize()} {key[1]} is in PRICES but no longer on the page.  Keep it: old logs still need its price")
+    diffs += compare_write_5m(models, scan["WRITE_5M"])
+    diffs += compare_fast(page, models, scan["FAST"])
     return diffs, notes
+
+
+def compare_write_5m(models, write_5m):
+    """scan.py keeps no 5-minute cache write price per model: it uses input x
+    WRITE_5M (1.25) for every model.  Check that rule against the page's
+    "5m writes" column, long-prompt tier included.  When every model is off
+    by the same new multiple, that's one line, not one per model."""
+    want, off = Decimal(str(write_5m)), []
+    for m in models.values():
+        tiers = [(m["base"][0], m["w5"], "")]
+        if m["long"]:
+            tiers.append((m["long"][1][0], m["long_w5"], " (long prompts)"))
+        for inp, w5, which in tiers:
+            if inp * want != w5:
+                off.append((m["name"] + which, w5 / inp if inp else None, w5, inp))
+    ratios = {r for _, r, _, _ in off}
+    if off and len(off) == sum(1 + bool(m["long"]) for m in models.values()) and len(ratios) == 1 and None not in ratios:
+        return [f"Every model: 5-minute cache writes are {times(ratios.pop())}x input on the page, WRITE_5M is {times(want)}"]
+    return [f"{name}: 5-minute cache write is {money(w5)} on the page, input x WRITE_5M gives {money(inp * want)}" for name, _, w5, inp in off]
+
+
+def compare_fast(page, models, fast_x):
+    """scan.py prices fast mode as FAST (2) times every price.  The page lists
+    fast input and output prices for the models that have fast mode; check
+    each is FAST times that model's list price.  (Cache prices aren't in the
+    fast table: the page says caching multipliers apply on top of fast prices,
+    which is what FAST times every price means.)"""
+    want, diffs = Decimal(str(fast_x)), []
+    for name in page["fast_unnamed"]:
+        diffs.append(f"{name}: a fast mode row whose name the script can't read as Claude <family> <version>")
+    for key, (fin, fout) in page["fast"].items():
+        if key not in models:
+            diffs.append(f"Claude {key[0].capitalize()} {key[1]} has a fast mode price ({money(fin)} input) but no list price on the page")
+            continue
+        m = models[key]
+        if fin != m["base"][0] * want or fout != m["base"][1] * want:
+            diffs.append(f"{m['name']} fast mode: page {money(fin)} input, {money(fout)} output; FAST ({times(want)}x) gives "
+                         f"{money(m['base'][0] * want)} and {money(m['base'][1] * want)}")
+    return diffs
 
 
 # ---------------------------------------------------------------------------
@@ -284,7 +388,7 @@ def compare(page, unnamed, prices, long_):
 TODO = """### To do
 
 - [ ] **Open** the [pricing page]({url}) and confirm each line above by eye.
-- [ ] **Update** `PRICES` and `LONG` in `hooks/scan.py`, and the "checked" date in the comment above them.
+- [ ] **Update** `PRICES`, `LONG`, `WRITE_5M` or `FAST` in `hooks/scan.py`, and the "checked" date in the comment above `PRICES`.
 - [ ] **For a new model:** also add it to `NEWEST` in `hooks/scan.py` if it's the newest of its family, and to `VERSIONS` in `tools/shares/check.py` (a test keeps the two equal).
 - [ ] **Run** `python3 -I tests/test_scan.py`, then release.
 
@@ -322,7 +426,7 @@ def main(argv):
         print("usage: check.py <saved page.html> [--scan=hooks/scan.py] [--report=report.md]", file=sys.stderr)
         return 2
     try:
-        prices, long_ = read_scan(opts.get("scan", SCAN_DEFAULT))
+        scan = read_scan(opts.get("scan", SCAN_DEFAULT))
         try:
             with open(args[0], "rb") as f:
                 raw = f.read(MAX_BYTES + 1)
@@ -330,8 +434,8 @@ def main(argv):
             raise CantCheck(f"can't open the saved page ({e.__class__.__name__})")
         if len(raw) > MAX_BYTES:
             raise CantCheck("the saved page is far bigger than the docs page")
-        page, unnamed = read_page(raw.decode("utf-8", errors="replace"))
-        diffs, notes = compare(page, unnamed, prices, long_)
+        page = read_page(raw.decode("utf-8", errors="replace"))
+        diffs, notes = compare(page, scan)
         text, code = report(diffs, notes), (1 if diffs else 0)
     except CantCheck as e:
         text, code = report([], [], error=str(e)), 2
