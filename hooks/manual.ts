@@ -88,7 +88,7 @@ export const manualText = (v: View | null, last: number | null, now: number, led
   if (money) {
     L.push('## API key', '')
     L.push('This session reports no 5-hour or weekly limit, as with an API key, Bedrock or Vertex.  So every cost is in dollars, and the parts that need a limit are off: the bars, runway, the Limit check, elsewhere, model weights and the limit audit.', '')
-    L.push('- **Session:** Claude Code\'s own total, the same as `/cost`.  **Today** is all Claude Code use on this computer today, any sign-in.')
+    L.push('- **Session:** Claude Code\'s own total, the same as `/cost`.  **Today** is all Claude Code use on this computer today, any sign-in.  It is an estimate: transcripts miss side calls `/cost` counts (prompt suggestions, for one), so the day is scaled by how this session\'s `/cost` compares with its transcript, and it never shows less than this session.')
     L.push('- **Last turn:** Claude Code\'s own cost of that turn when it ran in this session, else Mana Pool\'s.')
     L.push('- **Forecasts** (next turn, new session, cache, other models) use API list prices from Mana Pool\'s price table, scaled to agree with `/cost` on your recent turns.  When the two differ by more than 5%, the band says **prices differ from /cost**: the price table needs an update.')
     L.push(`- **Now:** ${moneyLine(money)}.  ${money.gap === null ? 'Prices are compared once 3 turns can be.' : `Claude Code's prices run ${Math.abs(money.gap * 100).toFixed(1)}% ${money.gap >= 0 ? 'above' : 'below'} Mana Pool's on your last turns.`}  The prompt cache lasts ${money.ttlMs >= 3600e3 ? '1 hour' : `${Math.round(money.ttlMs / 60e3)} minutes`} here.`)

@@ -222,7 +222,7 @@ export const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last
   const e7 = w7start ? Object.entries(D).filter(([k]) => dayOfKey(k).getTime() >= new Date(w7start).setHours(0, 0, 0, 0)).reduce((a, [, b]) => a + (b.e ?? 0), 0) : 0
   const per7 = money ? 0 : tick7 ? ((tick7.lu as number) * f7 + e7) / tick7.pct : led7.length ? median(led7) * f7 : 0
   const unit = money ? '$' : per7 > 0 ? '% of 7D' : 'work units'
-  const val = (u: number) => (money ? (u / UNITS_PER_USD) * money.scale : per7 > 0 ? u / per7 : u)
+  const val = (u: number) => (money ? (u / UNITS_PER_USD) * (money.day ?? money.scale) : per7 > 0 ? u / per7 : u)
   const valTxt = (u: number) => (money ? `~${dollarTxt(val(u))}` : per7 > 0 ? pctTxt(val(u)) : fmt(u))
   const tick = (x: number) => (money ? `$${+x.toFixed(x < 10 ? 1 : 0)}` : per7 > 0 ? `${+x.toFixed(1)}%` : fmt(x))
   const d = derive(v, last, now)
@@ -256,12 +256,17 @@ export const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last
     if (money) {
       // No meter: today, the last 7 days and the re-reading share.
       const tot = (ks: string[]) => ks.reduce((a, k) => a + dayTotal(D[k]), 0)
-      const today = tot(keys.slice(-1)), week = tot(keys.slice(-7))
-      const body = box(0, 'Today', valTxt(today), 'all sessions') +
-        box(1, '7 days', valTxt(week), `~${dollarTxt(val(week) / 7)} a day`) +
+      // Today as the band says it (never below this session); the 7 days
+      // take the same lift so they never fall below Today.
+      const t0 = val(tot(keys.slice(-1)))
+      const tDay = Math.max(t0, money.today ?? 0)
+      const tWeek = val(tot(keys.slice(-7))) + (tDay - t0)
+      const todayTxt = `~${dollarTxt(tDay)}`, weekTxt = `~${dollarTxt(tWeek)}`
+      const body = box(0, 'Today', todayTxt, 'all sessions') +
+        box(1, '7 days', weekTxt, `~${dollarTxt(tWeek / 7)} a day`) +
         box(2, 'Re-reading', `${Math.round(rr * 100)}%`, 'of work, 7 days')
-      tiles = { svg: svgDoc(th, body), alt: `Today ${valTxt(today)}, 7 days ${valTxt(week)}, ${Math.round(rr * 100)}% re-reading` }
-      text.push(`Today ${valTxt(today)} · 7 days ${valTxt(week)} · re-reading ${Math.round(rr * 100)}%`)
+      tiles = { svg: svgDoc(th, body), alt: `Today ${todayTxt}, 7 days ${weekTxt}, ${Math.round(rr * 100)}% re-reading` }
+      text.push(`Today ${todayTxt} · 7 days ${weekTxt} · re-reading ${Math.round(rr * 100)}%`)
     } else if (w7) {
       const body = box(0, '7D used', `${Math.round(pct7)}%`, resetTxt ? `Resets ${resetTxt}` : '', meter) +
         box(1, 'Per day left', `~${perDay < 10 ? perDay.toFixed(1) : Math.round(perDay)}%`, daysLeft >= 1 ? `${daysLeft.toFixed(1)} days to reset` : 'until reset') +

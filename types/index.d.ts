@@ -104,9 +104,12 @@ export type Check = { per1: number | null; pct: number; herePct?: number; lo: nu
 // gap: that difference (0.12 = Claude Code 12% higher), null until 3 turns.
 // turns: Claude Code's cost of each of your turns in this process, $, by the
 //   turn's start (epoch seconds, as Turn.t).
+// day: the same for whole days (Today, History): this session's /cost over
+//   its transcript at list price, which also carries the side calls
+//   transcripts never record (prompt suggestions); `scale` when unknown.
 // session: /cost's total, $.  today: all Claude Code work on this computer
-//   today, $ at list price.  ttlMs: the prompt cache's lifetime.
-export type Money = { scale: number; gap: number | null; turns: Record<string, number>; session?: number; today?: number; ttlMs: number }
+//   today, $, never less than this session.  ttlMs: the prompt cache's lifetime.
+export type Money = { scale: number; day?: number; gap: number | null; turns: Record<string, number>; session?: number; today?: number; ttlMs: number }
 // Limit resets and credits, typed in by hand from claude.ai Settings > Usage
 // (the plugin API reports neither).  expires: ms.  A reset is "full" (5H and
 // 7D back to 0) or "fable" (5H back to 0, and the Fable part of 7D).  A

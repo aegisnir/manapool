@@ -4,7 +4,7 @@
 // them, and builds the CSV the Export button writes.
 
 import type { SessRow } from '../types'
-import { cap, dur, fmt, pctTxt } from './numbers.js'
+import { cap, dollarTxt, dur, fmt, pctTxt } from './numbers.js'
 
 // Most rows the list draws.  The rest are counted under it and are all in
 // the export.  A busy day can hold 150+ sessions, and every row is drawn
@@ -16,6 +16,7 @@ export const DRILL_ROWS = 25
 export type DrillScale = {
   keys: string[]                  // the range's days, oldest first
   per7: number                    // weighted work units per 1% of 7D (0: unknown, show units)
+  usd?: number                    // API-key mode: dollars per work unit (0 or absent: not in dollars)
   weight: (model: string) => number  // a model's measured weight (list units -> weighted)
   dayWork: Record<string, number> // each day's weighted work here, from history.json
   name: (project: string) => string  // a project as shown (Project 1, 2... when hidden)
@@ -80,9 +81,11 @@ export const drillList = (rows: SessRow[], scale: DrillScale, day: string, proje
   }
 }
 
-// A share of 7D as the pane writes it ("~3.2%"), or work units when there is
-// no 7D reading to measure against.
-export const workTxt = (units: number, per7: number) => (per7 > 0 ? `~${pctTxt(units / per7)}` : fmt(units))
+// A share of 7D as the pane writes it ("~3.2%"), dollars in API-key mode
+// (`usd` per unit, "~$1.40"), or work units when there is no 7D reading to
+// measure against.
+export const workTxt = (units: number, per7: number, usd = 0) =>
+  (usd > 0 ? `~${dollarTxt(units * usd)}` : per7 > 0 ? `~${pctTxt(units / per7)}` : fmt(units))
 
 // Times for a row: the clock alone inside one day, the date too over a range.
 export const startTxt = (sec: number, oneDay: boolean) => {

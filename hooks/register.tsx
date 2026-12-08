@@ -287,6 +287,9 @@ export const register: Register = on => {
   // it up.
   let started = false
   let kicked = false       // the first refresh after `started` has run
+  // Before the first reply nothing says which kind of sign-in this is, so
+  // the empty state names neither limits nor dollars.
+  const WAITING = 'Waiting for the first reply.'
   // API-key mode (costs in dollars, no limit meter).  Claude Code's own cost
   // of each of your turns in this process: /cost's total read at turn.start
   // and again at turn.complete.  A turn that cost something and still
@@ -295,8 +298,9 @@ export const register: Register = on => {
   // can't switch the band to dollars.  (Claude Code's sign-in kind,
   // $.session.identity(), would say it directly, but it refuses mods that
   // an organization's managed settings didn't enable: tested 2026-12-08.)
-  // shortcut: kept in memory, so after a reload the band waits for the next
-  // reply before it shows dollars again.
+  // `paid` is kept in memory, so a reload empties it; /cost's own total
+  // above 0 with no reading says the same (see refresh), so the band stays
+  // in dollars, and only the per-turn figures wait for new turns.
   let turnFrom: { at: number; usd: number } | undefined
   const paid: { at: number; usd: number }[] = []
 
@@ -504,6 +508,9 @@ export const register: Register = on => {
       ...(model ? [`--model=${model}`] : []),
       `--now=${nowMs / 1000}`,
       `--busy=${turnRunning ? 1 : 0}`,
+      // Count this session from when this process started, as /cost does
+      // (a resumed conversation's older replies are not in /cost).
+      ...(typeof usage.startedAt === 'number' ? [`--since5h=${usage.startedAt / 1000}`] : []),
     ]
     const run = await io.scan(args, '{}')
     if (run.exitCode !== 0) throw new Error(run.stderr.slice(-300))
@@ -530,11 +537,27 @@ export const register: Register = on => {
     const last10 = ratios.slice(-10)
     const mid = last10.length >= 3 ? median(last10) : 1
     const scale = mid >= 0.5 && mid <= 2 ? mid : 1
-    const todayLu = Object.values(((sums._history?.days ?? {}) as Record<string, { m: Record<string, number> }>)[keyOfDay(new Date(nowMs))]?.m ?? {}).reduce((a, b) => a + b, 0)
+    // Whole days (Today, History).  /cost also counts calls Claude Code
+    // makes that never reach the transcript: prompt suggestions and other
+    // side calls, about half again on a short session (live test,
+    // 2026-12-08).  Per-turn `scale` can't see them, so Today came out
+    // below this session's own cost.  This session's /cost over its
+    // transcript at list price, both counted from when this process
+    // started (since5h above), carries them; past 0.5x to 4x something
+    // else is wrong, and `scale` is used instead.
+    const session = typeof usage.cost?.usd === 'number' ? (usage.cost.usd as number) : undefined
+    const sesLu = ses?.since5h?.units ?? 0
+    const r = session !== undefined && sesLu > 0 ? session / (sesLu / UNITS_PER_USD) : 0
+    const day = r >= 0.5 && r <= 4 ? r : scale
+    const todayKey = keyOfDay(new Date(nowMs))
+    const todayLu = Object.values(((sums._history?.days ?? {}) as Record<string, { m: Record<string, number> }>)[todayKey]?.m ?? {}).reduce((a, b) => a + b, 0)
+    let today = (todayLu / UNITS_PER_USD) * day
+    // Today holds this session, so it is never less than it (the day's
+    // history can lag a scan behind).  Not for a session started before
+    // today: part of its cost belongs to yesterday.
+    if (session !== undefined && typeof usage.startedAt === 'number' && keyOfDay(new Date(usage.startedAt)) === todayKey) today = Math.max(today, session)
     const money: Money = {
-      scale, gap: last10.length >= 3 ? mid - 1 : null, turns,
-      session: typeof usage.cost?.usd === 'number' ? usage.cost.usd : undefined,
-      today: (todayLu / UNITS_PER_USD) * scale,
+      scale, day, gap: last10.length >= 3 ? mid - 1 : null, turns, session, today,
       ttlMs: usage.promptCache?.ttl === '5m' ? 5 * 60e3 : 60 * 60e3,
     }
     const nv: View = {
@@ -577,9 +600,12 @@ export const register: Register = on => {
       }
       const limits = ((usage.rateLimits ?? []) as { kind: string; percentUsed: number; resetsAt?: string }[]).filter(r => SPAN[r.kind])
       if (limits.length === 0) {
-        // No meter and no paid reply yet: nothing to show until one comes back.
-        if (paid.length === 0) {
-          await io.show(v => ({ ...(v ?? { samples: [], updatedAt: now }), wins: [], money: undefined, updatedAt: now, ctx, model, refreshing: false, error: 'No limit data yet. Send a message first.' } as View))
+        // No meter and nothing priced yet: nothing to show until a reply
+        // comes back.  /cost above 0 counts as priced, so a reload (which
+        // empties `paid`) stays in dollars.
+        const priced = paid.length > 0 || (typeof usage.cost?.usd === 'number' && usage.cost.usd > 0)
+        if (!priced) {
+          await io.show(v => ({ ...(v ?? { samples: [], updatedAt: now }), wins: [], money: undefined, updatedAt: now, ctx, model, refreshing: false, error: WAITING } as View))
           return
         }
         const k = await keyView(io, usage, model, ctx, nowMs)
@@ -963,7 +989,7 @@ export const register: Register = on => {
     dirty = true
     const v = await read($, view)
     const last = await lastOf($, v)
-    if (!v || (v.wins.length === 0 && !v.money)) return { text: 'No limit data yet. Send a message first.' }
+    if (!v || (v.wins.length === 0 && !v.money)) return { text: WAITING }
     return { text: summaryText(v, last, await $.clock.now()) }
   // A thrown error here would leave the command unanswered (the validator
   // flags a command hook with no handler): answer with a plain line instead.
@@ -1059,7 +1085,7 @@ export const register: Register = on => {
       if (!v.refreshing && v.error) return (
         <Box paddingX={1}>
           <Text size="body" weight="semibold">Mana Pool</Text>
-          <Text size="caption" color={v.error.startsWith('No limit data') ? 'subtle' : 'error'} wrap="truncate">  {v.error.slice(0, 160)}</Text>
+          <Text size="caption" color={v.error === WAITING ? 'subtle' : 'error'} wrap="truncate">  {v.error.slice(0, 160)}</Text>
         </Box>
       )
       if (!v.refreshing) return next(e)
@@ -1680,7 +1706,9 @@ export const register: Register = on => {
     // minutes old) are added after the ranked ones, numbered on when hidden.
     const projAll = [...hv.projOrder, ...[...new Set(rows.filter(r => keys.includes(r[1])).map(r => r[2]))].filter(p => !hv.projOrder.includes(p)).sort()]
     const name = (p: string) => (hide ? `Project ${projAll.indexOf(p) + 1}` : p)
-    const scale: DrillScale = { keys, per7: hv.per7, weight: m => hv.weights[m] ?? 1, dayWork: hv.dayWork, name }
+    // API-key mode: dollars, at the same whole-day scale as the charts
+    const usdPer = v.money ? (v.money.day ?? v.money.scale) / UNITS_PER_USD : 0
+    const scale: DrillScale = { keys, per7: hv.per7, usd: usdPer, weight: m => hv.weights[m] ?? 1, dayWork: hv.dayWork, name }
     // The app refuses the whole pane over a Select with more than 64 options,
     // and 90D can hold 90 days with work.  So past 31 days, days go by month:
     // under Daily, the last 30 days and then one entry per older month; in the
@@ -1752,7 +1780,7 @@ export const register: Register = on => {
       const title = when && proj ? `${name(proj)} · ${when}` : when || (proj ? name(proj) : `All ${range} days`)
       const sub = [
         `${n} ${n === 1 ? 'session' : 'sessions'}`,
-        `${workTxt(list.units, hv.per7)}${hv.per7 > 0 ? ' of 7D' : ' work units'}`,
+        `${workTxt(list.units, hv.per7, usdPer)}${usdPer > 0 ? '' : hv.per7 > 0 ? ' of 7D' : ' work units'}`,
         proj ? (when ? '' : `${range} days`) : `${list.projects} ${list.projects === 1 ? 'project' : 'projects'}`,
       ].filter(Boolean).join(' · ')
       const exportIt = async () => {
@@ -1834,7 +1862,7 @@ export const register: Register = on => {
               {line('head', { start: 'Start', len: 'Length', proj: 'Project', model: 'Model', turns: 'Turns', work: 'Work' }, true)}
               {shown.map(l => line(l.sid, {
                 start: startTxt(l.start, oneDay), len: lengthTxt(l), proj: name(l.project),
-                model: cap(l.top), col: MODEL_COL[l.top] ?? MODEL_COL.other, turns: String(l.turns), work: workTxt(l.units, hv.per7),
+                model: cap(l.top), col: MODEL_COL[l.top] ?? MODEL_COL.other, turns: String(l.turns), work: workTxt(l.units, hv.per7, usdPer),
               }))}
               {more > 0 ? <Text size="footnote" dimColor>{more} more, smaller.  All in the export.</Text> : null}
             </Box>
