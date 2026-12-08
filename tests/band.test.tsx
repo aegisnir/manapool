@@ -5,9 +5,11 @@
 import { expect, test } from 'claude-code/testing'
 import type { Mounted } from 'claude-code/testing'
 import { lookFromScene, lookOf, mixV, paint, setLook, swatchSvg } from '../hooks/look.js'
-import { historyReply } from '../hooks/numbers.js'
+import { historyReply, sinceReset } from '../hooks/numbers.js'
 import { DRILL_ROWS, drillCsv, drillList } from '../hooks/drill.js'
 import { historyView } from '../hooks/history.js'
+import { rowsFor } from '../hooks/typeahead.js'
+import { applyUse, bandRow, creditsCommand, dueReminders, loadExtras, parseWhen, resetsCommand, seenUse, useOne } from '../hooks/extras.js'
 
 const NOW = Date.now()
 const iso = (ms: number) => new Date(ms).toISOString()
@@ -927,7 +929,7 @@ test('/manapool lists its options as the hint', async ($, on) => {
   on('session.start', (_: unknown, e: any) => ({ cwd: e.cwd }))
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true } as any)
   expect(spec?.name).toBe('manapool')
-  expect(spec?.argumentHint).toBe('history | theme | names | mini | full | export | share | close | test-notify')
+  expect(spec?.argumentHint).toBe('history | resets | credits | theme | names | mini | full | export | share | close | test-notify')
 })
 
 test('/manapool answers with the plain-text summary', async ($, on) => {
@@ -1205,4 +1207,394 @@ test('terminal: the drill-down list draws', async ($, on) => {
   expect(w).toMatch(/3 sessions/)
   expect(w).toContain('secret-client')
   await ui.unmount()
+})
+
+// Limit resets.  A used reset drops a window's percent with the same resetsAt;
+// scan.py saves that reading marked rs.  Everything on the band counts from it.
+test('sinceReset keeps a window\'s readings from its newest reset on', () => {
+  const r = 'x'
+  const L = [{ at: 3, kind: 'seven_day', pct: 4, resetsAt: r, rs: 76 }, { at: 1, kind: 'seven_day', pct: 80, resetsAt: r }, { at: 5, kind: 'seven_day', pct: 6, resetsAt: r }]
+  expect(sinceReset(L).map(x => x.pct)).toEqual([4, 6])
+  expect(sinceReset(L.slice(1, 2)).map(x => x.pct)).toEqual([80])
+})
+
+test('after a used reset, 7D pace counts from the reset, not from the old high', async ($, on) => {
+  const ra = iso(NOW + 3 * 86400e3), s = NOW / 1000
+  const samples = [
+    { at: s - 2 * 86400, kind: 'seven_day', pct: 70, resetsAt: ra },
+    { at: s - 6 * 3600, kind: 'seven_day', pct: 80, resetsAt: ra },
+    { at: s - 3600, kind: 'seven_day', pct: 2, resetsAt: ra, rs: 78 },
+    { at: s - 60, kind: 'seven_day', pct: 3, resetsAt: ra },
+  ]
+  seed(on, viewOf(12, 3, { samples }))
+  const ui = await $.ui.mount(BAND('terminal'))
+  const w = await words(ui)
+  // 2% at the reset to 3% now over the last day: 1%/day.  Counted from the
+  // 80% before it, the pace was negative and the band showed none.
+  expect(w).toMatch(/pace ~1\.0%\/day/)
+  expect(w).not.toMatch(/runs out/)
+  await ui.unmount()
+})
+
+test('a reading scan.py calls stale after a reset does not bring the old percent back', async ($, on) => {
+  const views: any[] = []
+  const ra = iso(NOW + 3 * 86400e3), s = NOW / 1000
+  const smp = [{ at: s - 7200, kind: 'seven_day', pct: 80, resetsAt: ra }, { at: s - 600, kind: 'seven_day', pct: 4, resetsAt: ra, rs: 76 }]
+  on('process.run', (_: unknown, e: any) => {
+    const argv = [...(e.argv ?? [])] as string[]
+    const out = argv.includes('-c') ? '3' : JSON.stringify({ _samples: smp, _stale: [`seven_day|${ra}`], _check: null })
+    return { value: { exitCode: 0, stdout: out, stderr: '' } } as any
+  })
+  on('command.register', () => ({ value: { command: 'manapool' } }))
+  on('session.start', (_: unknown, e: any) => ({ cwd: e.cwd }))
+  on('session.id', () => ({ value: 'test-session' }))
+  // this session last heard 80% (before the reset)
+  on('session.usage', () => ({ value: { rateLimits: [{ kind: 'seven_day', percentUsed: 80, resetsAt: ra }] } }) as any)
+  on('session.model', () => ({ value: 'claude-sonnet-5-5' }))
+  on('fs.read', () => ({ value: '{"version":"0.0.0"}' }))
+  on('store.get', () => ({ value: undefined }))
+  on('store.set', () => ({ value: undefined }))
+  on('store.keys', () => ({ value: [] }))
+  on('store.delete', () => ({ value: undefined }))
+  on('clock.now', () => ({ value: Date.now() }))
+  on('clock.sleep', () => ({ value: undefined }))
+  on('clock.every', () => ({ value: undefined }))
+  on('state.set', (_: unknown, e: any) => {
+    if (e.key === 'view') views.push(e.value?.value)
+    return { value: { isSet: true, version: 2 } }
+  })
+  seed(on, viewOf(12, 30))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true } as any)
+  await wait(400)
+  const got = views.filter(Boolean).find(v => v.wins?.length === 1)
+  expect(got?.wins[0].pct).toBe(4)
+})
+
+// Limit resets and credits typed in with /manapool resets|credits (extras.ts).
+// Local times, so the tests pass in any time zone.
+const T0 = new Date(2026, 11, 8, 12, 0).getTime()  // Tue Dec 8 2026, noon
+const at = (d: number, h: number, m = 0) => new Date(2026, 11, d, h, m).getTime()
+const HR = 3600e3, DY = 86400e3
+
+test('extras: dates and times are read as typed', () => {
+  expect(parseWhen(['2026-12-10', '5:00pm'])?.ms).toBe(at(10, 17))
+  expect(parseWhen(['2026-12-10', '5', 'pm'])?.ms).toBe(at(10, 17))
+  expect(parseWhen(['2026-12-10', '17:30'])?.ms).toBe(at(10, 17, 30))
+  expect(parseWhen(['2026-12-10'])?.ms).toBe(at(10, 23, 59))  // a date alone: the end of that day
+  expect(parseWhen(['2026-12-10', '2'])?.ms).toBe(at(10, 23, 59)) // "2" is a count, not a time
+  expect(parseWhen(['2026-02-30'])).toBe(null)
+  expect(parseWhen(['tomorrow'])).toBe(null)
+})
+
+test('extras: /manapool resets adds, counts down and removes', () => {
+  const a = resetsCommand('add full 2026-12-10 5:00pm 2', loadExtras(undefined), T0)
+  expect(a.next?.list).toEqual([{ id: 1, kind: 'reset', type: 'full', count: 2, expires: at(10, 17) }])
+  expect(a.text).toMatch(/^Added: 2 Full · expires Thu, 5:00/)
+  const b = resetsCommand('add FABLE 2027-03-09 2:59am', a.next!, T0)
+  expect(b.next?.list[1]).toMatchObject({ id: 2, type: 'fable', count: 1 })
+  expect(resetsCommand('add 2026-12-10', a.next!, T0).next).toBeUndefined()  // no type
+  expect(resetsCommand('add full', a.next!, T0).next).toBeUndefined()        // no date
+  const c = resetsCommand('used full', b.next!, T0)
+  expect(c.next?.list.find(e => e.id === 1)?.count).toBe(1)
+  expect(c.text).toMatch(/^Counted\.  1 Full left/)
+  // the list is shown soonest first, so 2 is the Fable one
+  const d = resetsCommand('remove 2', c.next!, T0)
+  expect(d.next?.list.map(e => e.id)).toEqual([1])
+  expect(resetsCommand('remove 9', d.next!, T0).next).toBeUndefined()
+})
+
+test('extras: /manapool credits keeps the name as typed', () => {
+  const a = creditsCommand('add 500 weekly 2027-01-08 11:59pm Claude Duet', loadExtras(undefined), T0)
+  expect(a.next?.list[0]).toMatchObject({ kind: 'credit', amount: 500, every: 'week', name: 'Claude Duet', expires: new Date(2027, 0, 8, 23, 59).getTime() })
+  expect(a.text).toMatch(/^Added: Claude Duet, \$500 a week · ends Jan 8, 2027/)
+  expect(creditsCommand('add Duet 2027-01-08', loadExtras(undefined), T0).next).toBeUndefined()  // no amount
+  expect(creditsCommand('remove 1', a.next!, T0).next?.list).toEqual([])
+})
+
+test('extras: a saved list with bad entries keeps only the good ones', () => {
+  const x = loadExtras({ list: [
+    { id: 1, kind: 'reset', type: 'full', count: 2, expires: T0 },
+    { id: 2, kind: 'reset', type: 'weekly', count: 1, expires: T0 },  // no such type
+    { id: 3, kind: 'reset', type: 'full', count: 0, expires: T0 },    // none left
+    { id: 4, kind: 'credit', amount: 5, expires: 'soon' },
+    null, 'x',
+  ], used: { at: 'x' } })
+  expect(x.list.map(e => e.id)).toEqual([1])
+  expect(x.used).toBeUndefined()
+  expect(loadExtras('junk')).toEqual({ list: [] })
+})
+
+test('extras: a used reset counts down the one that expires first', () => {
+  const x = loadExtras({ list: [
+    { id: 1, kind: 'reset', type: 'full', count: 1, expires: at(20, 9) },
+    { id: 2, kind: 'reset', type: 'full', count: 1, expires: at(10, 17) },
+    { id: 3, kind: 'reset', type: 'fable', count: 1, expires: at(9, 17) },
+  ] })
+  expect(useOne(x, 'full')?.list.map(e => e.id)).toEqual([1, 3])
+  expect(useOne(x, 'fable')?.list.map(e => e.id)).toEqual([1, 2])
+  expect(useOne(x)?.list.map(e => e.id)).toEqual([1, 2])  // no type: the first of any
+  expect(useOne(loadExtras(undefined), 'full')).toBe(null)
+})
+
+test('extras: the band row shows only when a reset expires soon or a bar runs out', () => {
+  const far = loadExtras({ list: [{ id: 1, kind: 'reset', type: 'full', count: 2, expires: at(30, 17) }] })
+  expect(bandRow(far, T0, 60, undefined, false)).toBe(null)
+  const run = bandRow(far, T0, 60, undefined, true)
+  expect(run?.pill?.label).toBe('Reset available')
+  expect(run?.lead).toBe('2 Full')
+  expect(run?.rest).toMatch(/restores 60\.0% of 7D · first expires Dec 30/)
+  const soon = loadExtras({ list: [{ id: 1, kind: 'reset', type: 'full', count: 1, expires: at(10, 17) }] })
+  const r = bandRow(soon, T0, 60, undefined, false)
+  expect(r?.pill?.label).toMatch(/^Expires in 2d/)
+  expect(r?.rest).toMatch(/expires Thu, 5:00/)
+  expect(bandRow(soon, at(11, 0), 60, undefined, true)).toBe(null)  // expired: nothing to offer
+  expect(bandRow(undefined, T0, 60, undefined, true)).toBe(null)
+})
+
+test('extras: reminders 3 days and 1 day before, one name per entry', () => {
+  const x = loadExtras({ list: [
+    { id: 1, kind: 'reset', type: 'full', count: 2, expires: T0 + 2 * DY },
+    { id: 2, kind: 'credit', amount: 500, every: 'week', name: 'Claude Duet', expires: T0 + 12 * HR },
+    { id: 3, kind: 'reset', type: 'fable', count: 1, expires: T0 + 5 * DY },
+  ] })
+  const r = dueReminders(x, T0, 41)
+  expect(r.map(o => [o.name, o.value])).toEqual([['extra-1', `${T0 + 2 * DY}@3d`], ['extra-2', `${T0 + 12 * HR}@1d`]])
+  expect(r[0]!.text).toMatch(/^Full resets \(2\) expire .*7D at 41%\.$/)
+  expect(r[1]!.text).toMatch(/^Claude Duet ends /)
+  // a day later the reset reaches the 1-day step: same name, new value
+  expect(dueReminders(x, T0 + DY + HR, 41)[0]).toMatchObject({ name: 'extra-1', value: `${T0 + 2 * DY}@1d` })
+})
+
+test('extras: a reset seen on the meter is told apart as Full or Fable', () => {
+  const r5 = 'a', r7 = 'b'
+  const wins = [{ kind: 'five_hour', pct: 0, resetsAt: r5 }, { kind: 'seven_day', pct: 1, resetsAt: r7 }] as any
+  const none = loadExtras(undefined)
+  const fab = loadExtras({ list: [{ id: 1, kind: 'reset', type: 'fable', count: 1, expires: T0 + DY }] })
+  // 5H and 7D dropped together, 7D to about 0: Full
+  const full = [{ at: 1000, kind: 'five_hour', pct: 0, resetsAt: r5, rs: 70 }, { at: 1030, kind: 'seven_day', pct: 1, resetsAt: r7, rs: 79 }]
+  expect(seenUse(full as any, wins, none)).toEqual({ at: 1030, type: 'full', kind: 'seven_day', from: 80, to: 1 })
+  // 7D down only part way: Fable
+  const part = [{ at: 1000, kind: 'seven_day', pct: 50, resetsAt: r7, rs: 30 }]
+  expect(seenUse(part as any, wins, none)?.type).toBe('fable')
+  // only 5H dropped: Fable if one is banked, else Full
+  const only5 = [{ at: 1000, kind: 'five_hour', pct: 0, resetsAt: r5, rs: 70 }]
+  expect(seenUse(only5 as any, wins, fab)?.type).toBe('fable')
+  expect(seenUse(only5 as any, wins, none)?.type).toBe('full')
+  // a mark from a finished window is not a new use
+  expect(seenUse([{ at: 1000, kind: 'five_hour', pct: 0, resetsAt: 'old', rs: 70 }] as any, wins, none)).toBe(null)
+})
+
+test('extras: one use seen in two scans counts one reset, of the right type', () => {
+  // Full x2 and Fable x1 banked, as on the Usage page
+  const x = loadExtras({ list: [
+    { id: 1, kind: 'reset', type: 'full', count: 2, expires: at(10, 17) },
+    { id: 2, kind: 'reset', type: 'fable', count: 1, expires: new Date(2027, 2, 9, 2, 59).getTime() },
+  ] })
+  const left = (e: any) => e.list.map((o: any) => `${o.type}${o.count}`).join(' ')
+  // the 5H mark first (5H only, a Fable banked: read as Fable) ...
+  const a = applyUse(x, { at: 1000, type: 'fable', kind: 'five_hour', from: 70, to: 0 })
+  expect(left(a.next)).toBe('full2')
+  // ... then the 7D mark, 10 minutes later, says Full: the Fable comes back
+  const b = applyUse(a.next, { at: 1600, type: 'full', kind: 'seven_day', from: 80, to: 1 })
+  expect(b.told).toBe(true)
+  expect(left(b.next)).toBe('full1 fable1')
+  // the other order: 7D first says Full, a later 5H-only mark changes nothing
+  const c = applyUse(x, { at: 1000, type: 'full', kind: 'seven_day', from: 80, to: 1 })
+  const d = applyUse(c.next, { at: 1300, type: 'fable', kind: 'five_hour', from: 70, to: 0 })
+  expect(d.told).toBe(false)
+  expect(left(d.next)).toBe('full1 fable1')
+  expect(d.next.used).toMatchObject({ at: 1300, type: 'full', kind: 'seven_day' })
+  // a second use an hour later is a second reset
+  expect(left(applyUse(c.next, { at: 1000 + 3600, type: 'full', kind: 'seven_day', from: 50, to: 0 }).next)).toBe('fable1')
+})
+
+test('a reset seen on the meter counts one down, once across sessions', async ($, on) => {
+  const ra5 = iso(NOW + 2 * 3600e3), ra7 = iso(NOW + 3 * 86400e3), s = Math.floor(NOW / 1000)
+  const smp = [
+    { at: s - 7200, kind: 'seven_day', pct: 80, resetsAt: ra7 },
+    { at: s - 600, kind: 'five_hour', pct: 0, resetsAt: ra5, rs: 60 },
+    { at: s - 590, kind: 'seven_day', pct: 1, resetsAt: ra7, rs: 79 },
+  ]
+  const claims: string[] = [], saved: any[] = [], toasts: string[] = []
+  on('process.run', (_: unknown, e: any) => {
+    const argv = [...(e.argv ?? [])] as string[]
+    const c = argv.find(a => a.startsWith('--claim='))
+    if (c) claims.push(c)
+    const out = argv.includes('-c') ? '3' : c ? JSON.stringify({ claimed: true }) : JSON.stringify({ _samples: smp, _check: null })
+    return { value: { exitCode: 0, stdout: out, stderr: '' } } as any
+  })
+  on('command.register', () => ({ value: { command: 'manapool' } }))
+  on('session.start', (_: unknown, e: any) => ({ cwd: e.cwd }))
+  on('session.id', () => ({ value: 'test-session' }))
+  on('session.usage', () => ({ value: { rateLimits: [
+    { kind: 'five_hour', percentUsed: 0, resetsAt: ra5 }, { kind: 'seven_day', percentUsed: 1, resetsAt: ra7 }] } }) as any)
+  on('session.model', () => ({ value: 'claude-sonnet-5-5' }))
+  on('fs.read', () => ({ value: '{"version":"0.0.0"}' }))
+  on('store.get', (_: unknown, e: any) => ({ value: e?.key === 'extras'
+    ? { list: [{ id: 1, kind: 'reset', type: 'full', count: 2, expires: NOW + 2 * DY }] } : undefined }))
+  on('store.set', (_: unknown, e: any) => { if (e?.key === 'extras') saved.push(e.value); return { value: undefined } })
+  on('store.keys', () => ({ value: [] }))
+  on('store.delete', () => ({ value: undefined }))
+  on('ui.toast', (_: unknown, e: any) => { toasts.push(String(e?.text ?? e?.message ?? JSON.stringify(e))); return { value: undefined } })
+  on('clock.now', () => ({ value: NOW }))
+  on('clock.sleep', () => ({ value: undefined }))
+  on('clock.every', () => ({ value: undefined }))
+  on('state.set', () => ({ value: { isSet: true, version: 2 } }))
+  seed(on, viewOf(12, 30))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true } as any)
+  await wait(400)
+  expect(claims).toContain(`--claim=resetUsed|${s - 590}`)
+  expect(saved.at(-1)?.list[0]?.count).toBe(1)
+  expect(saved.at(-1)?.used).toMatchObject({ type: 'full', kind: 'seven_day', from: 80, to: 1 })
+  expect(toasts.some(t => /Limit reset used: 7D 80% → 1%\.  1 Full left/.test(t))).toBe(true)
+})
+
+test('desktop: the Resets row draws its pill', async ($, on) => {
+  seed(on, viewOf(12, 5, { extras: { list: [{ id: 1, kind: 'reset', type: 'full', count: 2, expires: NOW + 2 * DY + HR }] } }))
+  const ui = await $.ui.mount(BAND('desktop'))
+  const all = JSON.stringify(await ui.findAll({} as any))
+  expect(all).toContain('2 Full')
+  expect(all).toMatch(/Expires in 2d/)
+  await ui.unmount()
+})
+
+test('the band shows a reset that expires within a week', async ($, on) => {
+  // 7D at 5%: no bar runs out, so the pill is the expiry, not "Reset available"
+  seed(on, viewOf(12, 5, { extras: { list: [{ id: 1, kind: 'reset', type: 'full', count: 2, expires: NOW + 2 * DY + HR }] } }))
+  const ui = await $.ui.mount(BAND('terminal'))
+  const w = await words(ui)
+  expect(w).toMatch(/Resets/)
+  expect(w).toMatch(/2 Full/)
+  expect(w).toMatch(/Expires in 2d/)
+  await ui.unmount()
+})
+
+test('/manapool resets add saves the reset', async ($, on) => {
+  const saved: any[] = []
+  on('clock.now', () => ({ value: T0 }))
+  on('store.get', () => ({ value: undefined }))
+  on('store.set', (_: unknown, e: any) => { if (e?.key === 'extras') saved.push(e.value); return { value: undefined } })
+  seed(on, viewOf(12, 30))
+  const r: any = await ($ as any).command.run({ command: 'manapool', args: 'resets add full 2026-12-10 5:00pm 2' })
+  expect(String(r?.text)).toMatch(/^Added: 2 Full/)
+  expect(saved[0]?.list).toEqual([{ id: 1, kind: 'reset', type: 'full', count: 2, expires: at(10, 17) }])
+  const l: any = await ($ as any).command.run({ command: 'manapool', args: 'credits' })
+  expect(String(l?.text)).toMatch(/^Credits\nNone\./)
+})
+
+test('a reset expiring in 2 days sends one reminder, claimed across sessions', async ($, on) => {
+  const ra5 = iso(NOW + 2 * 3600e3), exp = NOW + 2 * DY
+  const claims: string[] = [], toasts: string[] = [], notes: string[] = []
+  on('process.run', (_: unknown, e: any) => {
+    const argv = [...(e.argv ?? [])] as string[]
+    const c = argv.find(a => a.startsWith('--claim='))
+    if (c) claims.push(c)
+    const out = argv.includes('-c') ? '3' : c ? JSON.stringify({ claimed: true }) : JSON.stringify({ _samples: [], _check: null })
+    return { value: { exitCode: 0, stdout: out, stderr: '' } } as any
+  })
+  on('command.register', () => ({ value: { command: 'manapool' } }))
+  on('session.start', (_: unknown, e: any) => ({ cwd: e.cwd }))
+  on('session.id', () => ({ value: 'test-session' }))
+  on('session.usage', () => ({ value: { rateLimits: [{ kind: 'five_hour', percentUsed: 12, resetsAt: ra5 }] } }) as any)
+  on('session.model', () => ({ value: 'claude-sonnet-5-5' }))
+  on('fs.read', () => ({ value: '{"version":"0.0.0"}' }))
+  on('store.get', (_: unknown, e: any) => ({ value: e?.key === 'extras'
+    ? { list: [{ id: 1, kind: 'reset', type: 'full', count: 2, expires: exp }] } : undefined }))
+  on('store.set', () => ({ value: undefined }))
+  on('store.keys', () => ({ value: [] }))
+  on('store.delete', () => ({ value: undefined }))
+  on('ui.toast', (_: unknown, e: any) => { toasts.push(JSON.stringify(e)); return { value: undefined } })
+  on('ui.notify', (_: unknown, e: any) => { notes.push(JSON.stringify(e)); return { value: { isSent: true, channel: 'client' as const } } })
+  on('clock.now', () => ({ value: NOW }))
+  on('clock.sleep', () => ({ value: undefined }))
+  on('clock.every', () => ({ value: undefined }))
+  on('state.set', () => ({ value: { isSet: true, version: 2 } }))
+  seed(on, viewOf(12, 30))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true } as any)
+  await wait(400)
+  expect(claims).toContain(`--claim=extra-1|${exp}@3d`)
+  expect(toasts.some(t => /Full resets \(2\) expire/.test(t))).toBe(true)
+  expect(notes.some(t => /Full resets \(2\) expire/.test(t))).toBe(true)
+})
+
+test('the manual lists the resets and credits with what a reset gives back', async ($, on) => {
+  seed(on, viewOf(12, 30, { check: CHECK, session: SESSION, extras: { list: [
+    { id: 1, kind: 'reset', type: 'full', count: 2, expires: NOW + 2 * DY },
+    { id: 2, kind: 'credit', amount: 500, every: 'week', name: 'Claude Duet', expires: NOW + 30 * DY },
+  ] } }))
+  on('store.get', () => ({ value: [] }))
+  const ui = await $.ui.mount({ plugin: 'manapool', component: 'Pane', requestId: 'manapool', surface: 'desktop',
+    props: { title: 'Mana Pool', isFocused: false, bodyColumns: 60, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} } } as any)
+  const all = JSON.stringify(await ui.findAll({} as any))
+  expect(all).toContain('## Limit resets and credits')
+  expect(all).toMatch(/\| Full \| 2 \| [A-Z][a-z]{2}, [^|]+ \| 30\.0% of 7D · 5H 12\.0% \|/)
+  expect(all).toMatch(/\| Claude Duet \| \$500 \| Weekly \| /)
+  await ui.unmount()
+})
+
+test('/manapool resets add on a full store says it was not saved', async ($, on) => {
+  on('clock.now', () => ({ value: T0 }))
+  on('store.get', () => ({ value: undefined }))
+  on('store.set', () => ({ deny: 'store full' }) as any)
+  seed(on, viewOf(12, 30))
+  const r: any = await ($ as any).command.run({ command: 'manapool', args: 'resets add full 2026-12-10 5:00pm' })
+  expect(String(r?.text)).toBe('Not saved: Mana Pool storage is full.')
+})
+
+// Typeahead: the rows under the prompt box while a /manapool word is typed.
+const ta = (before: string, token: string, x?: any) => rowsFor(before, token, x, T0)
+const words2 = (r: { text: string }[]) => r.map(o => o.text)
+
+test('typeahead: the first word offers the commands that start with it', () => {
+  expect(words2(ta('/manapool ', 'r'))).toEqual(['resets'])
+  expect(words2(ta('/manapool ', 'c'))).toEqual(['credits', 'close'])
+  expect(ta('/manapool ', 'h')[0]).toEqual({ text: 'history', description: 'History pane' })
+  expect(ta('/other ', 'r')).toEqual([])
+  expect(ta('hello ', 'r')).toEqual([])
+})
+
+test('typeahead: resets add walks type, date, time and count', () => {
+  expect(ta('/manapool resets ', 'a')[0]?.description).toBe('full|fable YYYY-MM-DD [time] [count]')
+  expect(words2(ta('/manapool resets add ', 'f'))).toEqual(['full', 'fable'])
+  expect(ta('/manapool resets add full ', '2')).toEqual([{ text: '2', label: 'Date', description: 'YYYY-MM-DD' }])
+  expect(ta('/manapool resets add full 2026-12-10 ', '5')[0]?.label).toBe('Time')
+  expect(ta('/manapool resets add full 2026-12-10 5:00pm ', '2')[0]?.label).toBe('Count')
+  expect(ta('/manapool resets add full 2026-12-10 5:00pm 2 ', 'x')).toEqual([])  // nothing more
+  expect(words2(ta('/manapool resets used ', 'f'))).toEqual(['full', 'fable'])
+})
+
+test('typeahead: remove lists the saved lines by number', () => {
+  const x = loadExtras({ list: [
+    { id: 1, kind: 'reset', type: 'fable', count: 1, expires: new Date(2027, 2, 9, 2, 59).getTime() },
+    { id: 2, kind: 'reset', type: 'full', count: 2, expires: at(10, 17) },
+  ] })
+  // soonest first, as /manapool resets lists them
+  expect(ta('/manapool resets remove ', '1', x)).toEqual([{ text: '1', description: expect.stringMatching(/^2 Full · expires Thu, 5:00/) }])
+  expect(ta('/manapool resets remove ', '2', x)[0]?.description).toMatch(/^1 Fable · expires Mar 9, 2027/)
+  expect(ta('/manapool resets remove ', '1', loadExtras(undefined))[0]).toMatchObject({ label: 'Number', description: 'None listed' })
+})
+
+test('typeahead: credits add takes weekly or goes straight to the date', () => {
+  expect(ta('/manapool credits add ', '5')[0]?.label).toBe('Amount')
+  expect(words2(ta('/manapool credits add 500 ', 'w'))).toEqual(['weekly'])
+  expect(ta('/manapool credits add 500 ', '2')[0]?.label).toBe('Date')
+  expect(ta('/manapool credits add 500 weekly ', '2')[0]?.label).toBe('Date')
+  expect(ta('/manapool credits add 500 2027-01-08 ', '1')[0]?.label).toBe('Time')
+  expect(ta('/manapool credits add 500 weekly 2027-01-08 ', '1')[0]?.label).toBe('Time')
+})
+
+test('typeahead: theme offers the colours and sync on|off', () => {
+  expect(ta('/manapool theme ', 'r')).toEqual([{ text: 'ruby', description: 'Ruby' }, { text: 'rosequartz', description: 'Rose Quartz' }])
+  expect(words2(ta('/manapool theme sync ', 'o'))).toEqual(['on', 'off'])
+  expect(ta('/manapool theme ruby ', 'x')).toEqual([])
+})
+
+test('typeahead: the rows join the engine\'s own, only for /manapool', async ($, on) => {
+  on('clock.now', () => ({ value: T0 }))
+  on('store.get', () => ({ value: undefined }))
+  on('prompt.autocomplete', () => ({ suggestions: [{ text: 'engine-row' }] }))
+  const r: any = await ($ as any).prompt.autocomplete({ text: '/manapool res', cursor: 13, token: 'res', start: 10 })
+  expect(r.suggestions.map((o: any) => o.text)).toEqual(['engine-row', 'resets'])
+  const o: any = await ($ as any).prompt.autocomplete({ text: 'hello res', cursor: 9, token: 'res', start: 6 })
+  expect(o.suggestions.map((x: any) => x.text)).toEqual(['engine-row'])
 })

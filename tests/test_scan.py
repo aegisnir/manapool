@@ -1662,5 +1662,73 @@ text_ = open(out_csv, encoding="utf-8").read().splitlines()
 check("csv: formulas neutralised, numbers kept", text_, ["project,n", "'=HYPERLINK(1),-3", "'@x,2.5", "'+1,0", "'-x,1", "plain,4"])
 shutil.rmtree(home)
 
+# Limit resets.  A used reset ("Reset for free" on claude.ai) drops a window's
+# percent while resetsAt stays the same.  A lower reading counts as a reset
+# only when it is fresh: this session's newest reply came after the top
+# reading was saved.  Otherwise it is a stale session, as before.
+def reset_home(reply_at):
+    """A session "rs1" whose newest main-thread reply is at reply_at."""
+    home = home_with({"rs1.jsonl": [user(reply_at - 5), asst(reply_at, "r1", "claude-sonnet-5-5", i=10)]})
+    return home, os.path.join(home, "data")
+
+
+def log_of(dd):
+    return [json.loads(l) for l in open(os.path.join(dd, "samples.jsonl"))]
+
+
+res7 = iso(NOW + 3 * 86400)  # a 7D window with 3 days to go
+rargs = [NOW - 3600, "--session-id=rs1"]
+# Stale: the top (80%) was saved after this session's newest reply.
+home, dd = reset_home(NOW - 300)
+run_in(home, [*rargs, f"--data-dir={dd}", f"--reading=seven_day|{res7}|80", f"--now={NOW - 200}"])
+d = run_in(home, [*rargs, f"--data-dir={dd}", f"--reading=seven_day|{res7}|5", f"--now={NOW}"])
+check("reset: a lower reading older than the top is stale, not a reset", [s["pct"] for s in log_of(dd)], [80])
+check("reset: ...and the mod is told to ignore it", d["_stale"], [f"seven_day|{res7}"])
+shutil.rmtree(home)
+# Fresh: the top was saved, then this session got a reply showing 5%.
+home, dd = reset_home(NOW - 100)
+run_in(home, [*rargs, f"--data-dir={dd}", f"--reading=seven_day|{res7}|80", f"--now={NOW - 200}"])
+d = run_in(home, [*rargs, f"--data-dir={dd}", f"--reading=seven_day|{res7}|5", f"--now={NOW}"])
+lg = log_of(dd)
+check("reset: a fresh reading 75 points lower is kept as a reset", [(s["pct"], s.get("rs")) for s in lg], [(80, None), (5, 75)])
+check("reset: ...the mod gets both readings, the reset marked", [(s["pct"], s.get("rs")) for s in d["_samples"] if s["resetsAt"] == res7], [(80, None), (5, 75)])
+check("reset: ...nothing stale", d["_stale"], [])
+# A session not heard from since the reset still reports 80%: stale.
+home2 = home_with({"rs1.jsonl": [user(NOW - 400), asst(NOW - 395, "r0", "claude-sonnet-5-5", i=10)]})
+shutil.copytree(dd, os.path.join(home2, "data"))
+d = run_in(home2, [*rargs, f"--data-dir={os.path.join(home2, 'data')}", f"--reading=seven_day|{res7}|80", f"--now={NOW + 10}"])
+check("reset: after a reset, the old high figure from a quiet session is stale", d["_stale"], [f"seven_day|{res7}"])
+check("reset: ...and is not saved", [s["pct"] for s in log_of(os.path.join(home2, "data"))], [80, 5])
+shutil.rmtree(home2)
+# New use after the reset (a newer reply here) climbs from the reset's figure.
+def reply(home_, t, mid):
+    with open(os.path.join(home_, ".claude", "projects", "p", "rs1.jsonl"), "a") as f:
+        f.write(json.dumps(asst(t, mid, "claude-sonnet-5-5", i=10)) + "\n")
+    # the scanner skips files last changed before the oldest window it reads
+    os.utime(os.path.join(home_, ".claude", "projects", "p", "rs1.jsonl"), (t, t))
+
+
+reply(home, NOW + 15, "r2")
+d = run_in(home, [*rargs, f"--data-dir={dd}", f"--reading=seven_day|{res7}|7", f"--now={NOW + 20}"])
+check("reset: use after the reset is saved again", [s["pct"] for s in log_of(dd)], [80, 5, 7])
+# Half a point down after a fresh reply: under RESET_DROP, so just stale.
+reply(home, NOW + 25, "r3")
+d = run_in(home, [*rargs, f"--data-dir={dd}", f"--reading=seven_day|{res7}|6.5", f"--now={NOW + 30}"])
+check("reset: a drop under RESET_DROP is not a reset", ([s["pct"] for s in log_of(dd)], d["_stale"]), ([80, 5, 7], [f"seven_day|{res7}"]))
+shutil.rmtree(home)
+
+# A finished 5H window with a reset gets no ledger row (its percent no longer
+# says how much work it held), while a normal one beside it does.
+end = NOW - 600; st = end - 5 * 3600; ra_r = iso(end)
+end2 = st - 60; st2 = end2 - 5 * 3600; ra_n = iso(end2)
+files = {"s.jsonl": [user(st2 + 60), asst(st2 + 120, "n1", "claude-sonnet-5-5", i=1000),
+                     user(st + 60), asst(st + 120, "m1", "claude-sonnet-5-5", i=1000),
+                     asst(st + 7200, "m2", "claude-sonnet-5-5", i=1000)]}
+smp = [{"at": st2 + 30, "kind": "five_hour", "pct": 0, "resetsAt": ra_n}, {"at": st2 + 3600, "kind": "five_hour", "pct": 20, "resetsAt": ra_n},
+       {"at": st + 30, "kind": "five_hour", "pct": 0, "resetsAt": ra_r}, {"at": st + 3600, "kind": "five_hour", "pct": 60, "resetsAt": ra_r},
+       {"at": st + 5400, "kind": "five_hour", "pct": 0, "resetsAt": ra_r, "rs": 60}, {"at": st + 9000, "kind": "five_hour", "pct": 20, "resetsAt": ra_r}]
+d = run(files, [NOW - 3600], {"samples": smp, "ledger": []})
+check("reset: a finished window with a reset gets no ledger row", sorted(r["resetsAt"] for r in d["_ledgerNew"]), [ra_n])
+
 print("\nFAILURES:", fails)
 sys.exit(1 if fails else 0)
