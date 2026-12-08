@@ -32,3 +32,4 @@ jobs:
           python-version: "3.x"
       # -I: ignore any Python settings or packages on the machine, as the mod does
       - run: python -I tests/test_scan.py
+      - run: python -I tests/test_prices.py  # the weekly price check's reader, on a saved page
