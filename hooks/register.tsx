@@ -2,7 +2,7 @@ import { atom, read, update } from 'claude-code'
 import type { Register } from 'claude-code'
 
 import type { Check, LedgerRow, Sample, Session, View, Win } from '../types'
-import { CMD, KEEP_SESSION_MS, MAX_LEDGER, MAX_SESSIONS, NO_TOKENS, SPAN, TTL_MS, WALL_MS, cap, clock, derive, dur, esc, fmt, historyReply, pctTxt, summaryText } from './numbers.js'
+import { CMD, KEEP_SESSION_MS, MAX_LEDGER, MAX_SESSIONS, NO_TOKENS, SPAN, TTL_MS, WALL_MS, cap, clock, derive, dur, esc, fmt, historyReply, pctTxt, sinceReset, summaryText } from './numbers.js'
 import type { Pill } from './numbers.js'
 import { DEFAULT_LOOK, HIST, INK, LOOKS, LOOK_NAMES, LVL, LVL_KEY, ME, SEP, SPIN_SVG, SURFACE, SWITCH_ON, darkOf, switchSvg, hexOk, lookFromScene, lookOf, mix, palette, setLook, shiftEnd, shiftStart, swatchSvg, tipOk, toLook, toneKey } from './look.js'
 import type { LookName } from './look.js'
@@ -60,12 +60,14 @@ const ARGS = ['history', 'theme', 'mini', 'full', 'export', 'share', 'close', 't
 
 // A window's percent only ever goes up: a lower reading is stale (an older
 // copy of the mod in another session), so the log is cleaned on every read.
+// The one exception is a used limit reset (rs): it starts the count again.
+// Same rule as scan.py's clean().
 const clean = (list: Sample[]): Sample[] => {
   const top = new Map<string, number>()
   return [...list].sort((a, b) => a.at - b.at).filter(s => {
     const k = `${s.kind}|${s.resetsAt ?? ''}`
     const t = top.get(k) ?? -1
-    if (s.pct <= t) return false
+    if (s.rs === undefined && s.pct <= t) return false
     top.set(k, s.pct)
     return true
   })
@@ -418,10 +420,15 @@ export const register: Register = on => {
       }
       // A session can report a stale percent (the meter moved in another
       // session it has not heard of yet).  Use the highest reading any session
-      // has logged for the same window.
+      // has logged for the same window, counted from its newest used limit
+      // reset.  A reading scan.py judged stale (_stale: older than the log's
+      // figure, e.g. from before a reset this session hasn't heard of) is
+      // left out, or a reset would read as the old high percent.
+      const stale = new Set<string>(Array.isArray(sums._stale) ? sums._stale : [])
       const wins: Win[] = limits.map((r, i) => {
-        const seen = samples.filter(s => s.kind === r.kind && s.resetsAt === r.resetsAt).reduce((m, s) => Math.max(m, s.pct), -1)
-        return { kind: r.kind, pct: Math.max(r.percentUsed, seen), resetsAt: r.resetsAt, tokens: sums[String(starts[i])] ?? NO_TOKENS }
+        const seen = sinceReset(samples.filter(s => s.kind === r.kind && s.resetsAt === r.resetsAt)).reduce((m, s) => Math.max(m, s.pct), -1)
+        const pct = stale.has(`${r.kind}|${r.resetsAt ?? ''}`) && seen >= 0 ? seen : Math.max(r.percentUsed, seen)
+        return { kind: r.kind, pct, resetsAt: r.resetsAt, tokens: sums[String(starts[i])] ?? NO_TOKENS }
       })
       // % of the 5H limit per work unit: trusted from 3% into the window,
       // carried over from the last window before that.

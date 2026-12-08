@@ -5,7 +5,7 @@
 import { expect, test } from 'claude-code/testing'
 import type { Mounted } from 'claude-code/testing'
 import { lookFromScene, lookOf, mixV, paint, setLook, swatchSvg } from '../hooks/look.js'
-import { historyReply } from '../hooks/numbers.js'
+import { historyReply, sinceReset } from '../hooks/numbers.js'
 
 const NOW = Date.now()
 const iso = (ms: number) => new Date(ms).toISOString()
@@ -938,4 +938,65 @@ test('/manapool answers with the plain-text summary', async ($, on) => {
   expect(text).toMatch(/^Elsewhere {2}3% of 5H/m)
   expect(text).toMatch(/^Cost: /m)
   expect(text).toMatch(/^Context: /m)
+})
+
+// Limit resets.  A used reset drops a window's percent with the same resetsAt;
+// scan.py saves that reading marked rs.  Everything on the band counts from it.
+test('sinceReset keeps a window\'s readings from its newest reset on', () => {
+  const r = 'x'
+  const L = [{ at: 3, kind: 'seven_day', pct: 4, resetsAt: r, rs: 76 }, { at: 1, kind: 'seven_day', pct: 80, resetsAt: r }, { at: 5, kind: 'seven_day', pct: 6, resetsAt: r }]
+  expect(sinceReset(L).map(x => x.pct)).toEqual([4, 6])
+  expect(sinceReset(L.slice(1, 2)).map(x => x.pct)).toEqual([80])
+})
+
+test('after a used reset, 7D pace counts from the reset, not from the old high', async ($, on) => {
+  const ra = iso(NOW + 3 * 86400e3), s = NOW / 1000
+  const samples = [
+    { at: s - 2 * 86400, kind: 'seven_day', pct: 70, resetsAt: ra },
+    { at: s - 6 * 3600, kind: 'seven_day', pct: 80, resetsAt: ra },
+    { at: s - 3600, kind: 'seven_day', pct: 2, resetsAt: ra, rs: 78 },
+    { at: s - 60, kind: 'seven_day', pct: 3, resetsAt: ra },
+  ]
+  seed(on, viewOf(12, 3, { samples }))
+  const ui = await $.ui.mount(BAND('terminal'))
+  const w = await words(ui)
+  // 2% at the reset to 3% now over the last day: 1%/day.  Counted from the
+  // 80% before it, the pace was negative and the band showed none.
+  expect(w).toMatch(/pace ~1\.0%\/day/)
+  expect(w).not.toMatch(/runs out/)
+  await ui.unmount()
+})
+
+test('a reading scan.py calls stale after a reset does not bring the old percent back', async ($, on) => {
+  const views: any[] = []
+  const ra = iso(NOW + 3 * 86400e3), s = NOW / 1000
+  const smp = [{ at: s - 7200, kind: 'seven_day', pct: 80, resetsAt: ra }, { at: s - 600, kind: 'seven_day', pct: 4, resetsAt: ra, rs: 76 }]
+  on('process.run', (_: unknown, e: any) => {
+    const argv = [...(e.argv ?? [])] as string[]
+    const out = argv.includes('-c') ? '3' : JSON.stringify({ _samples: smp, _stale: [`seven_day|${ra}`], _check: null })
+    return { value: { exitCode: 0, stdout: out, stderr: '' } } as any
+  })
+  on('command.register', () => ({ value: { command: 'manapool' } }))
+  on('session.start', (_: unknown, e: any) => ({ cwd: e.cwd }))
+  on('session.id', () => ({ value: 'test-session' }))
+  // this session last heard 80% (before the reset)
+  on('session.usage', () => ({ value: { rateLimits: [{ kind: 'seven_day', percentUsed: 80, resetsAt: ra }] } }) as any)
+  on('session.model', () => ({ value: 'claude-sonnet-5-5' }))
+  on('fs.read', () => ({ value: '{"version":"0.0.0"}' }))
+  on('store.get', () => ({ value: undefined }))
+  on('store.set', () => ({ value: undefined }))
+  on('store.keys', () => ({ value: [] }))
+  on('store.delete', () => ({ value: undefined }))
+  on('clock.now', () => ({ value: Date.now() }))
+  on('clock.sleep', () => ({ value: undefined }))
+  on('clock.every', () => ({ value: undefined }))
+  on('state.set', (_: unknown, e: any) => {
+    if (e.key === 'view') views.push(e.value?.value)
+    return { value: { isSet: true, version: 2 } }
+  })
+  seed(on, viewOf(12, 30))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true } as any)
+  await wait(400)
+  const got = views.filter(Boolean).find(v => v.wins?.length === 1)
+  expect(got?.wins[0].pct).toBe(4)
 })
