@@ -161,9 +161,16 @@ type HistView = {
   daily: Chart | null; pace: Chart | null; pace7: Chart | null; windows: Chart | null; byTime: Chart | null
   projects: Chart | null; hours: Chart | null; reread: Chart | null
   text: string[]  // the same, as plain lines, for a surface without Svg
+  // For the drill-down (drill.ts), so its rows are measured as the charts are:
+  per7: number                       // weighted work units per 1% of 7D (0: unknown)
+  weights: Record<string, number>    // each model's measured weight
+  dayWork: Record<string, number>    // each day's weighted work here
+  projOrder: string[]                // every project of the range, most work first
+  alias: Record<string, string>      // project -> "Project 1"... (empty unless hidden)
 }
 
-export const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last: number | null, now: number, width = 424): HistView => {
+// hide: show projects as Project 1, 2... (by work in the range), for screenshots.
+export const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last: number | null, now: number, width = 424, hide = false): HistView => {
   HW = Math.max(300, Math.min(1100, Math.floor(width))) - 16 // the card adds 8 px each side
   const hist = v.history
   const w7 = v.wins.find(w => w.kind === 'seven_day')
@@ -1025,11 +1032,16 @@ export const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last
   }
 
   // --- Projects: where the work went ---
+  // Hidden names (for screenshots): Project 1 is the range's biggest, and the
+  // same number is used in the drill-down, its pickers and its export.
+  const PW: Record<string, number> = {}
+  for (const k of keys) for (const [p, u] of Object.entries(D[k]?.p ?? {})) PW[p] = (PW[p] ?? 0) + u
+  const projOrder = Object.entries(PW).sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).map(e => e[0])
+  const alias: Record<string, string> = hide ? Object.fromEntries(projOrder.map((p, i) => [p, `Project ${i + 1}`])) : {}
+  const shown = (p: string) => alias[p] ?? p
   let projects: Chart | null = null
   {
-    const P: Record<string, number> = {}
-    for (const k of keys) for (const [p, u] of Object.entries(D[k]?.p ?? {})) P[p] = (P[p] ?? 0) + u
-    const all = Object.entries(P).sort((a, b) => b[1] - a[1])
+    const all = projOrder.map(p => [p, PW[p]!] as [string, number])
     if (all.length) {
       const topN = all.slice(0, 5), rest = all.slice(5).reduce((a, b) => a + b[1], 0)
       const rows = rest > 0 ? [...topN, ['Other', rest] as [string, number]] : topN
@@ -1037,19 +1049,21 @@ export const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last
       const max = Math.max(...rows.map(r => r[1]))
       let out = `<defs>${gradDef('pj', ME, false)}${gradDef('po', MODEL_COL.other!, false)}</defs>`, hv = ''
       const sum = all.reduce((a, b) => a + b[1], 0)
-      rows.forEach(([name, u], i) => {
+      rows.forEach(([raw, u], i) => {
+        const isRest = raw === 'Other' && i === rows.length - 1 && rest > 0
+        const name = isRest ? raw : shown(raw)
         const y = i * rowH + 4, w = Math.max(2, (u / max) * (HW - lx - 52))
         const nm = name.length > 20 ? name.slice(0, 19) + '…' : name
         out += `<text x="0" y="${y + 11}" fill="${INK}" font-size="11">${esc(nm)}</text>` +
-          rightBar(lx, y, w, 14, name === 'Other' && i === rows.length - 1 && rest > 0 ? 'url(#po)' : 'url(#pj)') +
+          rightBar(lx, y, w, 14, isRest ? 'url(#po)' : 'url(#pj)') +
           `<text x="${lx + w + 6}" y="${y + 11}" fill="${DIM}" font-size="11">${esc(valTxt(u))}</text>`
-        const isRest = name === 'Other' && i === rows.length - 1 && rest > 0
         hv += hover(hitRect(-4, y - 3, HW + 4, rowH), `<rect x="-4" y="${y - 3}" width="${HW + 4}" height="${rowH}" rx="4" fill="${INK}" fill-opacity=".07"/>`,
           tipBox(lx + w + 40, y - 3, Math.max(H, 48), [isRest ? `Other (${all.length - 5} folders)` : name, `${valTxt(u)} · ${Math.round((u / sum) * 100)}% of work`, `${fmt(u)} work units`]))
       })
       out += hv
-      projects = { svg: svgDoc(Math.max(H, 48), out), alt: `Top projects: ${rows.map(r => `${r[0]} ${valTxt(r[1])}`).join(', ')}`, right: `${unit}, ${range} days` }
-      text.push(`Projects: ${rows.slice(0, 3).map(r => `${r[0]} ${valTxt(r[1])}`).join(' · ')}`)
+      const label_ = (r: [string, number], i: number) => (rest > 0 && i === rows.length - 1 ? r[0] : shown(r[0]))
+      projects = { svg: svgDoc(Math.max(H, 48), out), alt: `Top projects: ${rows.map((r, i) => `${label_(r, i)} ${valTxt(r[1])}`).join(', ')}`, right: `${unit}, ${range} days` }
+      text.push(`Projects: ${rows.slice(0, 3).map((r, i) => `${label_(r, i)} ${valTxt(r[1])}`).join(' · ')}`)
     }
   }
 
@@ -1123,5 +1137,10 @@ export const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last
     }
   }
 
-  return { ok: Object.keys(D).length > 0, full: !!hist?.full, unit, tiles, daily, pace, pace7, windows, byTime, projects, hours, reread, text }
+  const dayWork: Record<string, number> = {}
+  for (const k of keys) dayWork[k] = dayTotal(D[k])
+  const weights: Record<string, number> = {}
+  for (const m of [...MODEL_ORDER, ...Object.keys(MMw)]) weights[m] = wOf(m)
+  return { ok: Object.keys(D).length > 0, full: !!hist?.full, unit, tiles, daily, pace, pace7, windows, byTime, projects, hours, reread, text,
+    per7, weights, dayWork, projOrder, alias }
 }

@@ -66,6 +66,8 @@ A **History** pane (the ▤ button on the band, or `/manapool history`), over 7,
 | Hours | Work by weekday and hour of day. |
 | Re-reading | Re-reading against new work, per day. |
 
+Pick a day or a project from the **Sessions** menu under Daily or Projects to list the sessions behind it: start, length, model, turns and share of 7D.  **Export CSV** saves the list to `~/Documents/Mana Pool/`.  **Hide Names** shows projects as Project 1, 2... in the charts, the list and the export, for screenshots.
+
 Hover any chart for exact numbers.  Each model keeps one colour everywhere (Opus, Sonnet, Fable, Mythos, Haiku, grey for any other), picked to stay distinct for colour-blind readers.  In the desktop app, the band and charts follow its Light and Dark setting.
 
 Plus:
@@ -76,6 +78,7 @@ Plus:
 - `/manapool share` saves a file you can choose to post, to help tune model weights for everyone.  See [Privacy](#privacy).
 - Both files are saved on the computer the session runs on, also when the command is sent from the phone app.
 - `/manapool test-notify` sends a test notification.
+- `/manapool names hide` or `/manapool names show` sets Hide Names in the History pane.
 - `/manapool close` closes the manual and History panes.  `/manapool mini` or `/manapool full` sets the band's size.
 - `/manapool theme` lists the nine colours; `/manapool theme ruby` picks one, as does the Theme menu in the History pane.
 - A pop-up when a warning gets worse, and a system notification when the 5-hour limit will run out within about 30 minutes (once per window).
@@ -223,6 +226,7 @@ Mana Pool reads Claude Code's session logs on your computer (`~/.claude/projects
 | `ticks.json` | Each meter reading's percent and work per model, so the weights outlive Claude Code deleting old logs | 180 days |
 | `history.json` | One row per day: work per model, hour, project (the folder a session ran in) and elsewhere | 400 days |
 
+- **Session lists** in the History pane are read from the logs when you open one and never saved.  **Export CSV** writes the list you see (session ids, projects, times, turns and work) to `~/Documents/Mana Pool/`.
 - **Sharing is up to you.**  `/manapool share` writes `~/Documents/Mana Pool/manapool-share.json`: tokens per model and meter points for each 5-hour window, by week.  No times of day, project names, file paths, ids or conversation text.  Nothing is sent: read the file, then attach it yourself to the [Share usage data](https://github.com/aegisnir/manapool/issues/new?template=share.yml) form.  Read the file first: GitHub uploads it as soon as you drop it into the form, not when you press Create.  Attachments work like that on every GitHub issue and I can't turn it off.  Anything posted there is public, so treat it as permanent.
 - **Themes:** it notices when a theme mod sets a colour and keeps only Runenir's colour name.  With Sync on, it runs `/runenir <colour>` when you pick a colour in its Theme menu.
 
@@ -232,6 +236,7 @@ Mana Pool reads Claude Code's session logs on your computer (`~/.claude/projects
 - `hooks/numbers.ts`: constants, formatting, and the figures behind every row (`derive`)
 - `hooks/look.ts`: colours and the nine looks
 - `hooks/history.ts`: the History pane's charts
+- `hooks/drill.ts`: the History pane's session list (drill-down) and its CSV
 - `hooks/manual.ts`: the manual pane's text
 - `hooks/spinner.tsx`: the refresh spinner in a terminal
 - `hooks/scan.py`: reads the logs, adds up tokens, fits weights, keeps the daily history, writes the CSV export and the share file

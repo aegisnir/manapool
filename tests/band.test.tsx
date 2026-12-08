@@ -6,6 +6,8 @@ import { expect, test } from 'claude-code/testing'
 import type { Mounted } from 'claude-code/testing'
 import { lookFromScene, lookOf, mixV, paint, setLook, swatchSvg } from '../hooks/look.js'
 import { historyReply } from '../hooks/numbers.js'
+import { DRILL_ROWS, drillCsv, drillList } from '../hooks/drill.js'
+import { historyView } from '../hooks/history.js'
 
 const NOW = Date.now()
 const iso = (ms: number) => new Date(ms).toISOString()
@@ -925,7 +927,7 @@ test('/manapool lists its options as the hint', async ($, on) => {
   on('session.start', (_: unknown, e: any) => ({ cwd: e.cwd }))
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true } as any)
   expect(spec?.name).toBe('manapool')
-  expect(spec?.argumentHint).toBe('history | theme | mini | full | export | share | close | test-notify')
+  expect(spec?.argumentHint).toBe('history | theme | names | mini | full | export | share | close | test-notify')
 })
 
 test('/manapool answers with the plain-text summary', async ($, on) => {
@@ -938,4 +940,177 @@ test('/manapool answers with the plain-text summary', async ($, on) => {
   expect(text).toMatch(/^Elsewhere {2}3% of 5H/m)
   expect(text).toMatch(/^Cost: /m)
   expect(text).toMatch(/^Context: /m)
+})
+
+
+// ---------------- History drill-down and Hide Names ----------------
+const dayKeyOf = (ms: number) => { const d = new Date(ms); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}` }
+const TODAY = dayKeyOf(NOW)
+const YESTERDAY = dayKeyOf(NOW - 86400e3)
+const R7 = iso(NOW + 3 * 86400e3)
+// A 7D reading: 100,000 list units bought 10%, so 10,000 units per 1%.  Fable
+// weighs 2x.  Today: three projects; yesterday: work, but its logs are gone.
+const drillView = () => viewOf(12, 10, {
+  wins: [{ kind: 'seven_day', pct: 10, resetsAt: R7, tokens: { ...tok, units: 100000, listUnits: 100000 } }],
+  samples: [{ at: NOW / 1000 - 600, kind: 'seven_day', pct: 10, lu: 100000, resetsAt: R7 }],
+  fit: { source: 'fit-windows', ticks: 0, K: [1, 1, 1, 1], MM: { fable: 2, opus: 1 }, model_windows: {} },
+  history: { full: true, days: {
+    [TODAY]: { m: { opus: 30000, fable: 5000 }, p: { 'secret-client': 30000, 'acme-internal': 5000 }, h: Array(24).fill(0), r: 0, n: 3 },
+    [YESTERDAY]: { m: { opus: 8000 }, p: { 'secret-client': 8000 }, h: Array(24).fill(0), r: 0, n: 1 },
+  } },
+})
+const t0 = Math.floor(NOW / 1000) - 3600
+// scan.py --sessions rows: [id, day, project, first, last, calls, turns, {model: list units}, re-reading]
+const drillRows = (): any[] => [
+  ['s-big', TODAY, 'secret-client', t0, t0 + 1800, 40, 12, { opus: 20000 }, 9000],
+  ['s-fab', TODAY, 'acme-internal', t0 + 60, t0 + 600, 5, 2, { fable: 5000 }, 0],
+  ['s-small', TODAY, 'secret-client', t0 + 120, t0 + 125, 1, 1, { opus: 10000 }, 0],
+]
+const sessOf = (rows: any[], range = 7) => ({ from: dayKeyOf(NOW - (range - 1) * 86400e3), to: TODAY, at: NOW, rows })
+const svgText = async (ui: any) => ((await ui.findAll({ type: 'Svg' })) as any[]).map(x => String(x.props?.source ?? x.source ?? '') + ' ' + String(x.props?.alt ?? '')).join('\n')
+
+test('Hide Names: Projects shows Project 1, 2 by work, never the names', async ($, on) => {
+  const ui = await openHistory($, on, drillView(), 7, [], { hideNames: ['names-1', true] })
+  const all = (await svgText(ui)) + (await words(ui))
+  expect(all).toContain('Project 1')
+  expect(all).toContain('Project 2')
+  expect(all).not.toContain('secret-client')
+  expect(all).not.toContain('acme-internal')
+  // the switch says it is on
+  expect(all).toContain('Hide project names: On')
+  await ui.unmount()
+})
+
+test('Hide Names off: the real names, and the drill-down pickers under Daily and Projects', async ($, on) => {
+  const ui = await openHistory($, on, drillView(), 7)
+  expect(await svgText(ui)).toContain('secret-client')
+  const sels = (await ui.findAll({ type: 'Select' })) as any[]
+  const labels = sels.map(x => (x.props?.options ?? x.options ?? []).map((o: any) => o.label).join(','))
+  expect(labels.some(l => l.startsWith('Choose a Day'))).toBe(true)
+  expect(labels.some(l => l.startsWith('Choose a Project') && l.includes('secret-client'))).toBe(true)
+  await ui.unmount()
+})
+
+test('Drill-down: a day lists its sessions biggest first, in % of 7D, with Back and Export', async ($, on) => {
+  const ui = await openHistory($, on, drillView(), 7, [], { drill: ['drill-1', { day: TODAY, project: '' }], sess: ['sess-1', sessOf(drillRows())] })
+  const w = await words(ui)
+  expect(w).toMatch(/3 sessions · ~4\.0% of 7D · 2 projects/)
+  // s-big 20,000 units = 2.0%; s-fab 5,000 Fable at 2x = 1.0%; s-small 1.0%
+  expect(w.indexOf('~2.0%')).toBeLessThan(w.indexOf('~1.0%'))
+  expect(w).toContain('secret-client')
+  expect(w).toContain('<1m')  // s-small: one reply
+  expect(w).not.toContain('Daily')  // the charts gave way to the list
+  const buttons = ((await ui.findAll({ type: 'Button' })) as any[]).map(b => String(b.props?.label ?? b.label ?? ''))
+  expect(buttons).toContain('‹ History')
+  expect(buttons).toContain('Export CSV')
+  await ui.unmount()
+})
+
+test('Drill-down with Hide Names: the list and its pickers use the same numbers as Projects', async ($, on) => {
+  const ui = await openHistory($, on, drillView(), 7, [], {
+    drill: ['drill-1', { day: TODAY, project: '' }], sess: ['sess-1', sessOf(drillRows())], hideNames: ['names-1', true] })
+  const w = await words(ui)
+  const opts = ((await ui.findAll({ type: 'Select' })) as any[]).flatMap(x => (x.props?.options ?? x.options ?? []).map((o: any) => o.label)).join(',')
+  expect(w + opts).not.toContain('secret-client')
+  expect(w).toContain('Project 1')  // secret-client: the most work in the range
+  expect(opts).toContain('Project 2')
+  await ui.unmount()
+})
+
+test('Drill-down: a day with work but no logs left says so', async ($, on) => {
+  const ui = await openHistory($, on, drillView(), 7, [], { drill: ['drill-1', { day: YESTERDAY, project: '' }], sess: ['sess-1', sessOf(drillRows())] })
+  expect(await words(ui)).toMatch(/deleted this day.s logs/)
+  await ui.unmount()
+})
+
+test('Drill-down: a quiet day says No sessions', async ($, on) => {
+  const ui = await openHistory($, on, drillView(), 7, [], { drill: ['drill-1', { day: dayKeyOf(NOW - 3 * 86400e3), project: '' }], sess: ['sess-1', sessOf(drillRows())] })
+  expect(await words(ui)).toMatch(/No sessions\./)
+  await ui.unmount()
+})
+
+test('Drill-down: a busy day draws 25 rows and counts the rest', async ($, on) => {
+  const many = Array.from({ length: 160 }, (_, i) => [`s${i}`, TODAY, `p${i % 7}`, t0 + i, t0 + i + 300, 2, 1, { opus: 100 + i }, 0])
+  const ui = await openHistory($, on, drillView(), 7, [], { drill: ['drill-1', { day: TODAY, project: '' }], sess: ['sess-1', sessOf(many)] })
+  const w = await words(ui)
+  expect(w).toContain(`${160 - DRILL_ROWS} more, smaller.  All in the export.`)
+  expect(w).toMatch(/160 sessions/)
+  await ui.unmount()
+})
+
+test('Drill-down: a project over the range adds up each session across days', async ($, on) => {
+  const rows = [...drillRows(), ['s-big', YESTERDAY, 'secret-client', t0 - 86400, t0 - 86000, 3, 1, { opus: 8000 }, 0]]
+  const ui = await openHistory($, on, drillView(), 7, [], { drill: ['drill-1', { day: '', project: 'secret-client' }], sess: ['sess-1', sessOf(rows)] })
+  const w = await words(ui)
+  expect(w).toMatch(/2 sessions · ~3\.8% of 7D · 7 days/)  // 20,000 + 8,000 + 10,000 units
+  expect(w).toContain('~2.8%')  // s-big over both days
+  expect(w).toContain('13')     // its turns: 12 + 1
+  await ui.unmount()
+})
+
+// The list's rows are measured as the Daily bars are: a day's sessions add
+// up to its bar, at the same weights.  The export holds every row and
+// follows Hide Names.
+test('Drill-down rows add up to the Daily bar, and the export follows Hide Names', () => {
+  const v: any = drillView()
+  const hv = historyView(v, [], 7, null, NOW, 424, true)
+  const scale = { keys: Object.keys(hv.dayWork), per7: hv.per7, weight: (m: string) => hv.weights[m] ?? 1, dayWork: hv.dayWork, name: (p: string) => hv.alias[p] ?? p }
+  const list = drillList(drillRows() as any, scale, TODAY, '')
+  expect(Math.abs(list.units - hv.dayWork[TODAY]!)).toBeLessThan(1e-6)
+  expect(list.gone).toEqual([])
+  const all = drillList(drillRows() as any, scale, '', '')
+  expect(all.gone).toEqual([YESTERDAY])
+  const csv = drillCsv(all, scale)
+  expect(csv.rows.length).toBe(3)
+  expect(JSON.stringify(csv)).not.toContain('secret-client')
+  expect(csv.rows[0]![1]).toBe('Project 1')
+  expect(csv.header[0]).toBe('session')
+})
+
+test('/manapool names hide and show set Hide Names', async ($, on) => {
+  on('clock.now', () => ({ value: Date.now() }))
+  let saved: unknown
+  on('store.set', (_: unknown, e: any) => { if (e?.key === 'hideNames') saved = e.value; return { value: undefined } })
+  let r: any = await ($ as any).command.run({ command: 'manapool', args: 'names hide' })
+  expect(String(r?.text)).toBe('Project names in History: Hidden (Project 1, 2...)')
+  expect(saved).toBe(true)
+  r = await ($ as any).command.run({ command: 'manapool', args: 'names show' })
+  expect(String(r?.text)).toBe('Project names in History: Shown')
+  expect(saved).toBe(false)
+  r = await ($ as any).command.run({ command: 'manapool', args: 'names maybe' })
+  expect(String(r?.text)).toMatch(/^No option "maybe"/)
+})
+
+test('Drill-down: a picked project the range no longer holds shows all projects', async ($, on) => {
+  const ui = await openHistory($, on, drillView(), 7, [], {
+    drill: ['drill-1', { day: '', project: 'gone-at-7d' }], sess: ['sess-1', sessOf(drillRows())], hideNames: ['names-1', true] })
+  const w = await words(ui)
+  expect(w).toContain('All 7 days')
+  expect(w).not.toContain('Project 0')
+  expect(w).toMatch(/3 sessions/)
+  await ui.unmount()
+})
+
+// The terminal: the pickers and the list draw there too.
+const openTerminal = ($: any, on: any, view: unknown, more: Record<string, [string, unknown]> = {}) => {
+  seedState(on, { hist: ['hist-1', view], range: ['range-1', 7], ...more })
+  on('store.get', () => ({ value: [] }))
+  return $.ui.mount({ plugin: 'manapool', component: 'Pane', requestId: 'manapool-history', surface: 'terminal',
+    props: { title: 'Mana Pool History', isFocused: false, bodyColumns: 60, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} } } as any)
+}
+test('terminal: the Sessions pickers, names hidden', async ($, on) => {
+  const ui = await openTerminal($, on, drillView(), { hideNames: ['names-1', true] })
+  const sels = ((await ui.findAll({ type: 'Select' })) as any[]).filter(x => (x.props?.label ?? x.label) === 'Sessions')
+  expect(sels.length).toBe(2)
+  const opts = sels.flatMap(x => (x.props?.options ?? x.options ?? []).map((o: any) => o.label)).join(',')
+  expect(opts).toContain('Project 1')
+  expect(opts + (await words(ui))).not.toContain('secret-client')
+  await ui.unmount()
+})
+test('terminal: the drill-down list draws', async ($, on) => {
+  const ui = await openTerminal($, on, drillView(), { drill: ['drill-1', { day: TODAY, project: '' }], sess: ['sess-1', sessOf(drillRows())] })
+  const w = await words(ui)
+  expect(w).toMatch(/3 sessions/)
+  expect(w).toContain('secret-client')
+  await ui.unmount()
 })

@@ -1602,5 +1602,65 @@ check("start, no Opus: still measured against the average", both["anchor"], "ave
 check("start, no Opus: doubling every starting weight changes no measured weight", [both["MM"][k] for k in ("fable", "sonnet")], [plain["MM"][k] for k in ("fable", "sonnet")])
 check("start, no Opus: a model with no work is restated too", both["MM"]["haiku"], 0.5, tol=0.001)
 
+# ---------------- sessions (the History drill-down) ----------------
+# 70. scan.py --sessions: one row per session per local day.  A subagent's log
+#     counts in its session, a reply copied into a fork counts once (in the
+#     session that started first), a session past midnight is split, and each
+#     day's rows add up to that day in history.json.
+def write_at(home, name, recs, mtime):
+    pth = os.path.join(home, ".claude", "projects", "p", *name.split("/"))
+    os.makedirs(os.path.dirname(pth), exist_ok=True)
+    with open(pth, "w") as f:
+        for rec in recs:
+            f.write(json.dumps(rec, separators=(",", ":")) + "\n")
+    os.utime(pth, (mtime, mtime))
+
+
+mid = datetime.fromtimestamp(NOW - 2 * 86400).replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+alpha, beta = folder("x", "alpha"), folder("x", "beta", ".claude", "worktrees", "w1")
+home = home_with({})
+dd = os.path.join(home, "data")
+first_part = [with_cwd(user(mid - 900), alpha), with_cwd(asst(mid - 600, "a1", "claude-opus-5-5", i=1000), alpha)]
+write_at(home, "aaaa.jsonl", first_part + [with_cwd(user(mid + 300), alpha),
+         with_cwd(asst(mid + 600, "a2", "claude-opus-5-5", i=500), alpha),
+         with_cwd(asst(mid + 601, "a2", "claude-opus-5-5", i=500), alpha)], NOW - 60)  # a streamed copy
+write_at(home, "aaaa/subagents/agent-1.jsonl", [with_cwd(asst(mid + 700, "s1", "claude-sonnet-5-5", i=1000, side=True), alpha)], NOW - 60)
+write_at(home, "bbbb.jsonl", first_part + [with_cwd(user(mid + 1000), alpha),  # a fork: aaaa's start, copied
+         with_cwd(asst(mid + 1100, "b1", "claude-haiku-5-5", i=1000), alpha)], NOW - 60)
+write_at(home, "cccc.jsonl", [with_cwd(asst(mid + 2000, "c1", "claude-fable-5-2", o=10), beta)], NOW - 60)
+write_at(home, "old.jsonl", [with_cwd(asst(mid - 9 * 86400, "o1", "claude-opus-5-5", i=10), alpha)], mid - 9 * 86400)
+day0, day1 = local_day(mid - 600), local_day(mid + 600)
+h = run_in(home, [NOW - 4 * 86400, f"--now={NOW}", f"--data-dir={dd}"])["_history"]["days"]
+d = run_in(home, ["--sessions", f"--data-dir={dd}"], {"from": day0, "to": local_day(NOW)})
+rows = {(r[0], r[1]): r for r in d["sessions"]}
+check("sessions: one row per session per day (a fork's copy adds none)", sorted(rows), sorted([("aaaa", day0), ("aaaa", day1), ("bbbb", day1), ("cccc", day1)]))
+check("sessions: past midnight, split by day", (rows[("aaaa", day0)][5], rows[("aaaa", day1)][5]), (1, 2))
+check("sessions: a subagent's log counts in its session", "sonnet" in rows[("aaaa", day1)][7], True)
+check("sessions: the fork's copied reply is its parent's", rows[("bbbb", day1)][7], {"haiku": 1000 * 0.10 / 2})  # Haiku 5.5 input $0.10
+check("sessions: turns, each message once", (rows[("aaaa", day0)][6], rows[("aaaa", day1)][6], rows[("bbbb", day1)][6]), (1, 1, 1))
+check("sessions: a worktree counts as its repository", rows[("cccc", day1)][2], "beta")
+check("sessions: first and last reply", (rows[("aaaa", day1)][3], rows[("aaaa", day1)][4]), (round(mid + 601), round(mid + 700)))
+for k in (day0, day1):
+    tot = {}
+    for r in d["sessions"]:
+        if r[1] == k:
+            for m, u in r[7].items():
+                tot[m] = tot.get(m, 0) + u
+    check(f"sessions: {k} adds up to its day in history.json", {m: round(u) for m, u in tot.items()}, h[k]["m"])
+check("sessions: days before the span are left out", any(r[1] < day0 for r in d["sessions"]), False)
+d = run_in(home, ["--sessions", f"--data-dir={dd}"], {"from": "yesterday", "to": day1})
+check("sessions: a span that isn't two days is refused", "error" in d and "sessions" not in d, True)
+d = run_in(home, ["--sessions"], {"from": day1, "to": day1})
+check("sessions: without the data folder (no cache) the same rows", sorted(r[0] for r in d["sessions"]), ["aaaa", "bbbb", "cccc"])
+
+# 71. scan.py --csv: writes the rows it is given.  A cell a spreadsheet would
+#     run as a formula gets a ' in front; numbers stay numbers.
+out_csv = os.path.join(home, "Documents", "Mana Pool", "s.csv")
+d = run_in(home, [f"--csv={out_csv}"], {"header": ["project", "n"], "rows": [["=HYPERLINK(1)", -3], ["@x", 2.5], ["+1", 0], ["-x", 1], ["plain", 4]]})
+check("csv: rows written", d["rows"], 5)
+text_ = open(out_csv, encoding="utf-8").read().splitlines()
+check("csv: formulas neutralised, numbers kept", text_, ["project,n", "'=HYPERLINK(1),-3", "'@x,2.5", "'+1,0", "'-x,1", "plain,4"])
+shutil.rmtree(home)
+
 print("\nFAILURES:", fails)
 sys.exit(1 if fails else 0)
