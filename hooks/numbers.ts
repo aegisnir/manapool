@@ -103,6 +103,17 @@ export const median = (a: number[]) => {
 export type Pill = { lvl: number; label: string; why: string }
 type Runway = { r: number; text: string; bad: boolean; leftMs: number }
 
+// One window's readings from its newest used limit reset on (all of them if
+// none was used), oldest first.  A reset (rs, see types) gives the window back
+// some of its percent with the same resetsAt, so readings before it say
+// nothing about the meter now: the bar, pace and runway count from it.
+export const sinceReset = (list: Sample[]): Sample[] => {
+  const L = [...list].sort((a, b) => a.at - b.at)
+  let from = 0
+  L.forEach((x, i) => { if (x.rs !== undefined) from = i })
+  return L.slice(from)
+}
+
 export const derive = (v: View, last: number | null, now: number) => {
   const w5 = v.wins.find(w => w.kind === 'five_hour')
   const w7 = v.wins.find(w => w.kind === 'seven_day')
@@ -144,7 +155,7 @@ export const derive = (v: View, last: number | null, now: number) => {
   // The meter moves in whole points.  The hundredths estimate how far toward
   // the next point you are: list units since the last real tick over the size
   // of the last three real ticks (in the same units).
-  const ticksOf = (w: Win) => v.samples.filter(x => x.kind === w.kind && x.resetsAt === w.resetsAt).sort((a, b) => a.at - b.at)
+  const ticksOf = (w: Win) => sinceReset(v.samples.filter(x => x.kind === w.kind && x.resetsAt === w.resetsAt))
   const est = (w: Win) => {
     const L = ticksOf(w)
     const useLu = L.length > 0 && L.every(x => typeof x.lu === 'number') && typeof w.tokens.listUnits === 'number'

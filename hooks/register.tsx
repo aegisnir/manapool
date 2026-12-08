@@ -2,13 +2,15 @@ import { atom, read, update } from 'claude-code'
 import type { Register } from 'claude-code'
 
 import type { Check, LedgerRow, Money, Sample, Session, View, Win } from '../types'
-import { CMD, KEEP_SESSION_MS, MAX_LEDGER, MAX_SESSIONS, NO_TOKENS, SPAN, UNITS_PER_USD, WALL_MS, cap, clock, derive, dollarTxt, dur, esc, fmt, historyReply, median, priceGap, summaryText } from './numbers.js'
+import { CMD, KEEP_SESSION_MS, MAX_LEDGER, MAX_SESSIONS, NO_TOKENS, SPAN, TTL_MS, UNITS_PER_USD, WALL_MS, cap, clock, derive, dollarTxt, dur, esc, fmt, historyReply, median, pctTxt, priceGap, sinceReset, summaryText } from './numbers.js'
 import type { Pill } from './numbers.js'
 import { DEFAULT_LOOK, HIST, INK, LOOKS, LOOK_NAMES, LVL, LVL_KEY, ME, SEP, SPIN_SVG, SURFACE, SWITCH_ON, darkOf, switchSvg, hexOk, lookFromScene, lookOf, mix, palette, setLook, shiftEnd, shiftStart, swatchSvg, tipOk, toLook, toneKey } from './look.js'
 import type { LookName } from './look.js'
 import { historyView, keyOfDay } from './history.js'
 import type { Chart, HistRange } from './history.js'
 import { manualText } from './manual.js'
+import { TREE, rowsFor } from './typeahead.js'
+import { applyUse, bandRow, creditsCommand, dueReminders, loadExtras, pruneExtras, resetsCommand, seenUse, useText } from './extras.js'
 
 // The side pane's id.
 const PANE = 'manapool'
@@ -56,16 +58,18 @@ const SHARE_FORM = 'https://github.com/aegisnir/manapool/issues/new?template=sha
 // The words /manapool takes.  They show dim after the name while it's typed
 // (the way /runenir lists its colours), so nobody has to open the manual to
 // find them.  Add a word here when the command below learns a new one.
-const ARGS = ['history', 'theme', 'mini', 'full', 'export', 'share', 'close', 'test-notify']
+const ARGS = TREE.map(w => w.word)  // the same words the typeahead offers (typeahead.ts)
 
 // A window's percent only ever goes up: a lower reading is stale (an older
 // copy of the mod in another session), so the log is cleaned on every read.
+// The one exception is a used limit reset (rs): it starts the count again.
+// Same rule as scan.py's clean().
 const clean = (list: Sample[]): Sample[] => {
   const top = new Map<string, number>()
   return [...list].sort((a, b) => a.at - b.at).filter(s => {
     const k = `${s.kind}|${s.resetsAt ?? ''}`
     const t = top.get(k) ?? -1
-    if (s.pct <= t) return false
+    if (s.rs === undefined && s.pct <= t) return false
     top.set(k, s.pct)
     return true
   })
@@ -213,6 +217,7 @@ export const register: Register = on => {
   let lastSavedKey = ''    // the meters as of the last 'last' write (see refresh)
   let lastSavedAt = 0
   let wallSent = ''        // the 5H window this session already sent the runs-out alert for
+  const remindSent = new Set<string>() // expiry reminders this session already asked to claim
   let bfRetryAt = 0        // ms: another session was on it (busy); look again after this
   // Scans and store writes wait for the first draw of the band or a pane, or
   // for /manapool: headless runs (claude -p, agent and workflow sessions)
@@ -307,6 +312,21 @@ export const register: Register = on => {
       if (alerts.prev[name] !== p.lvl) { alerts.prev[name] = p.lvl; changed = true }
     }
     if (changed) await save(io, `alerts:${sid}`, alerts, now)
+
+    // A limit reset or credit about to expire: 3 days and 1 day before, once
+    // each across sessions (claimed like the runs-out alert below).
+    if (v.extras) {
+      for (const r of dueReminders(v.extras, now, d.w7 ? d.est(d.w7) : undefined)) {
+        if (remindSent.has(r.name + r.value)) continue
+        const won = await io.scan([`--claim=${r.name}|${r.value}`], '{}', 15000)
+          .then(x => (x.exitCode === 0 ? JSON.parse(x.stdout).claimed === true : null)).catch(() => null)
+        if (won === null) continue  // no answer (timeout, error): ask again next refresh
+        remindSent.add(r.name + r.value)
+        if (!won) continue
+        io.toast(r.text)
+        await wallNotify(io, r.text)
+      }
+    }
 
     const w5 = d.w5
     if (w5 && w5.resetsAt) {
@@ -542,10 +562,15 @@ export const register: Register = on => {
       }
       // A session can report a stale percent (the meter moved in another
       // session it has not heard of yet).  Use the highest reading any session
-      // has logged for the same window.
+      // has logged for the same window, counted from its newest used limit
+      // reset.  A reading scan.py judged stale (_stale: older than the log's
+      // figure, e.g. from before a reset this session hasn't heard of) is
+      // left out, or a reset would read as the old high percent.
+      const stale = new Set<string>(Array.isArray(sums._stale) ? sums._stale : [])
       const wins: Win[] = limits.map((r, i) => {
-        const seen = samples.filter(s => s.kind === r.kind && s.resetsAt === r.resetsAt).reduce((m, s) => Math.max(m, s.pct), -1)
-        return { kind: r.kind, pct: Math.max(r.percentUsed, seen), resetsAt: r.resetsAt, tokens: sums[String(starts[i])] ?? NO_TOKENS }
+        const seen = sinceReset(samples.filter(s => s.kind === r.kind && s.resetsAt === r.resetsAt)).reduce((m, s) => Math.max(m, s.pct), -1)
+        const pct = stale.has(`${r.kind}|${r.resetsAt ?? ''}`) && seen >= 0 ? seen : Math.max(r.percentUsed, seen)
+        return { kind: r.kind, pct, resetsAt: r.resetsAt, tokens: sums[String(starts[i])] ?? NO_TOKENS }
       })
       // % of the 5H limit per work unit: trusted from 3% into the window,
       // carried over from the last window before that.
@@ -563,8 +588,27 @@ export const register: Register = on => {
       const fresh5 = typeof sums._rate5 === 'number' && sums._rate5 > 0 ? (sums._rate5 as number) : undefined
       const rate = fresh5 ?? saved
       if (fresh5 && fresh5 !== saved) await save(io, 'rate-opus', fresh5, nowMs)
+      // Limit resets and credits (typed in with /manapool resets|credits).
+      // A reset seen used on the meter (scan.py marks the reading rs) counts
+      // one down, once across sessions: the claim goes to the first session
+      // that sees it.  Entries expired over a day ago are dropped.
+      const xRaw = await io.get('extras').catch(() => undefined)
+      let extras = pruneExtras(loadExtras(xRaw), nowMs)
+      const use = seenUse(samples, wins, extras)
+      if (use && extras.used?.at !== use.at) {
+        const won = await io.scan([`--claim=resetUsed|${use.at}`], '{}', 15000)
+          .then(r => r.exitCode === 0 && JSON.parse(r.stdout).claimed === true).catch(() => false)
+        if (won) {
+          // read the list again: a /manapool resets typed during the claim is kept
+          extras = pruneExtras(loadExtras(await io.get('extras').catch(() => xRaw)), nowMs)
+          const r = applyUse(extras, use)
+          extras = r.next
+          if (r.told) io.toast(useText(use, extras, nowMs))
+        }
+      }
+      if (JSON.stringify(extras) !== JSON.stringify(loadExtras(xRaw))) await save(io, 'extras', extras, nowMs)
       const nv: View = {
-        wins, samples, updatedAt: now, ctx, model, rate,
+        wins, samples, updatedAt: now, ctx, model, rate, extras,
         // auto-compact switched off: no trigger point, so no "auto-compact in N turns"
         compactAt: compactOff ? undefined : compactAt || sums._compactAt || undefined,
         session: sums._session ?? undefined, weights: sums._weights, long: sums._long, handoff: sums._handoff,
@@ -718,6 +762,26 @@ export const register: Register = on => {
     return next(e)
   })
 
+  // Typeahead rows for /manapool's words (typeahead.ts), added under the
+  // engine's own rows.  Any failure keeps the engine's rows as they were:
+  // a hint must never get in the way of typing.
+  // As of 2026-12-08 only the terminal asks for these rows; the desktop app's
+  // prompt box doesn't send the request yet (argumentHint is its fallback).
+  // Kept so the rows appear there once the app starts asking.
+  on('prompt.autocomplete', async ($, e, next) => {
+    const prev = await next(e)
+    try {
+      const before = e.text.slice(0, e.start)
+      if (!new RegExp(`^\\s*/${CMD}\\s`).test(before)) return prev
+      const now = await $.clock.now()
+      // the saved list only where its lines are offered (remove N)
+      const x = /\b(resets|credits)\s+remove\s+$/i.test(before)
+        ? pruneExtras(loadExtras(await $.store.get('extras').catch(() => undefined)), now) : undefined
+      const mine = rowsFor(before, e.token, x, now)
+      return mine.length ? { suggestions: [...prev.suggestions, ...mine] } : prev
+    } catch { return prev }
+  })
+
   on('command.run', { command: CMD }, async ($, e) => {
     started = true
     const arg = (e.args ?? '').trim().toLowerCase()
@@ -792,6 +856,20 @@ export const register: Register = on => {
       if (t.synced) return { text: `Sync with Runenir is on: /runenir ${want} changes both.` }
       await pickLook($, want, false)
       return { text: `Mana Pool theme: ${LOOKS[want][0]}` }
+    }
+    // /manapool resets and /manapool credits: the free extras claude.ai lists
+    // in Settings > Usage, typed in by hand (see extras.ts).  The raw words
+    // are passed on, so a credit's name keeps its capitals.
+    const mx = /^(resets|credits)\b\s*(.*)$/is.exec((e.args ?? '').trim())
+    if (mx) {
+      const now = await $.clock.now()
+      const x = pruneExtras(loadExtras(await $.store.get('extras').catch(() => undefined)), now)
+      const r = mx[1]!.toLowerCase() === 'resets' ? resetsCommand(mx[2]!, x, now) : creditsCommand(mx[2]!, x, now)
+      if (r.next) {
+        try { await $.store.set('extras', r.next as any) } catch { return { text: 'Not saved: Mana Pool storage is full.' } }
+        await update($, view, v => (v ? { ...v, extras: r.next } : v) as any).catch(() => undefined)
+      }
+      return { text: r.text }
     }
     if (arg === 'close') {
       await $.ui.close({ id: PANE }).catch(() => undefined)
@@ -1175,6 +1253,8 @@ export const register: Register = on => {
     }
 
     const chk = v.check
+    const xRow = bandRow(v.extras, now, d.w7 ? d.est(d.w7) : undefined, d.w7,
+      [d.w5, d.w7].some(w => !!w && d.runway(w).bad))
     const showChk = !!chk && chk.lo !== null && chk.hi !== null && chk.per1 !== null && (chk.herePct ?? chk.pct) >= 5
     // Limit check in words: how much work 1% of 5H buys now against your usual
     // (the middle of your past windows).  Unit counts stay in the ledger.
@@ -1359,6 +1439,18 @@ export const register: Register = on => {
                 : <Text><Text size="footnote">normal</Text><Text {...lab}> · 1% of 5H buys {chkCmp}</Text></Text>}
               {(chk?.outside ?? 0) > 0 ? <Text size="footnote" color="error">{showChk ? ' · ' : ''}{chk!.outside}% elsewhere</Text> : null}
             </Text>
+          </Box>
+        ) : null}
+
+        {/* Resets: banked limit resets, only when one expires within 7 days
+            or a bar runs out while one is banked (extras.ts bandRow). */}
+        {xRow ? (
+          <Box justifyContent="space-between">
+            <Box flexShrink={1} minWidth={0}>
+              {Lab('Resets')}
+              <Text wrap="truncate"><Text size="footnote">{xRow.lead}</Text><Text {...lab}>{xRow.rest}</Text></Text>
+            </Box>
+            {xRow.pill ? <Box flexShrink={0} marginLeft={1}>{pill(xRow.pill, 'resets', false, 16, 0, true)}</Box> : null}
           </Box>
         ) : null}
 

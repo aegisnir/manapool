@@ -507,11 +507,14 @@ if share:
     sys.exit(0)
 
 def clean(lst):
-    """A window's percent only goes up; a lower reading is stale (another open session)."""
+    """A window's percent only goes up, except where a limit reset was used:
+    a reading marked "rs" (reset seen, see RESET_DROP) starts the window's
+    count again from its own percent.  Any other lower reading is stale
+    (another open session that has not heard of the newer figure)."""
     top, out = {}, []
     for s in sorted(lst, key=lambda s: s.get("at", 0)):
         k = (s.get("kind"), s.get("resetsAt") or "")
-        if s.get("pct", -1) <= top.get(k, -1):
+        if s.get("rs") is None and s.get("pct", -1) <= top.get(k, -1):
             continue
         top[k] = s["pct"]
         out.append(s)
@@ -519,6 +522,16 @@ def clean(lst):
 
 
 samples = clean(samples)
+# A used limit reset (claude.ai Settings > Usage, "Reset for free") gives the
+# window back some or all of its percent while resetsAt stays the same.  The
+# meter then no longer says how much work the window held, so a window with
+# a reset is left out of everything that measures (ledger, weight fits,
+# elsewhere, the limit check, the 5H rate): `samples` below holds only the
+# windows without one.  The band still draws every reading: see the log
+# write near the end, which sends them all back.
+RESET_DROP = 1.0  # points: a fresh reading at least this far under the window's top is a used reset
+RESET_WINS = {(s.get("kind"), s.get("resetsAt")) for s in samples if s.get("rs") is not None}
+samples = [s for s in samples if (s.get("kind"), s.get("resetsAt")) not in RESET_WINS]
 
 
 def cut(s):
@@ -1998,6 +2011,50 @@ def sample_of(kind, ra, pct):
             "resetsAt": ra, "mix": [t["input"], t["output"], t["cache_write"], t["cache_read"]], "models": models}
 
 
+def save_readings(log, readings_, fresh_at_):
+    """Which of this session's readings join the log, and which are stale.
+
+    A reading higher than its window's top joins, as always.  A lower one
+    is normally stale and dropped.  It is a used limit reset instead when
+    it is at least RESET_DROP under the top AND fresh: this session's newest
+    reply (fresh_at_, which carried the reading) came after the top reading
+    was saved.  The meter never goes down by itself, so a figure that new
+    can only be lower because a reset was used.  It joins marked "rs" with
+    the points given back.  After a reset, a higher reading from a session
+    whose newest reply is older than the reset is the old figure, not new
+    use: it is stale too.  Returns (readings to add, "kind|resetsAt" keys of
+    the stale ones) so the mod shows the log's figure for those windows."""
+    top, top_at, reset_at = {}, {}, {}
+    for s in clean(log):
+        k = (s.get("kind"), s.get("resetsAt") or "")
+        top[k], top_at[k] = s.get("pct", -1), s.get("at", 0)
+        if s.get("rs") is not None:
+            reset_at[k] = s.get("at", 0)
+    add, stale = [], []
+    for kind, ra, pct in readings_:
+        if kind not in SPAN:
+            continue
+        k = (kind, ra or "")
+        t = top.get(k, -1)
+        if pct > t:
+            if k in reset_at and not (fresh_at_ and fresh_at_ > reset_at[k]):
+                stale.append(f"{kind}|{ra}")
+                continue
+            add.append(sample_of(kind, ra, pct))
+        elif t - pct >= RESET_DROP and fresh_at_ and fresh_at_ > top_at[k]:
+            s = sample_of(kind, ra, pct)
+            s["rs"] = round(t - pct, 1)
+            add.append(s)
+        elif pct < t:
+            stale.append(f"{kind}|{ra}")
+    return add, stale
+
+
+# This session's newest reply: the readings passed in came with it (or with
+# a later one), so they are at least this fresh.  None for a session with no
+# reply yet: its lower readings are never taken for a reset.
+fresh_at = last_main["t"] if last_main is not None else None
+
 if SAMPLES_FILE:
     os.makedirs(data_dir, exist_ok=True)
     with open(LOCK_FILE, "a+") as lk:
@@ -2005,12 +2062,8 @@ if SAMPLES_FILE:
         try:
             exists = os.path.exists(SAMPLES_FILE)
             log = read_log() if exists else clean(given.get("samples") or [])
-            top = {}
-            for s in log:
-                k = (s.get("kind"), s.get("resetsAt") or "")
-                top[k] = max(top.get(k, -1), s.get("pct", -1))
-            add = [sample_of(kind, ra, pct) for kind, ra, pct in readings
-                   if kind in SPAN and pct > top.get((kind, ra or ""), -1)]
+            add, stale = save_readings(log, readings, fresh_at)
+            out["_stale"] = stale
             log += add
             # Readings are kept 120 days, then dropped (the file is rewritten
             # once in a while; otherwise just appended to).  5H readings past
@@ -2054,6 +2107,8 @@ if SAMPLES_FILE:
 
     def slim(s):
         o = {"at": s["at"], "ts": s.get("ts", 2), "kind": s["kind"], "pct": s["pct"], "resetsAt": s["resetsAt"]}
+        if s.get("rs") is not None:
+            o["rs"] = s["rs"]  # the mod's own clean() needs the reset mark
         if s["kind"] == "five_hour" and isinstance(s.get("models"), dict) and s["at"] >= now - 91 * 86400:
             o["u"] = fam_units(s["models"])
         return o

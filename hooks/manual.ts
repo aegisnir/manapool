@@ -2,6 +2,7 @@
 
 import type { LedgerRow, View } from '../types'
 import { CMD, MODELS, cap, day, derive, dollarTxt, fmt, grp, herePer1, moneyLine, pctTxt, usd } from './numbers.js'
+import { manualLines } from './extras.js'
 
 // ---------------------------------------------------------------------------
 // The manual (side pane).  Pure: no `$`.
@@ -51,7 +52,13 @@ export const manualText = (v: View | null, last: number | null, now: number, led
 
   L.push('## Alerts', '')
   L.push('- **Pop-up** (8 seconds, no sound) when a pill gets worse.  Once per pill state per session; it can show again only after the pill has been better for 15 minutes, so a pill flickering at a threshold pops up once.  Also shows over Remote Control.')
-  L.push('- **System notification** when the 5-hour limit will run out within about 30 minutes at your current pace.  Once per window, across all sessions.  On a Mac it falls back to a macOS notification if Claude Code\'s own can\'t show.', '')
+  L.push('- **System notification** when the 5-hour limit will run out within about 30 minutes at your current pace.  Once per window, across all sessions.  On a Mac it falls back to a macOS notification if Claude Code\'s own can\'t show.')
+  L.push('- **Limit resets and credits** you typed in: a notification 3 days and 1 day before each expires.  Once each, across all sessions.', '')
+  {
+    // Limit resets and credits (extras.ts): what each would give back now.
+    const dx = v && v.wins.length > 0 ? derive(v, last, now) : null
+    L.push(...manualLines(v?.extras, now, dx?.w7 ? dx.est(dx.w7) : undefined, dx?.w5 ? dx.est(dx.w5) : undefined, dx?.w7))
+  }
 
   if (v && (v.wins.length > 0 || money)) {
     const d = derive(v, last, now)
@@ -165,7 +172,10 @@ export const manualText = (v: View | null, last: number | null, now: number, led
   L.push(`- \`/${CMD} history\`: opens the History pane (also ▤).`)
   L.push(`- \`/${CMD} export\`: saves the ledger as a CSV.`)
   L.push(`- \`/${CMD} share\`: saves \`~/Documents/Mana Pool/manapool-share.json\` (tokens per model and meter points per 5-hour window, by week; no times of day, projects, paths or conversation text).  Nothing is sent.  Post it yourself with the repo's Share usage data form, to help tune weights for everyone.  Anything posted there is public.`)
+  L.push(`- \`/${CMD} resets\`: lists the limit resets you typed in.  \`add full 2026-12-10 5:00pm 2\` adds two Full resets; \`used full\` counts one down by hand; \`remove 1\` deletes a line.`)
+  L.push(`- \`/${CMD} credits\`: the same for credits.  \`add 500 weekly 2027-01-08 Claude Duet\`; \`remove 1\`.`)
   L.push(`- \`/${CMD} test-notify\`: sends a test notification.`)
+  L.push(`- While a word after \`/${CMD}\` is typed, the rows under the prompt box list the words that fit and what each does (dates and times show their format).  Terminal only for now; the desktop app shows the dim hint instead.`)
   L.push(`- \`/${CMD} close\`: closes this manual and History.`)
   L.push(`- \`/${CMD} mini\` or \`/${CMD} full\`: sets the band's size (also ⊖ and ⊕).`)
   L.push(`- \`/${CMD} theme\`: lists the nine colours; \`/${CMD} theme ruby\` picks one (also the Theme menu in the History pane).`, '')
@@ -179,9 +189,9 @@ export const manualText = (v: View | null, last: number | null, now: number, led
   L.push('| `scan-cache.json` | How far each log has been read, so a refresh reads only new lines.  Lists each log\'s full path and the folder each session ran in. | While the log exists |')
   L.push('| `ticks.json` | Each meter step\'s percent and work per model, for the weights | 180 days |')
   L.push('| `history.json` | One row per day: work per model, hour, project and elsewhere | 400 days |')
-  L.push('| `claims.json` | Which window the runs-out alert was last sent for, so only one session sends it | Latest only |')
+  L.push('| `claims.json` | Which alerts were sent (runs out, expiry reminders, a used reset), so only one session sends each | Latest only |')
   L.push('| `backfill.lock`, `backfill.json` | Only while the one-time history read is unfinished | Until it finishes |', '')
-  L.push('- **Mana Pool\'s own store** (in Claude Code): the ledger, the last numbers (for an instant start), and each session\'s turns and alert state (removed after a week unused).')
+  L.push('- **Mana Pool\'s own store** (in Claude Code): the ledger, the last numbers (for an instant start), the limit resets and credits you typed in, and each session\'s turns and alert state (removed after a week unused).')
   L.push(`- **Refreshes:** about 1.5 seconds after each turn; after a meter step or a context change (at most once every 20 seconds); and every 2 minutes otherwise.  Only once the band or a pane has been shown, or after \`/${CMD}\`, so \`claude -p\` runs read nothing.  The cache clock redraws every 30 seconds.`, '')
 
   // Everything a curious reader might check, kept out of the way of the
