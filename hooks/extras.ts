@@ -228,6 +228,11 @@ export const creditsCommand = (args: string, x: Extras, now: number): { text: st
   return { text: creditsText(x, now) }
 }
 
+// The lines /manapool resets|credits lists, in the same order, so `remove N`
+// in the typeahead names the same line (typeahead.ts).
+export const listLines = (x: Extras, kind: 'reset' | 'credit', now: number): string[] =>
+  kind === 'reset' ? resets(x).map(e => resetLine(e, now)) : credits(x).map(e => creditLine(e, now))
+
 // --- What a reset would give back now ---------------------------------------
 // The Fable share of this 7D window's work here.  An estimate: use elsewhere
 // (claude.ai, the phone) isn't split by model, so it is left out.

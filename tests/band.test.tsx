@@ -6,6 +6,7 @@ import { expect, test } from 'claude-code/testing'
 import type { Mounted } from 'claude-code/testing'
 import { lookFromScene, lookOf, mixV, paint, setLook, swatchSvg } from '../hooks/look.js'
 import { historyReply, sinceReset } from '../hooks/numbers.js'
+import { rowsFor } from '../hooks/typeahead.js'
 import { applyUse, bandRow, creditsCommand, dueReminders, loadExtras, parseWhen, resetsCommand, seenUse, useOne } from '../hooks/extras.js'
 
 const NOW = Date.now()
@@ -1271,4 +1272,62 @@ test('/manapool resets add on a full store says it was not saved', async ($, on)
   seed(on, viewOf(12, 30))
   const r: any = await ($ as any).command.run({ command: 'manapool', args: 'resets add full 2026-12-10 5:00pm' })
   expect(String(r?.text)).toBe('Not saved: Mana Pool storage is full.')
+})
+
+// Typeahead: the rows under the prompt box while a /manapool word is typed.
+const ta = (before: string, token: string, x?: any) => rowsFor(before, token, x, T0)
+const words2 = (r: { text: string }[]) => r.map(o => o.text)
+
+test('typeahead: the first word offers the commands that start with it', () => {
+  expect(words2(ta('/manapool ', 'r'))).toEqual(['resets'])
+  expect(words2(ta('/manapool ', 'c'))).toEqual(['credits', 'close'])
+  expect(ta('/manapool ', 'h')[0]).toEqual({ text: 'history', description: 'History pane' })
+  expect(ta('/other ', 'r')).toEqual([])
+  expect(ta('hello ', 'r')).toEqual([])
+})
+
+test('typeahead: resets add walks type, date, time and count', () => {
+  expect(ta('/manapool resets ', 'a')[0]?.description).toBe('full|fable YYYY-MM-DD [time] [count]')
+  expect(words2(ta('/manapool resets add ', 'f'))).toEqual(['full', 'fable'])
+  expect(ta('/manapool resets add full ', '2')).toEqual([{ text: '2', label: 'Date', description: 'YYYY-MM-DD' }])
+  expect(ta('/manapool resets add full 2026-12-10 ', '5')[0]?.label).toBe('Time')
+  expect(ta('/manapool resets add full 2026-12-10 5:00pm ', '2')[0]?.label).toBe('Count')
+  expect(ta('/manapool resets add full 2026-12-10 5:00pm 2 ', 'x')).toEqual([])  // nothing more
+  expect(words2(ta('/manapool resets used ', 'f'))).toEqual(['full', 'fable'])
+})
+
+test('typeahead: remove lists the saved lines by number', () => {
+  const x = loadExtras({ list: [
+    { id: 1, kind: 'reset', type: 'fable', count: 1, expires: new Date(2027, 2, 9, 2, 59).getTime() },
+    { id: 2, kind: 'reset', type: 'full', count: 2, expires: at(10, 17) },
+  ] })
+  // soonest first, as /manapool resets lists them
+  expect(ta('/manapool resets remove ', '1', x)).toEqual([{ text: '1', description: expect.stringMatching(/^2 Full · expires Thu, 5:00/) }])
+  expect(ta('/manapool resets remove ', '2', x)[0]?.description).toMatch(/^1 Fable · expires Mar 9, 2027/)
+  expect(ta('/manapool resets remove ', '1', loadExtras(undefined))[0]).toMatchObject({ label: 'Number', description: 'None listed' })
+})
+
+test('typeahead: credits add takes weekly or goes straight to the date', () => {
+  expect(ta('/manapool credits add ', '5')[0]?.label).toBe('Amount')
+  expect(words2(ta('/manapool credits add 500 ', 'w'))).toEqual(['weekly'])
+  expect(ta('/manapool credits add 500 ', '2')[0]?.label).toBe('Date')
+  expect(ta('/manapool credits add 500 weekly ', '2')[0]?.label).toBe('Date')
+  expect(ta('/manapool credits add 500 2027-01-08 ', '1')[0]?.label).toBe('Time')
+  expect(ta('/manapool credits add 500 weekly 2027-01-08 ', '1')[0]?.label).toBe('Time')
+})
+
+test('typeahead: theme offers the colours and sync on|off', () => {
+  expect(ta('/manapool theme ', 'r')).toEqual([{ text: 'ruby', description: 'Ruby' }, { text: 'rosequartz', description: 'Rose Quartz' }])
+  expect(words2(ta('/manapool theme sync ', 'o'))).toEqual(['on', 'off'])
+  expect(ta('/manapool theme ruby ', 'x')).toEqual([])
+})
+
+test('typeahead: the rows join the engine\'s own, only for /manapool', async ($, on) => {
+  on('clock.now', () => ({ value: T0 }))
+  on('store.get', () => ({ value: undefined }))
+  on('prompt.autocomplete', () => ({ suggestions: [{ text: 'engine-row' }] }))
+  const r: any = await ($ as any).prompt.autocomplete({ text: '/manapool res', cursor: 13, token: 'res', start: 10 })
+  expect(r.suggestions.map((o: any) => o.text)).toEqual(['engine-row', 'resets'])
+  const o: any = await ($ as any).prompt.autocomplete({ text: 'hello res', cursor: 9, token: 'res', start: 6 })
+  expect(o.suggestions.map((x: any) => x.text)).toEqual(['engine-row'])
 })

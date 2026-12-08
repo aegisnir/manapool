@@ -9,6 +9,7 @@ import type { LookName } from './look.js'
 import { historyView } from './history.js'
 import type { Chart, HistRange } from './history.js'
 import { manualText } from './manual.js'
+import { TREE, rowsFor } from './typeahead.js'
 import { applyUse, bandRow, creditsCommand, dueReminders, loadExtras, pruneExtras, resetsCommand, seenUse, useText } from './extras.js'
 
 // The side pane's id.
@@ -57,7 +58,7 @@ const SHARE_FORM = 'https://github.com/aegisnir/manapool/issues/new?template=sha
 // The words /manapool takes.  They show dim after the name while it's typed
 // (the way /runenir lists its colours), so nobody has to open the manual to
 // find them.  Add a word here when the command below learns a new one.
-const ARGS = ['history', 'resets', 'credits', 'theme', 'mini', 'full', 'export', 'share', 'close', 'test-notify']
+const ARGS = TREE.map(w => w.word)  // the same words the typeahead offers (typeahead.ts)
 
 // A window's percent only ever goes up: a lower reading is stale (an older
 // copy of the mod in another session), so the log is cleaned on every read.
@@ -677,6 +678,23 @@ export const register: Register = on => {
     } catch { /* nothing saved yet */ }
     if (e.isInteractive) started = true
     return next(e)
+  })
+
+  // Typeahead rows for /manapool's words (typeahead.ts), added under the
+  // engine's own rows.  Any failure keeps the engine's rows as they were:
+  // a hint must never get in the way of typing.
+  on('prompt.autocomplete', async ($, e, next) => {
+    const prev = await next(e)
+    try {
+      const before = e.text.slice(0, e.start)
+      if (!new RegExp(`^\\s*/${CMD}\\s`).test(before)) return prev
+      const now = await $.clock.now()
+      // the saved list only where its lines are offered (remove N)
+      const x = /\b(resets|credits)\s+remove\s+$/i.test(before)
+        ? pruneExtras(loadExtras(await $.store.get('extras').catch(() => undefined)), now) : undefined
+      const mine = rowsFor(before, e.token, x, now)
+      return mine.length ? { suggestions: [...prev.suggestions, ...mine] } : prev
+    } catch { return prev }
   })
 
   on('command.run', { command: CMD }, async ($, e) => {
