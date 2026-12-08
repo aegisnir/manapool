@@ -2,7 +2,7 @@
 
 **See where your Claude limit goes, and whether it will last.**
 
-A free Claude Code plugin for anyone on a Claude subscription.
+A free Claude Code plugin, built for Claude subscriptions.  On an API key it shows costs in dollars instead.
 
 Claude's usage page shows a percent and a reset time.  It doesn't say what used it up, whether you'll make it to the reset, or whether your limit is as big today as it was last week.  Mana Pool answers all three, live, right above the prompt box.
 
@@ -52,6 +52,7 @@ In the desktop app, Full looks best with **Settings → Appearance → Transcrip
 | Advisor | Only when the session used the advisor: its calls and tokens, kept out of the work count (in one account's logs it did not move the 5H meter; see the manual).  In API-key mode, its share of the session's cost. |
 | Cache | Whether the conversation is still cached and when that expires, or what re-caching would cost. |
 | Limit check | Whether your 5-hour limit is its usual size right now, and how much of it was used **elsewhere**. |
+| Resets | The free limit resets you typed in with `/manapool resets`: how many, how much of 7D one would give back, and when the first expires.  Shows only when one expires within 7 days, or when a limit would run out while one is available. |
 | Other models | What switching to each model would cost: once, and per turn after that.  Also what a hand-off to that model would cost. |
 
 A **History** pane (the ⊞ button on the band, ▤ in a terminal, or `/manapool history`), over 7, 30 or 90 days, in three views: **Limits**, **Activity** and **Cost**.
@@ -88,7 +89,7 @@ A **History** pane (the ⊞ button on the band, ▤ in a terminal, or `/manapool
 
 Each view is drawn on its own: the app draws only so much chart in one pane, and all of them together passed it on a busy account.
 
-Pick a day, a month (at 90D) or a project from the **Sessions** menu under Daily or Projects (Activity has both) to list the sessions behind it: start, length, model, turns and share of 7D.  A session past your usual range of work per turn says how far past, and its main cause.  **Export CSV** saves the list to `~/Documents/Mana Pool/`.  **Hide Names** shows projects as Project 1, 2... in the charts, the list and the export, for screenshots.
+Pick a day, a month (at 90D) or a project from the **Sessions** menu under Daily or Projects (Activity has both) to list the sessions behind it: start, length, model, turns and share of 7D (dollars on an API key).  A session past your usual range of work per turn says how far past, and its main cause.  **Export CSV** saves the list to `~/Documents/Mana Pool/`.  **Hide Names** shows projects as Project 1, 2... in the charts, the list and the export, for screenshots.
 
 Hover any chart for exact numbers.  Each model keeps one colour everywhere (Opus, Sonnet, Fable, Mythos, Haiku, grey for any other), picked to stay distinct for colour-blind readers.  In the desktop app, the band and charts follow its Light and Dark setting.
 
@@ -111,7 +112,7 @@ Plus:
 
 ## Requirements
 
-- **A Claude subscription or an API key.**  On a subscription, Mana Pool reads the usage meter.  An API key has no meter, so after the first reply the band shows dollars instead: the session, today, each turn and the cost of switching models.  Runway and the limit check need a meter and are left out.
+- **A Claude subscription or an API key.**  On a subscription, Mana Pool reads the usage meter.  An API key has no meter, so after the first reply the band shows dollars instead: the session (the same as `/cost`), today across all sessions, each turn and the cost of switching models.  History shows dollars per day.  The bars, runway, the limit check and the meter charts need a meter and are left out.
 - Claude Code 2.1.317 or newer.
 - Python 3 (found as `python3`, `py -3` or `python`).
 - Tested on macOS.  The scanner's tests also pass on Linux and Windows; the band there is untested.
@@ -209,12 +210,12 @@ Safety rails:
 
 - **Measured:** token counts, replies, cache timing, conversation size, and the whole-number percents Claude Code reports.
 - **Estimated** (shown with `~`): the decimals, every per-turn and per-model cost, and how long the limit will last.
-- **Cache:** assumed to last 60 minutes.  Each model has its own cache, so switching models starts from scratch.
+- **Cache:** assumed to last 60 minutes on a subscription.  On an API key, Mana Pool uses the length Claude Code reports (usually 5 minutes).  Each model has its own cache, so switching models starts from scratch.
 - **Prices:** each call at its exact model version.  Cache writes by lifetime (the 1-hour kind at 2x input, the 5-minute kind at 1.25x), fast mode at 2x, and Haiku 5.5 prompts over 100k at its higher tier.  Mythos is priced like Fable of the same version, as on Anthropic's pricing page.  A model with no listed price (Mythos Preview, for one) is left out and named in the manual, never guessed.
 - **History** uses plain list prices without weights, so past days don't shift when the weights update.  Days and hours are local time.  Over 30 or 90 days a project can pass 100%: that's more than one week's limit.
 - **Elsewhere:** Mana Pool only sees Claude Code on your computer, but claude.ai, the phone app, cloud sessions and other computers share the same limit.  When the meter moves with almost no work on your computer behind it, that shows as **elsewhere**.  A day with no readings shows as not measured, not zero.  Use elsewhere at the same time as work on your computer can't be told apart from a smaller limit, so it isn't counted (the Limit check shows it as a smaller limit).
 
-List prices live in the `PRICES` table near the top of `hooks/scan.py`, one row per model version (Haiku 5.5's long-prompt price is in `LONG`).  Update them when prices change.
+List prices live in the `PRICES` table near the top of `hooks/scan.py`, one row per model version (Haiku 5.5's long-prompt price is in `LONG`).  Update them when prices change.  Every Monday a GitHub Action in this repo compares the table with Anthropic's pricing page and opens an issue if they differ.  It runs on GitHub only; the plugin itself still has no network code.
 
 ### How accurate
 
@@ -264,10 +265,15 @@ Mana Pool reads Claude Code's session logs on your computer (`~/.claude/projects
 - `hooks/history.ts`: the History pane's charts
 - `hooks/drill.ts`: the History pane's session list (drill-down) and its CSV
 - `hooks/manual.ts`: the manual pane's text
+- `hooks/extras.ts`: the limit resets and credits you type in: the commands, the band's Resets row and the reminders
+- `hooks/typeahead.ts`: the rows that list `/manapool`'s words as you type
+- `hooks/switch.tsx`: the click area over the History pane's switches (Sync, Hide Names)
 - `hooks/spinner.tsx`: the refresh spinner in a terminal
 - `hooks/scan.py`: reads the logs, adds up tokens, fits weights, keeps the daily history, writes the CSV export and the share file
 - `types/index.d.ts`: the mod's saved-state contract
-- `tests/test_scan.py`: tests of the scanner on made-up logs.  Run `python3 tests/test_scan.py`.  GitHub Actions runs them on macOS, Linux and Windows on every push.
+- `tests/band.test.tsx`: tests of the band, the panes and the commands.  Run `claude plugin test .`.
+- `tests/test_scan.py`: tests of the scanner on made-up logs.  Run `python3 tests/test_scan.py`.  GitHub Actions runs them on macOS, Linux and Windows on every pull request and every push to `main`.
+- `tools/prices/check.py`: compares the price table with Anthropic's pricing page.  The weekly **Price check** workflow (`.github/workflows/price-check.yml`) runs it on GitHub and opens an issue when they differ; `tests/test_prices.py` tests it on a saved page.  The steps: `tools/prices/README.md`.
 - `tools/shares/check.py`: checks files posted with the Share usage data form before they're used.  Run `python3 tools/shares/check.py <files>`.
 - `tools/shares/fold.py`: combines checked share files into suggested starting weights.  Prints a report, writes nothing.  The steps around both tools: `tools/shares/README.md`.
 - `.github/ISSUE_TEMPLATE/share.yml`: the Share usage data form.
