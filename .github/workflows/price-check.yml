@@ -1,0 +1,136 @@
+# Once a week, compares Anthropic's published API prices with the price table
+# Mana Pool ships (PRICES and LONG in hooks/scan.py, copied by hand).  When a
+# price changed, a model was added, or the page couldn't be read, it opens one
+# issue (or updates the one already open) listing what to fix.  It never edits
+# the table: a price change goes out in a release, by hand.
+#
+# The download happens here, on GitHub, never on anyone's computer: the plugin
+# has no network code, and tools/prices/check.py only reads the saved page.
+#
+# Notes for later:
+# - Schedules run only from the default branch (main).
+# - GitHub turns schedules off in a public repo after 60 days with no commits.
+#   The Actions tab then shows a banner with a button to turn it back on.
+# - Run it by hand: Actions tab -> Price check -> Run workflow.
+name: Price check
+
+on:
+  schedule:
+    # Mondays 14:17 UTC (9:17 AM ET in winter, 10:17 AM ET in summer).  An
+    # odd minute on purpose: on the hour GitHub's queue is busiest and
+    # scheduled runs are delayed or dropped.
+    - cron: "17 14 * * 1"
+  workflow_dispatch:  # a "Run workflow" button on the Actions tab
+
+# Nothing by default; the job below asks for only what it needs.
+permissions: {}
+
+# Two runs at once (a manual run during the scheduled one) could each find no
+# open issue and open two.  One at a time.
+concurrency:
+  group: price-check
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Compare prices
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read  # check the code out
+      issues: write   # open, update or close the price-check issue
+    steps:
+      # Pinned to an exact commit, not a tag: a tag can be moved to other code
+      # later, a commit cannot.  Same commit as tests.yml; the comment names the release.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false  # no GitHub token left on the machine
+
+      # No token in this step: it downloads a page from the internet and reads
+      # it, so it gets nothing worth stealing.  It never fails: every outcome
+      # is written to "status" for the next step, so a broken download or a
+      # crash still reaches the issue instead of passing quietly.
+      - name: Download the pricing page and compare
+        id: check
+        env:
+          PAGE_URL: https://platform.claude.com/docs/en/about-claude/pricing
+        run: |
+          page="$RUNNER_TEMP/pricing.html"
+          report="$RUNNER_TEMP/report.md"
+          status=crash
+          # --proto '=https': https only, redirects included.  --retry: a
+          # one-off network blip shouldn't open an issue.  --max-filesize: the
+          # page is under 1 MB; refuse anything enormous.
+          if curl --fail --silent --show-error --location \
+                  --proto '=https' --proto-redir '=https' \
+                  --retry 3 --retry-all-errors --max-time 60 \
+                  --max-filesize 10000000 \
+                  --output "$page" "$PAGE_URL"; then
+            code=0
+            python3 -I tools/prices/check.py "$page" --report="$report" || code=$?
+            case "$code" in
+              0) status=match ;;
+              1) status=drift ;;
+              2) status=unreadable ;;
+              *) status=crash ;;
+            esac
+          else
+            status=fetch
+          fi
+          echo "Result: $status"
+          echo "status=$status" >> "$GITHUB_OUTPUT"
+
+      # The only step with the token.  It finds the open issue by its label,
+      # never by reading issue text: only maintainers and this workflow can
+      # put a label on an issue, so a stranger's issue can't be picked up, and
+      # nothing anyone writes in an issue is ever read here.
+      - name: Open, update or close the issue
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          STATUS: ${{ steps.check.outputs.status }}
+        run: |
+          set -euo pipefail
+          title="Price table needs a look"
+          label="price-check"
+          report="$RUNNER_TEMP/report.md"
+          run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+
+          # An empty or unknown status means the step above died: treat it
+          # as "couldn't check", never as a pass.
+          case "${STATUS:-}" in
+            match|drift|unreadable|fetch|crash) ;;
+            *) STATUS=crash ;;
+          esac
+
+          # The two outcomes with no report from check.py get a fixed one.
+          if [ "$STATUS" = fetch ]; then
+            printf '%s\n' "The weekly price check couldn't download the [pricing page](https://platform.claude.com/docs/en/about-claude/pricing).  The run log has the error." "" \
+              "Nothing to do if the page was just down: the next weekly run tries again and closes this issue when it gets through." > "$report"
+          elif [ "$STATUS" = crash ] || [ ! -s "$report" ]; then
+            STATUS=crash
+            printf '%s\n' "The weekly price check stopped with an error before it could compare prices.  The run log has the details." > "$report"
+          fi
+          printf '\n%s\n' "Run: $run_url" >> "$report"
+
+          # Make sure the label exists (--force: no error if it already does).
+          gh label create "$label" --color FBCA04 \
+            --description "Opened by the weekly price check" --force
+
+          number="$(gh issue list --state open --label "$label" --limit 1 \
+            --json number --jq '.[0].number // empty')"
+
+          if [ "$STATUS" = match ]; then
+            if [ -n "$number" ]; then
+              gh issue close "$number" --comment "Every price matches the table again.  $run_url"
+            fi
+            echo "Prices match."
+          elif [ -n "$number" ]; then
+            # Replace the body with this week's findings: one issue, always current.
+            gh issue edit "$number" --body-file "$report"
+            echo "Updated issue #$number ($STATUS)."
+          else
+            gh issue create --title "$title" --label "$label" --body-file "$report"
+            echo "Opened an issue ($STATUS)."
+          fi
