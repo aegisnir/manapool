@@ -1,10 +1,15 @@
-# Runs the scanner tests on macOS, Linux and Windows on every push and pull
-# request, so the two systems nobody here tests by hand are checked anyway.
+# Runs the scanner tests on macOS, Linux and Windows on every pull request and
+# every push to main, so the two systems nobody here tests by hand are checked anyway.
 # The scanner needs only Python 3 and its standard library: nothing is installed.
 name: Tests
 
 on:
+  # Pushes to main only.  A push to a PR branch already runs under
+  # pull_request below; running it under push too doubled every job, and
+  # macOS runners are scarce enough that the extra ones sat queued until
+  # cancelled (2026-12-08).
   push:
+    branches: [main]
   pull_request:
   workflow_dispatch:  # a "Run workflow" button on the Actions tab
 
