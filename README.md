@@ -84,7 +84,7 @@ Plus:
 
 ## Requirements
 
-- **A Claude subscription, not an API key.**  Mana Pool reads the subscription's usage meter.  With an API key there is no meter, and the band shows "No limit data yet".
+- **A Claude subscription or an API key.**  On a subscription, Mana Pool reads the usage meter.  An API key has no meter, so after the first reply the band shows dollars instead: the session, today, each turn and the cost of switching models.  Runway and the limit check need a meter and are left out.
 - Claude Code 2.1.317 or newer.
 - Python 3 (found as `python3`, `py -3` or `python`).
 - Tested on macOS.  The scanner's tests also pass on Linux and Windows; the band there is untested.

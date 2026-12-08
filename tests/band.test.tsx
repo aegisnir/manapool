@@ -1010,3 +1010,73 @@ test('API key: /manapool answers with the session cost', async ($, on) => {
   expect(text).not.toMatch(/of 5H/)
   expect(text).not.toMatch(/No limit data/)
 })
+
+// API-key mode end to end: no reading and nothing paid says "No limit data
+// yet"; a turn that /cost charged switches to dollars, with the scan run at
+// list prices and that turn's cost paired to the scan's turn; a reading
+// (a subscription) switches back to the meter.
+test('API key: detection, pairing and the switch back to the meter', async ($, on) => {
+  const views: any[] = [], scans: string[][] = []
+  let usd = 1.0, limits: any[] = [], startAt = Date.now()
+  on('process.run', (_: unknown, e: any) => {
+    const argv = [...(e.argv ?? [])] as string[]
+    if (argv.includes('-c')) return { value: { exitCode: 0, stdout: '3', stderr: '' } } as any
+    scans.push(argv)
+    const turn = { ...KEY_TURN, t: Math.round(startAt / 1000) }
+    const out = { _samples: [], _check: null, _session: { ...SESSION, turns: [turn], turnCount: 1 } }
+    return { value: { exitCode: 0, stdout: JSON.stringify(out), stderr: '' } } as any
+  })
+  on('command.register', () => ({ value: { command: 'manapool' } }))
+  on('session.start', (_: unknown, e: any) => ({ cwd: e.cwd }))
+  on('session.id', () => ({ value: 'test-session' }))
+  on('session.usage', () => ({ value: { rateLimits: limits, cost: { usd }, promptCache: { isWarm: true, ttl: '5m' } } }) as any)
+  on('session.model', () => ({ value: 'claude-sonnet-5-5' }))
+  on('fs.read', () => ({ value: '{"version":"0.0.0"}' }))
+  on('store.get', () => ({ value: undefined }))
+  on('store.set', () => ({ value: undefined }))
+  on('store.keys', () => ({ value: [] }))
+  on('store.delete', () => ({ value: undefined }))
+  on('clock.now', () => ({ value: Date.now() }))
+  on('clock.sleep', () => ({ value: undefined }))
+  on('clock.every', () => ({ value: undefined }))
+  on('state.set', (_: unknown, e: any) => {
+    if (e.key === 'view') views.push(e.value?.value)
+    return { value: { isSet: true, version: 2 } }
+  })
+  on('turn.start', (_: unknown, e: any) => ({ turnId: e.turnId ?? 'k' }))
+  on('turn.complete', () => ({ text: '' }))
+  on('ui.toast', () => ({ value: undefined }))
+  seed(on, { wins: [], samples: [], updatedAt: 0 })
+  // (the seeded state.get keeps answering the seeded view, so other writes
+  // repeat it: each phase looks at what was written during that phase)
+  const since = (n: number) => views.slice(n).filter(Boolean)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true } as any)
+  await wait(400)
+  expect(since(0).some(v => /No limit data yet/.test(String(v.error)))).toBe(true)
+  expect(since(0).some(v => v.money)).toBe(false)
+
+  // one paid turn: /cost goes from $1.00 to $1.12
+  let mark = views.length
+  startAt = Date.now()
+  await ($ as any).turn.start({ turnId: 'k1', text: 'hi' })
+  usd = 1.12
+  await ($ as any).turn.complete({ turnId: 'k1', text: '', answer: '', reason: 'answer' })
+  await wait(400)
+  expect(scans.at(-1)).toContain('--list')
+  const paidView = since(mark).find(v => v.money)
+  expect(paidView?.wins).toEqual([])
+  expect(paidView?.error).toBeFalsy()
+  expect(paidView?.money?.session).toBe(1.12)
+  expect(paidView?.money?.ttlMs).toBe(300000)
+  expect(Math.abs((paidView?.money?.turns[String(Math.round(startAt / 1000))] ?? 0) - 0.12) < 1e-9).toBe(true)
+
+  // a reading arrives: back to the meter, no dollars
+  mark = views.length
+  limits = [{ kind: 'five_hour', percentUsed: 12, resetsAt: iso(NOW + 2 * 3600e3) }]
+  await ($ as any).turn.start({ turnId: 'k2', text: 'hi' })
+  await ($ as any).turn.complete({ turnId: 'k2', text: '', answer: '', reason: 'answer' })
+  await wait(400)
+  expect(scans.at(-1)).not.toContain('--list')
+  expect(since(mark).some(v => v.wins?.length === 1)).toBe(true)
+  expect(since(mark).some(v => v.money)).toBe(false)
+})
