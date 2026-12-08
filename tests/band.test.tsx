@@ -1237,7 +1237,7 @@ test('a reset expiring in 2 days sends one reminder, claimed across sessions', a
   on('store.keys', () => ({ value: [] }))
   on('store.delete', () => ({ value: undefined }))
   on('ui.toast', (_: unknown, e: any) => { toasts.push(JSON.stringify(e)); return { value: undefined } })
-  on('ui.notify', (_: unknown, e: any) => { notes.push(JSON.stringify(e)); return { value: { isSent: true, channel: 'test' } } })
+  on('ui.notify', (_: unknown, e: any) => { notes.push(JSON.stringify(e)); return { value: { isSent: true, channel: 'client' as const } } })
   on('clock.now', () => ({ value: NOW }))
   on('clock.sleep', () => ({ value: undefined }))
   on('clock.every', () => ({ value: undefined }))
