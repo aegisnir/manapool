@@ -50,6 +50,20 @@ export type Fit = {
   windows?: number; model_windows?: Record<string, number>; kept?: number; anchor?: string
   per1?: { units: number; lo: number; hi: number }  // Opus's list-price units per 1% of 5H (the ruler's own rate)
   measured?: Record<string, { x: number; windows: number; used: number; trust: number; lo: number; hi: number }>
+  span?: [number, number]  // epoch seconds: the start of the first window the weights use, the end of the last
+  score?: Score
+}
+// The accuracy check (scan.py accuracy): the newest `of` finished 5H windows
+// with 10+ points, each predicted from the windows before it.  miss / list:
+// how far off the forecasts were with the weights / at list prices, as a
+// share of the points (0.069 = 6.9%).  better: windows where the weights were
+// closer.  level: none = no 5H meter, learning = under `need` windows scored,
+// list = every weight is 1.0x (the two forecasts are one), else high, medium
+// or low.
+export type Score = {
+  level: 'none' | 'learning' | 'list' | 'high' | 'medium' | 'low'
+  n: number; need: number; of: number
+  miss?: number; list?: number; better?: number
 }
 // One local calendar day of work (scan.py's history.json): work units at list
 // prices per model (m), per project folder (p) and per hour of the day (h),
@@ -59,7 +73,8 @@ export type Fit = {
 // from an earlier day was caught that day, when it started (es, epoch seconds).
 export type HistDay = { m: Record<string, number>; p: Record<string, number>; h: number[]; r: number; n: number; e?: number; s?: number; es?: number }
 // full = older days were filled in from every transcript (the one-time backfill).
-export type History = { full: boolean; days: Record<string, HistDay> }
+// from: the oldest day kept (YYYY-MM-DD; up to 400 days back, though only 92 are sent).
+export type History = { full: boolean; days: Record<string, HistDay>; from?: string }
 // One session's part of one local day (scan.py --sessions, read when the
 // History drill-down asks, never kept): session id, day, project folder, first
 // and last reply (epoch seconds), replies, your own messages, list units per
