@@ -9,6 +9,7 @@ import type { LookName } from './look.js'
 import { historyView } from './history.js'
 import type { Chart, HistRange } from './history.js'
 import { manualText } from './manual.js'
+import { bandRow, creditsCommand, dueReminders, loadExtras, pruneExtras, resetsCommand, seenUse, useOne, useText } from './extras.js'
 
 // The side pane's id.
 const PANE = 'manapool'
@@ -56,7 +57,7 @@ const SHARE_FORM = 'https://github.com/aegisnir/manapool/issues/new?template=sha
 // The words /manapool takes.  They show dim after the name while it's typed
 // (the way /runenir lists its colours), so nobody has to open the manual to
 // find them.  Add a word here when the command below learns a new one.
-const ARGS = ['history', 'theme', 'mini', 'full', 'export', 'share', 'close', 'test-notify']
+const ARGS = ['history', 'resets', 'credits', 'theme', 'mini', 'full', 'export', 'share', 'close', 'test-notify']
 
 // A window's percent only ever goes up: a lower reading is stale (an older
 // copy of the mod in another session), so the log is cleaned on every read.
@@ -215,6 +216,7 @@ export const register: Register = on => {
   let lastSavedKey = ''    // the meters as of the last 'last' write (see refresh)
   let lastSavedAt = 0
   let wallSent = ''        // the 5H window this session already sent the runs-out alert for
+  const remindSent = new Set<string>() // expiry reminders this session already asked to claim
   let bfRetryAt = 0        // ms: another session was on it (busy); look again after this
   // Scans and store writes wait for the first draw of the band or a pane, or
   // for /manapool: headless runs (claude -p, agent and workflow sessions)
@@ -297,6 +299,20 @@ export const register: Register = on => {
       if (alerts.prev[name] !== p.lvl) { alerts.prev[name] = p.lvl; changed = true }
     }
     if (changed) await save(io, `alerts:${sid}`, alerts, now)
+
+    // A limit reset or credit about to expire: 3 days and 1 day before, once
+    // each across sessions (claimed like the runs-out alert below).
+    if (v.extras) {
+      for (const r of dueReminders(v.extras, now, d.w7 ? d.est(d.w7) : undefined)) {
+        if (remindSent.has(r.name + r.value)) continue
+        remindSent.add(r.name + r.value)
+        const won = await io.scan([`--claim=${r.name}|${r.value}`], '{}', 15000)
+          .then(x => x.exitCode === 0 && JSON.parse(x.stdout).claimed === true).catch(() => false)
+        if (!won) continue
+        io.toast(r.text)
+        await wallNotify(io, r.text)
+      }
+    }
 
     const w5 = d.w5
     if (w5 && w5.resetsAt) {
@@ -446,8 +462,24 @@ export const register: Register = on => {
       const fresh5 = typeof sums._rate5 === 'number' && sums._rate5 > 0 ? (sums._rate5 as number) : undefined
       const rate = fresh5 ?? saved
       if (fresh5 && fresh5 !== saved) await save(io, 'rate-opus', fresh5, nowMs)
+      // Limit resets and credits (typed in with /manapool resets|credits).
+      // A reset seen used on the meter (scan.py marks the reading rs) counts
+      // one down, once across sessions: the claim goes to the first session
+      // that sees it.  Entries expired over a day ago are dropped.
+      const xRaw = await io.get('extras').catch(() => undefined)
+      let extras = pruneExtras(loadExtras(xRaw), nowMs)
+      const use = seenUse(samples, wins, extras)
+      if (use && extras.used?.at !== use.at) {
+        const won = await io.scan([`--claim=resetUsed|${use.at}`], '{}', 15000)
+          .then(r => r.exitCode === 0 && JSON.parse(r.stdout).claimed === true).catch(() => false)
+        if (won) {
+          extras = { ...(useOne(extras, use.type) ?? extras), used: use }
+          io.toast(useText(use, extras, nowMs))
+        }
+      }
+      if (JSON.stringify(extras) !== JSON.stringify(loadExtras(xRaw))) await save(io, 'extras', extras, nowMs)
       const nv: View = {
-        wins, samples, updatedAt: now, ctx, model, rate,
+        wins, samples, updatedAt: now, ctx, model, rate, extras,
         // auto-compact switched off: no trigger point, so no "auto-compact in N turns"
         compactAt: compactOff ? undefined : compactAt || sums._compactAt || undefined,
         session: sums._session ?? undefined, weights: sums._weights, long: sums._long, handoff: sums._handoff,
@@ -717,6 +749,20 @@ export const register: Register = on => {
       if (t.synced) return { text: `Sync with Runenir is on: /runenir ${want} changes both.` }
       await pickLook($, want, false)
       return { text: `Mana Pool theme: ${LOOKS[want][0]}` }
+    }
+    // /manapool resets and /manapool credits: the free extras claude.ai lists
+    // in Settings > Usage, typed in by hand (see extras.ts).  The raw words
+    // are passed on, so a credit's name keeps its capitals.
+    const mx = /^(resets|credits)\b\s*(.*)$/is.exec((e.args ?? '').trim())
+    if (mx) {
+      const now = await $.clock.now()
+      const x = pruneExtras(loadExtras(await $.store.get('extras').catch(() => undefined)), now)
+      const r = mx[1]!.toLowerCase() === 'resets' ? resetsCommand(mx[2]!, x, now) : creditsCommand(mx[2]!, x, now)
+      if (r.next) {
+        await $.store.set('extras', r.next as any)
+        await update($, view, v => (v ? { ...v, extras: r.next } : v) as any).catch(() => undefined)
+      }
+      return { text: r.text }
     }
     if (arg === 'close') {
       await $.ui.close({ id: PANE }).catch(() => undefined)
@@ -1077,6 +1123,8 @@ export const register: Register = on => {
     }
 
     const chk = v.check
+    const xRow = bandRow(v.extras, now, d.w7 ? d.est(d.w7) : undefined, d.w7,
+      [d.w5, d.w7].some(w => !!w && d.runway(w).bad))
     const showChk = !!chk && chk.lo !== null && chk.hi !== null && chk.per1 !== null && (chk.herePct ?? chk.pct) >= 5
     // Limit check in words: how much work 1% of 5H buys now against your usual
     // (the middle of your past windows).  Unit counts stay in the ledger.
@@ -1248,6 +1296,18 @@ export const register: Register = on => {
                 : <Text><Text size="footnote">normal</Text><Text {...lab}> · 1% of 5H buys {chkCmp}</Text></Text>}
               {(chk?.outside ?? 0) > 0 ? <Text size="footnote" color="error">{showChk ? ' · ' : ''}{chk!.outside}% elsewhere</Text> : null}
             </Text>
+          </Box>
+        ) : null}
+
+        {/* Resets: banked limit resets, only when one expires within 7 days
+            or a bar runs out while one is banked (extras.ts bandRow). */}
+        {xRow ? (
+          <Box justifyContent="space-between">
+            <Box flexShrink={1} minWidth={0}>
+              {Lab('Resets')}
+              <Text wrap="truncate"><Text size="footnote">{xRow.lead}</Text><Text {...lab}>{xRow.rest}</Text></Text>
+            </Box>
+            {xRow.pill ? <Box flexShrink={0} marginLeft={1}>{pill(xRow.pill, 'resets', false, 16, 0, true)}</Box> : null}
           </Box>
         ) : null}
 

@@ -69,9 +69,23 @@ export type ByTimeCell = { per1: number; n: number; days?: number; pct: number; 
 export type ByTime = { per1: number; ticks: number; block: number; grid: (ByTimeCell | null)[][]; days?: number[] }
 // herePct: the points of pct the work here moved (pct less outside); per1 is over these.
 export type Check = { per1: number | null; pct: number; herePct?: number; lo: number | null; hi: number | null; n: number; outside: number }
+// Limit resets and credits, typed in by hand from claude.ai Settings > Usage
+// (the plugin API reports neither).  expires: ms.  A reset is "full" (5H and
+// 7D back to 0) or "fable" (5H back to 0, and the Fable part of 7D).  A
+// credit renews every week or month (every) until it ends (expires), or is
+// one balance that expires.
+export type Extra = {
+  id: number; kind: 'reset' | 'credit'; expires: number
+  type?: 'full' | 'fable'; count?: number           // resets
+  name?: string; amount?: number; every?: 'week' | 'month' // credits
+}
+// A used reset Mana Pool saw (a fresh reading well under the window's top).
+export type ResetUse = { at: number; type: 'full' | 'fable'; kind: string; from: number; to: number }
+export type Extras = { list: Extra[]; used?: ResetUse }
 export type View = {
   wins: Win[]
   samples: Sample[]
+  extras?: Extras         // limit resets and credits (store key "extras"), for the band row
   updatedAt: number
   ctx?: { tokens: number; window: number; percent?: number }
   compactAt?: number      // tokens at which Claude Code auto-summarizes
