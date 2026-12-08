@@ -1,7 +1,7 @@
 // The manual pane's text (/manapool opens it).  Pure: no `$`.
 
 import type { LedgerRow, View } from '../types'
-import { CMD, MODELS, cap, day, derive, fmt, grp, herePer1, pctTxt, usd } from './numbers.js'
+import { CMD, MODELS, cap, day, derive, dollarTxt, fmt, grp, herePer1, moneyLine, pctTxt, usd } from './numbers.js'
 
 // ---------------------------------------------------------------------------
 // The manual (side pane).  Pure: no `$`.
@@ -17,6 +17,18 @@ export const manualText = (v: View | null, last: number | null, now: number, led
   L.push('- **Is this session getting expensive?**  Last turn and the Cost pill.')
   L.push('- **Is my limit its usual size?**  The Limit check.', '')
   L.push('It never calls a model, so it uses none of your limit.', '')
+
+  // API-key mode (v.money): what changes, said once near the top.
+  const money = v?.money
+  if (money) {
+    L.push('## API key', '')
+    L.push('This session reports no 5-hour or weekly limit, as with an API key, Bedrock or Vertex.  So every cost is in dollars, and the parts that need a limit are off: the bars, runway, the Limit check, elsewhere, model weights and the limit audit.', '')
+    L.push('- **Session:** Claude Code\'s own total, the same as `/cost`.  **Today** is all Claude Code use on this computer today, any sign-in.')
+    L.push('- **Last turn:** Claude Code\'s own cost of that turn when it ran in this session, else Mana Pool\'s.')
+    L.push('- **Forecasts** (next turn, new session, cache, other models) use API list prices from Mana Pool\'s price table, scaled to agree with `/cost` on your recent turns.  When the two differ by more than 5%, the band says **prices differ from /cost**: the price table needs an update.')
+    L.push(`- **Now:** ${moneyLine(money)}.  ${money.gap === null ? 'Prices are compared once 3 turns can be.' : `Claude Code's prices run ${Math.abs(money.gap * 100).toFixed(1)}% ${money.gap >= 0 ? 'above' : 'below'} Mana Pool's on your last turns.`}  The prompt cache lasts ${money.ttlMs >= 3600e3 ? '1 hour' : `${Math.round(money.ttlMs / 60e3)} minutes`} here.`)
+    L.push('- **Dollars are estimates,** not the bill: Bedrock, Vertex and agreed rates can differ.  Mana Pool switches to dollars only after a reply comes back priced with no limit reading, and back to the bars as soon as a reading arrives.', '')
+  }
 
   L.push('## The band, row by row', '')
   L.push('- **7D / 5H bars:** how much of the weekly and 5-hour limits you\'ve used.  Green means plenty left, red nearly full.  A `~` marks an estimate: the meter only shows whole percents, so Mana Pool estimates the decimals.')
@@ -41,10 +53,10 @@ export const manualText = (v: View | null, last: number | null, now: number, led
   L.push('- **Pop-up** (8 seconds, no sound) when a pill gets worse.  Once per pill state per session; it can show again only after the pill has been better for 15 minutes, so a pill flickering at a threshold pops up once.  Also shows over Remote Control.')
   L.push('- **System notification** when the 5-hour limit will run out within about 30 minutes at your current pace.  Once per window, across all sessions.  On a Mac it falls back to a macOS notification if Claude Code\'s own can\'t show.', '')
 
-  if (v && v.wins.length > 0) {
+  if (v && (v.wins.length > 0 || money)) {
     const d = derive(v, last, now)
     L.push('## Live numbers', '')
-    L.push('| Window | Used | Resets | Pace | Runway | Work units | Raw tokens | Calls |', '|---|---|---|---|---|---|---|---|')
+    if (!money) L.push('| Window | Used | Resets | Pace | Runway | Work units | Raw tokens | Calls |', '|---|---|---|---|---|---|---|---|')
     for (const w of [d.w5, d.w7]) {
       if (!w) continue
       const rw = d.runway(w)
@@ -54,12 +66,13 @@ export const manualText = (v: View | null, last: number | null, now: number, led
     L.push('')
     if (d.ses) {
       const s = d.ses
-      L.push(`**This session:** ${s.turnCount} turns, ${s.subagentCalls} subagent calls, started from a ${fmt(s.base)} context, grows about ${fmt(s.grow)} a turn, ${s.compactions} auto-compacts so far.  This 5-hour window: ${grp(s.since5h.units)} work units = ${d.ok ? pctTxt(d.sesPct) : '?'} of 5H.`, '')
+      const spent = money ? `Cost so far: ${money.session === undefined ? '?' : `~${dollarTxt(money.session)}`} (\`/cost\`).` : `This 5-hour window: ${grp(s.since5h.units)} work units = ${d.ok ? pctTxt(d.sesPct) : '?'} of 5H.`
+      L.push(`**This session:** ${s.turnCount} turns, ${s.subagentCalls} subagent calls, started from a ${fmt(s.base)} context, grows about ${fmt(s.grow)} a turn, ${s.compactions} auto-compacts so far.  ${spent}`, '')
       const rows = s.turns.slice(-12)
       if (rows.length) {
         L.push('| Turn started | Model | Calls (subagent) | Context at start | Cost | Re-reading | New session | Ratio |', '|---|---|---|---|---|---|---|---|')
         for (const t of rows) {
-          L.push(`| ${day(t.t * 1000)}${t.live ? ' (running)' : ''} | ${cap(t.k)} | ${t.n} (${t.subs}) | ${fmt(t.ctx)} | ${d.ok ? pctTxt(d.pc(t.u)) : grp(t.u)} | ${t.u > 0 ? Math.round((t.h / t.u) * 100) : 0}% | ${d.ok ? pctTxt(d.pc(t.f)) : grp(t.f)} | ${t.f > 0 ? (t.u / t.f).toFixed(1) : '-'}x |`)
+          L.push(`| ${day(t.t * 1000)}${t.live ? ' (running)' : ''} | ${cap(t.k)} | ${t.n} (${t.subs}) | ${fmt(t.ctx)} | ${d.ok ? d.amt(money?.turns[String(t.t)] ?? d.pc(t.u)) : grp(t.u)} | ${t.u > 0 ? Math.round((t.h / t.u) * 100) : 0}% | ${d.ok ? d.amt(d.pc(t.f)) : grp(t.f)} | ${t.f > 0 ? (t.u / t.f).toFixed(1) : '-'}x |`)
         }
         L.push('')
       }
@@ -79,8 +92,10 @@ export const manualText = (v: View | null, last: number | null, now: number, led
   L.push('- **Re-reading:** per day, the share of work spent re-reading.', '')
 
   const fit = v?.fit
-  L.push('## Model cost on this meter', '')
-  if (fit) {
+  if (!money) L.push('## Model cost on this meter', '')
+  if (money) {
+    // API-key mode: plain list prices, no weights (see the API key section).
+  } else if (fit) {
     const ms = fit.measured ?? {}
     L.push('How hard the 5H meter counts each model, on top of its API price, against Opus (1.00x).  **Cost = price × weight.**  Sonnet 5.5 costs half of Opus 5.5, so a Sonnet weight of 1.5x still means about 0.75x Opus.  Fable 5.2 costs 2x Opus to write and 1x to re-read.', '')
     L.push('- **Measured:** what your 5H windows show.')
@@ -120,19 +135,21 @@ export const manualText = (v: View | null, last: number | null, now: number, led
   const unp = Object.entries(v?.unpriced ?? {})
   if (unp.length) L.push(`**Not priced:** ${unp.map(([m, n]) => `${m} (${n} calls)`).join(', ')}.  Not in the price table, so left out of every figure.`, '')
 
-  L.push('## Limit audit', '')
-  L.push(`Anthropic doesn't say how much work a 5-hour or weekly window holds.  So Mana Pool keeps a **ledger**: one row per finished window, the newest 3,000 (over a year of heavy use).  If the limit shrinks, **Per 1%** drops.  \`/${CMD} export\` saves it as a CSV (\`~/Documents/Mana Pool/manapool-ledger.csv\`).`, '')
-  L.push('- **Work units:** tokens priced at API list prices for the exact model version, so different token types add up fairly.  1 unit = one Sonnet 5.5 input token ($2 per million).  Raw token counts mislead: a cache-read token costs 1/50 to 1/200 of an output token.  The ledger always uses plain list prices, so its rows stay comparable when the weights change.')
-  L.push('- **Meter:** the last reading seen in that window.  If no session was open near its end, the real final figure may be a little higher.')
-  L.push('- **Elsewhere:** limit used outside Claude Code on your computer: claude.ai, the phone app, cloud sessions or another computer.  Mana Pool spots it when the meter moves while your computer was quiet.  How it decides is under **Details**.', '')
-  if (ledger.length === 0) {
-    L.push('_No finished window recorded yet._', '')
-  } else {
-    L.push('| Window | Started | Models | Meter | Work units | Per 1% | Raw tokens | Elsewhere |', '|---|---|---|---|---|---|---|---|')
-    for (const r of [...ledger].sort((a, b) => b.start - a.start).slice(0, 40)) {
-      L.push(`| ${r.kind === 'five_hour' ? '5H' : '7D'} | ${day(r.start * 1000)} | ${r.models.join(' + ') || '-'} | ${r.pct}% | ${fmt(r.units)} | ${herePer1(r) ? fmt(herePer1(r)) : '-'} | ${fmt(r.tokens.reduce((a, b) => a + b, 0))} | ${r.outside ? `${r.outside}%?` : 'none'} |`)
+  if (!money) {
+    L.push('## Limit audit', '')
+    L.push(`Anthropic doesn't say how much work a 5-hour or weekly window holds.  So Mana Pool keeps a **ledger**: one row per finished window, the newest 3,000 (over a year of heavy use).  If the limit shrinks, **Per 1%** drops.  \`/${CMD} export\` saves it as a CSV (\`~/Documents/Mana Pool/manapool-ledger.csv\`).`, '')
+    L.push('- **Work units:** tokens priced at API list prices for the exact model version, so different token types add up fairly.  1 unit = one Sonnet 5.5 input token ($2 per million).  Raw token counts mislead: a cache-read token costs 1/50 to 1/200 of an output token.  The ledger always uses plain list prices, so its rows stay comparable when the weights change.')
+    L.push('- **Meter:** the last reading seen in that window.  If no session was open near its end, the real final figure may be a little higher.')
+    L.push('- **Elsewhere:** limit used outside Claude Code on your computer: claude.ai, the phone app, cloud sessions or another computer.  Mana Pool spots it when the meter moves while your computer was quiet.  How it decides is under **Details**.', '')
+    if (ledger.length === 0) {
+      L.push('_No finished window recorded yet._', '')
+    } else {
+      L.push('| Window | Started | Models | Meter | Work units | Per 1% | Raw tokens | Elsewhere |', '|---|---|---|---|---|---|---|---|')
+      for (const r of [...ledger].sort((a, b) => b.start - a.start).slice(0, 40)) {
+        L.push(`| ${r.kind === 'five_hour' ? '5H' : '7D'} | ${day(r.start * 1000)} | ${r.models.join(' + ') || '-'} | ${r.pct}% | ${fmt(r.units)} | ${herePer1(r) ? fmt(herePer1(r)) : '-'} | ${fmt(r.tokens.reduce((a, b) => a + b, 0))} | ${r.outside ? `${r.outside}%?` : 'none'} |`)
+      }
+      L.push('')
     }
-    L.push('')
   }
 
   L.push('## How the costs are worked out', '')

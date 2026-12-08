@@ -67,6 +67,17 @@ export type ByTimeCell = { per1: number; n: number; days?: number; pct: number; 
 export type ByTime = { per1: number; ticks: number; block: number; grid: (ByTimeCell | null)[][]; days?: number[] }
 // herePct: the points of pct the work here moved (pct less outside); per1 is over these.
 export type Check = { per1: number | null; pct: number; herePct?: number; lo: number | null; hi: number | null; n: number; outside: number }
+// API-key mode: no limit meter reported (an API key, Bedrock, Vertex...), so
+// costs are in dollars at list price (register.tsx sets it).
+// scale: Claude Code's cost over Mana Pool's for the same turns (the middle
+//   of the last 10), 1 until 3 turns compare; every dollar figure is
+//   multiplied by it, so a stale price table still lands near /cost.
+// gap: that difference (0.12 = Claude Code 12% higher), null until 3 turns.
+// turns: Claude Code's cost of each of your turns in this process, $, by the
+//   turn's start (epoch seconds, as Turn.t).
+// session: /cost's total, $.  today: all Claude Code work on this computer
+//   today, $ at list price.  ttlMs: the prompt cache's lifetime.
+export type Money = { scale: number; gap: number | null; turns: Record<string, number>; session?: number; today?: number; ttlMs: number }
 export type View = {
   wins: Win[]
   samples: Sample[]
@@ -89,6 +100,7 @@ export type View = {
   unpriced?: Record<string, number>  // model id -> calls left out: not in the price table
   history?: History                  // the last 92 days, for the History pane
   byTime?: ByTime | null             // limit size by weekday and time of day
+  money?: Money                      // API-key mode: costs in dollars (no limit meter)
   refreshing?: boolean
   frame?: number
   error?: string

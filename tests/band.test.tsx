@@ -939,3 +939,74 @@ test('/manapool answers with the plain-text summary', async ($, on) => {
   expect(text).toMatch(/^Cost: /m)
   expect(text).toMatch(/^Context: /m)
 })
+
+
+// API-key mode: no limit meter, so the band, History, manual and /manapool
+// show dollars.  `money` is what register.tsx builds from /cost; the last
+// turn's cost here is Claude Code's own figure for it ($0.42).
+const KEY_TURN = { t: Math.floor(NOW / 1000) - 600, u: 50000, h: 0, f: 10000, n: 1, subs: 0, out: 10, ctx: 1000, k: 'sonnet', on: { sonnet: 1 }, onf: { sonnet: 1 } }
+const keyView = (extra: Record<string, unknown> = {}) => ({
+  wins: [], samples: [], updatedAt: Math.floor(NOW / 1000),
+  money: { scale: 1, gap: 0.12, turns: { [String(KEY_TURN.t)]: 0.42 }, session: 4.12, today: 11.8, ttlMs: 300000 },
+  session: { ...SESSION, compactionsAll: 0, turns: [KEY_TURN], turnCount: 1 },
+  ...extra,
+})
+
+for (const surface of ['terminal', 'desktop'] as const) {
+  test(`${surface}: API key: Full shows dollars, no 5H`, async ($, on) => {
+    seed(on, keyView())
+    const ui = await $.ui.mount(BAND(surface))
+    const all = JSON.stringify(await ui.findAll({} as any))
+    expect(all).toContain('API key')
+    expect(all).toContain('$4.12')
+    expect(all).toContain('$0.42')
+    expect(all).toMatch(/prices differ from \/cost by 12%/)
+    expect(all).not.toContain('of 5H')
+    expect(all).not.toContain('No limit data')
+    await ui.unmount()
+  })
+  test(`${surface}: API key: Mini shows the session cost`, async ($, on) => {
+    seed(on, keyView(), 'mini')
+    const ui = await $.ui.mount(BAND(surface))
+    const all = JSON.stringify(await ui.findAll({} as any))
+    expect(all).toContain('$4.12')
+    expect(all).not.toContain('of 5H')
+    await ui.unmount()
+  })
+}
+
+test('API key: History shows Today and 7 days in dollars, no pace charts', async ($, on) => {
+  const d = new Date(), key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+  // 500,000 list units is $1.00; elsewhere (e) is a subscription figure and is dropped
+  const view = keyView({ history: { full: true, days: { [key]: { m: { opus: 500000 }, p: { x: 500000 }, h: Array(24).fill(0), r: 0, n: 1, e: 900000 } } } })
+  const ui = await openHistory($, on, view)
+  const all = JSON.stringify(await ui.findAll({} as any))
+  expect(all).toMatch(/Today ~\$1\.00/)
+  expect(all).toMatch(/7 days ~\$1\.00/)
+  expect(all).not.toContain('7D used')
+  expect(all).not.toContain('5H windows')
+  expect(all).not.toMatch(/Elsewhere/)
+  await ui.unmount()
+})
+
+test('API key: the manual explains the dollar figures', async ($, on) => {
+  seed(on, keyView())
+  on('store.get', () => ({ value: [] }))
+  const ui = await $.ui.mount({ plugin: 'manapool', component: 'Pane', requestId: 'manapool', surface: 'desktop',
+    props: { title: 'Mana Pool', isFocused: false, bodyColumns: 60, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} } } as any)
+  const all = JSON.stringify(await ui.findAll({} as any))
+  expect(all).toContain('## API key')
+  expect(all).not.toContain('Limit audit')
+  await ui.unmount()
+})
+
+test('API key: /manapool answers with the session cost', async ($, on) => {
+  on('ui.open', () => ({ value: { isPlaced: true } })); on('clock.now', () => ({ value: Date.now() }))
+  seed(on, keyView())
+  const r: any = await ($ as any).command.run({ command: 'manapool', args: '' })
+  const text = String(r?.text)
+  expect(text).toMatch(/Session ~\$4\.12/)
+  expect(text).toMatch(/\$0\.42/)
+  expect(text).not.toMatch(/of 5H/)
+  expect(text).not.toMatch(/No limit data/)
+})

@@ -1602,5 +1602,21 @@ check("start, no Opus: still measured against the average", both["anchor"], "ave
 check("start, no Opus: doubling every starting weight changes no measured weight", [both["MM"][k] for k in ("fable", "sonnet")], [plain["MM"][k] for k in ("fable", "sonnet")])
 check("start, no Opus: a model with no work is restated too", both["MM"]["haiku"], 0.5, tol=0.001)
 
+# 65. --list (API-key mode): every cost at plain list price, even when this
+#     computer has measured weights under a subscription (the tick log is
+#     shared).  The meter here weighs Fable 2x; one Fable turn of 1,000 output
+#     tokens is 25,000 list units (Fable 5.1 output, $50 per million).
+recs, smp = weight_case(20, 12, start)
+key_ses = [user(NOW - 300), asst(NOW - 290, "key-1", "claude-fable-5-1", o=1000)]
+files_ = {"w.jsonl": recs, "key.jsonl": key_ses}
+args_ = [start, "--session-id=key", f"--since5h={start}"]
+weighed = run(files_, args_, {"samples": smp, "ledger": []})
+listed = run(files_, [*args_, "--list"], {"samples": smp, "ledger": []})
+check("list: without it, the measured Fable weight prices the turn", weighed["_session"]["turns"][-1]["u"] > 40000, True)
+check("list: every weight is exactly 1", sorted(set(listed["_fit"]["MM"].values())), [1.0])
+check("list: the fit says list", listed["_fit"]["source"], "list")
+check("list: the turn costs its list price", listed["_session"]["turns"][-1]["u"], 25000, tol=1)
+check("list: the weights sent to the mod are list weights", listed["_weights"]["fable"][1], 25.0, tol=0.001)
+
 print("\nFAILURES:", fails)
 sys.exit(1 if fails else 0)
