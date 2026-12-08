@@ -1,12 +1,12 @@
 import { atom, read, update } from 'claude-code'
 import type { Register } from 'claude-code'
 
-import type { Check, Drill, LedgerRow, Sample, Sess, SessRow, Session, View, Win } from '../types'
-import { CMD, KEEP_SESSION_MS, MAX_LEDGER, MAX_SESSIONS, NO_TOKENS, SPAN, TTL_MS, WALL_MS, cap, clock, derive, dur, esc, fmt, historyReply, pctTxt, sinceReset, summaryText } from './numbers.js'
+import type { Check, Drill, LedgerRow, Money, Sample, Sess, SessRow, Session, View, Win } from '../types'
+import { CMD, KEEP_SESSION_MS, MAX_LEDGER, MAX_SESSIONS, NO_TOKENS, SPAN, TTL_MS, UNITS_PER_USD, WALL_MS, cap, clock, derive, dollarTxt, dur, esc, fmt, historyReply, median, pctTxt, priceGap, sinceReset, summaryText } from './numbers.js'
 import type { Pill } from './numbers.js'
 import { DEFAULT_LOOK, HIST, INK, LOOKS, LOOK_NAMES, LVL, LVL_KEY, ME, MODEL_COL, SEP, SPIN_SVG, SURFACE, SWITCH_ON, darkOf, switchSvg, hexOk, lookFromScene, lookOf, mix, palette, setLook, shiftEnd, shiftStart, swatchSvg, tipOk, toLook, toneKey } from './look.js'
 import type { LookName } from './look.js'
-import { historyView } from './history.js'
+import { historyView, keyOfDay } from './history.js'
 import type { Chart, HistRange } from './history.js'
 import { manualText } from './manual.js'
 import { DRILL_ROWS, drillCsv, drillFile, drillList, lengthTxt, startTxt, workTxt } from './drill.js'
@@ -287,6 +287,22 @@ export const register: Register = on => {
   // it up.
   let started = false
   let kicked = false       // the first refresh after `started` has run
+  // Before the first reply nothing says which kind of sign-in this is, so
+  // the empty state names neither limits nor dollars.
+  const WAITING = 'Waiting for the first reply.'
+  // API-key mode (costs in dollars, no limit meter).  Claude Code's own cost
+  // of each of your turns in this process: /cost's total read at turn.start
+  // and again at turn.complete.  A turn that cost something and still
+  // brought no 5H or 7D reading is the sign of an API key: a subscription
+  // reply always carries a reading.  A failed reply costs nothing, so it
+  // can't switch the band to dollars.  (Claude Code's sign-in kind,
+  // $.session.identity(), would say it directly, but it refuses mods that
+  // an organization's managed settings didn't enable: tested 2026-12-08.)
+  // `paid` is kept in memory, so a reload empties it; /cost's own total
+  // above 0 with no reading says the same (see refresh), so the band stays
+  // in dollars, and only the per-turn figures wait for new turns.
+  let turnFrom: { at: number; usd: number } | undefined
+  const paid: { at: number; usd: number }[] = []
 
   // Refresh soon after an event, once the transcript is on disk (it lags a
   // moment).  A reply fires two events; `pending` folds them into one refresh.
@@ -428,6 +444,131 @@ export const register: Register = on => {
     try { await io.set(k, val); storeFull = false; return true } catch { storeFull = true; return false }
   }
 
+  // What every refresh does once its numbers are in, in either mode: show
+  // them, hand the History pane its copy, save, alert, and start the
+  // one-time history backfill.  meter: false in API-key mode.
+  const finish = async (io: IO, nv: View, sums: any, nowMs: number, meter: boolean) => {
+    const now = Math.floor(nowMs / 1000)
+    await io.show(() => nv)
+    // The History pane's copy: first time, when the older days arrive, or
+    // every 5 minutes at most (see histAtom).
+    const full = !!nv.history?.full
+    if (!histAt || (full && !histFull) || nowMs - histAt >= HIST_EVERY_MS) {
+      histAt = nowMs
+      histFull = full
+      await io.hist(() => nv)
+    }
+    // So the next session (and this one after a reload) can draw at once.
+    // Written when a meter moves or a window resets, else every 5 minutes at
+    // most: it holds the History days too, and was rewritten on every refresh.
+    // Meter mode only: a session starts from these only when they hold meters.
+    if (meter) {
+      const wins = nv.wins
+      const lastKey = wins.map(w => `${w.kind}|${w.resetsAt}|${w.pct}`).join(',')
+      if (lastKey !== lastSavedKey || nowMs - lastSavedAt >= HIST_EVERY_MS) {
+        const curSamples = nv.samples.filter(s => wins.some(w => w.kind === s.kind && w.resetsAt === s.resetsAt))
+        if (await save(io, 'last', { ...nv, samples: curSamples, session: undefined }, nowMs)) { lastSavedKey = lastKey; lastSavedAt = nowMs }
+      }
+      if (sid) await save(io, `ses:${sid}`, { session: nv.session, at: now }, nowMs)
+    }
+    await runAlerts(io, nv, nowMs)
+    // The band is up to date, but not everything was kept (see save).
+    if (storeFull) await io.show(v => (v ? { ...v, error: 'Mana Pool storage is full. Some numbers were not saved.' } : v))
+    // Older days of the History pane: read every transcript once, in the
+    // background (a few seconds), then refresh to show them.
+    // One at a time across sessions, with a growing wait after a failure:
+    // scan.py keeps both (backfill.lock, backfill.json) and reports when the
+    // next try may start, so no process is started just to hear "not yet".
+    const bfNext = Number(sums._backfillNext) || 0
+    if (nv.history && !nv.history.full && !backfilling && bfNext <= now && nowMs >= bfRetryAt) {
+      backfilling = true
+      void io.scan(['--backfill'], '{}', 600000)
+        .then(r => {
+          backfilling = false
+          let said: unknown
+          try { said = JSON.parse(r.stdout).backfill } catch { /* failed: no answer */ }
+          // A count: done (the next scan sees the history full).  "busy":
+          // another session holds the lock; look again in 2 minutes, in
+          // case that session closes before it finishes.  "wait" or a
+          // failure: scan.py's back-off (_backfillNext) holds it off.
+          if (typeof said === 'number') dirty = true
+          else if (said === 'busy') bfRetryAt = nowMs + 120000
+        })
+        .catch(() => { backfilling = false })
+    }
+  }
+
+  // API-key mode's numbers: the scan at plain list prices (--list: no
+  // meter, so no window starts, readings or weights), checked against
+  // Claude Code's own cost of the same turns.
+  const keyView = async (io: IO, usage: any, model: string, ctx: View['ctx'], nowMs: number) => {
+    const args = [
+      '--list',
+      ...(sid ? [`--session-id=${sid}`] : []),
+      ...(model ? [`--model=${model}`] : []),
+      `--now=${nowMs / 1000}`,
+      `--busy=${turnRunning ? 1 : 0}`,
+      // Count this session from when this process started, as /cost does
+      // (a resumed conversation's older replies are not in /cost).
+      ...(typeof usage.startedAt === 'number' ? [`--since5h=${usage.startedAt / 1000}`] : []),
+    ]
+    const run = await io.scan(args, '{}')
+    if (run.exitCode !== 0) throw new Error(run.stderr.slice(-300))
+    const sums = JSON.parse(run.stdout)
+    const ses = (sums._session ?? undefined) as Session | undefined
+    // Pair each finished turn of the scan with Claude Code's cost of it.
+    // The scan dates a turn by your message, turn.start comes a moment
+    // later: the nearest within 30 seconds is the same turn.
+    const turns: Record<string, number> = {}
+    const ratios: number[] = []
+    for (const t of ses?.turns ?? []) {
+      if (t.live || t.u <= 0) continue
+      const near = paid.filter(p => Math.abs(p.at / 1000 - t.t) < 30).sort((a, b) => Math.abs(a.at / 1000 - t.t) - Math.abs(b.at / 1000 - t.t))[0]
+      if (!near) continue
+      turns[String(t.t)] = near.usd
+      ratios.push(near.usd / (t.u / UNITS_PER_USD))
+    }
+    // How far Mana Pool's list prices are from Claude Code's: the middle of
+    // the last 10 turns, so one turn with web search fees (which only
+    // Claude Code counts) doesn't swing it.  Needs 3 turns.  Forecasts are
+    // scaled by it, so a price change lands near /cost before the table is
+    // updated; past 2x either way something else is wrong (a model missing
+    // from the table), so the gap is reported but nothing is scaled.
+    const last10 = ratios.slice(-10)
+    const mid = last10.length >= 3 ? median(last10) : 1
+    const scale = mid >= 0.5 && mid <= 2 ? mid : 1
+    // Whole days (Today, History).  /cost also counts calls Claude Code
+    // makes that never reach the transcript: prompt suggestions and other
+    // side calls, about half again on a short session (live test,
+    // 2026-12-08).  Per-turn `scale` can't see them, so Today came out
+    // below this session's own cost.  This session's /cost over its
+    // transcript at list price, both counted from when this process
+    // started (since5h above), carries them; past 0.5x to 4x something
+    // else is wrong, and `scale` is used instead.
+    const session = typeof usage.cost?.usd === 'number' ? (usage.cost.usd as number) : undefined
+    const sesLu = ses?.since5h?.units ?? 0
+    const r = session !== undefined && sesLu > 0 ? session / (sesLu / UNITS_PER_USD) : 0
+    const day = r >= 0.5 && r <= 4 ? r : scale
+    const todayKey = keyOfDay(new Date(nowMs))
+    const todayLu = Object.values(((sums._history?.days ?? {}) as Record<string, { m: Record<string, number> }>)[todayKey]?.m ?? {}).reduce((a, b) => a + b, 0)
+    let today = (todayLu / UNITS_PER_USD) * day
+    // Today holds this session, so it is never less than it (the day's
+    // history can lag a scan behind).  Not for a session started before
+    // today: part of its cost belongs to yesterday.
+    if (session !== undefined && typeof usage.startedAt === 'number' && keyOfDay(new Date(usage.startedAt)) === todayKey) today = Math.max(today, session)
+    const money: Money = {
+      scale, day, gap: last10.length >= 3 ? mid - 1 : null, turns, session, today,
+      ttlMs: usage.promptCache?.ttl === '5m' ? 5 * 60e3 : 60 * 60e3,
+    }
+    const nv: View = {
+      wins: [], samples: [], updatedAt: Math.floor(nowMs / 1000), ctx, model, money,
+      compactAt: compactOff ? undefined : compactAt || sums._compactAt || undefined,
+      session: ses, weights: sums._weights, long: sums._long, handoff: sums._handoff,
+      fit: sums._fit, check: null, unpriced: sums._unpriced, history: sums._history,
+    }
+    return { nv, sums }
+  }
+
   // Reads local files and runs a script: zero tokens, no model call.
   const refresh = async (io: IO) => {
     // One at a time.  A request that arrives mid-scan (a reply landing while
@@ -459,7 +600,16 @@ export const register: Register = on => {
       }
       const limits = ((usage.rateLimits ?? []) as { kind: string; percentUsed: number; resetsAt?: string }[]).filter(r => SPAN[r.kind])
       if (limits.length === 0) {
-        await io.show(v => ({ ...(v ?? { samples: [], updatedAt: now }), wins: [], updatedAt: now, ctx, model, refreshing: false, error: 'No limit data yet (needs a subscription session with a reply sent).' } as View))
+        // No meter and nothing priced yet: nothing to show until a reply
+        // comes back.  /cost above 0 counts as priced, so a reload (which
+        // empties `paid`) stays in dollars.
+        const priced = paid.length > 0 || (typeof usage.cost?.usd === 'number' && usage.cost.usd > 0)
+        if (!priced) {
+          await io.show(v => ({ ...(v ?? { samples: [], updatedAt: now }), wins: [], money: undefined, updatedAt: now, ctx, model, refreshing: false, error: WAITING } as View))
+          return
+        }
+        const k = await keyView(io, usage, model, ctx, nowMs)
+        await finish(io, k.nv, k.sums, nowMs, false)
         return
       }
       const starts = limits.map(r => (r.resetsAt ? Math.floor(Date.parse(r.resetsAt) / 1000) - (SPAN[r.kind] ?? 0) : now - (SPAN[r.kind] ?? 0)))
@@ -548,49 +698,7 @@ export const register: Register = on => {
         fit: sums._fit, check: sums._check as Check | null, ledgerCount: ledger.length,
         unpriced: sums._unpriced, history: sums._history, byTime: sums._byTime ?? undefined, limitSize: sums._limitSize ?? undefined, limitMix: sums._limitMix ?? undefined,
       }
-      await io.show(() => nv)
-      // The History pane's copy: first time, when the older days arrive, or
-      // every 5 minutes at most (see histAtom).
-      const full = !!nv.history?.full
-      if (!histAt || (full && !histFull) || nowMs - histAt >= HIST_EVERY_MS) {
-        histAt = nowMs
-        histFull = full
-        await io.hist(() => nv)
-      }
-      // So the next session (and this one after a reload) can draw at once.
-      // Written when a meter moves or a window resets, else every 5 minutes at
-      // most: it holds the History days too, and was rewritten on every refresh.
-      const lastKey = wins.map(w => `${w.kind}|${w.resetsAt}|${w.pct}`).join(',')
-      if (lastKey !== lastSavedKey || nowMs - lastSavedAt >= HIST_EVERY_MS) {
-        const curSamples = samples.filter(s => wins.some(w => w.kind === s.kind && w.resetsAt === s.resetsAt))
-        if (await save(io, 'last', { ...nv, samples: curSamples, session: undefined }, nowMs)) { lastSavedKey = lastKey; lastSavedAt = nowMs }
-      }
-      if (sid) await save(io, `ses:${sid}`, { session: nv.session, at: now }, nowMs)
-      await runAlerts(io, nv, nowMs)
-      // The band is up to date, but not everything was kept (see save).
-      if (storeFull) await io.show(v => (v ? { ...v, error: 'Mana Pool storage is full. Some numbers were not saved.' } : v))
-      // Older days of the History pane: read every transcript once, in the
-      // background (a few seconds), then refresh to show them.
-      // One at a time across sessions, with a growing wait after a failure:
-      // scan.py keeps both (backfill.lock, backfill.json) and reports when the
-      // next try may start, so no process is started just to hear "not yet".
-      const bfNext = Number(sums._backfillNext) || 0
-      if (nv.history && !nv.history.full && !backfilling && bfNext <= now && nowMs >= bfRetryAt) {
-        backfilling = true
-        void io.scan(['--backfill'], '{}', 600000)
-          .then(r => {
-            backfilling = false
-            let said: unknown
-            try { said = JSON.parse(r.stdout).backfill } catch { /* failed: no answer */ }
-            // A count: done (the next scan sees the history full).  "busy":
-            // another session holds the lock; look again in 2 minutes, in
-            // case that session closes before it finishes.  "wait" or a
-            // failure: scan.py's back-off (_backfillNext) holds it off.
-            if (typeof said === 'number') dirty = true
-            else if (said === 'busy') bfRetryAt = nowMs + 120000
-          })
-          .catch(() => { backfilling = false })
-      }
+      await finish(io, nv, sums, nowMs, true)
     } catch (err) {
       await io.show(v => ({ ...(v ?? { wins: [], samples: [], updatedAt: 0 }), refreshing: false, error: String(err) } as View))
     } finally {
@@ -881,7 +989,7 @@ export const register: Register = on => {
     dirty = true
     const v = await read($, view)
     const last = await lastOf($, v)
-    if (!v || v.wins.length === 0) return { text: 'No limit data yet. Send a message first.' }
+    if (!v || (v.wins.length === 0 && !v.money)) return { text: WAITING }
     return { text: summaryText(v, last, await $.clock.now()) }
   // A thrown error here would leave the command unanswered (the validator
   // flags a command hook with no handler): answer with a plain line instead.
@@ -895,6 +1003,9 @@ export const register: Register = on => {
     if (e.reason === 'clear') {
       turnRunning = false
       alerts = undefined
+      // /cost starts over at 0 for the new conversation
+      turnFrom = undefined
+      paid.length = 0
       await update($, lastReply, () => null).catch(() => undefined)
       await update($, busyAtom, () => false).catch(() => undefined)
       await update($, view, v => (v ? { ...v, session: undefined } : v) as any).catch(() => undefined)
@@ -920,6 +1031,9 @@ export const register: Register = on => {
     if (e.agentId === undefined) {
       turnRunning = true
       await update($, busyAtom, () => true)
+      // /cost's total as your turn starts (API-key mode: see `paid`)
+      const usd = (await $.session.usage().catch(() => null))?.cost?.usd
+      turnFrom = typeof usd === 'number' ? { at: await $.clock.now(), usd } : undefined
     }
     return next(e)
   })
@@ -929,6 +1043,13 @@ export const register: Register = on => {
   on('turn.complete', async ($, e, next) => {
     if (e.agentId === undefined) {
       turnRunning = false
+      // What /cost counted for this turn (API-key mode: see `paid`)
+      const usd = (await $.session.usage().catch(() => null))?.cost?.usd
+      if (turnFrom && typeof usd === 'number' && usd > turnFrom.usd) {
+        paid.push({ at: turnFrom.at, usd: usd - turnFrom.usd })
+        if (paid.length > 40) paid.shift()
+      }
+      turnFrom = undefined
       const t = await $.clock.now()
       await update($, lastReply, () => t)
       await update($, busyAtom, () => false)
@@ -959,12 +1080,12 @@ export const register: Register = on => {
       : e.surface === 'terminal'
         ? <Client key={key} module="./spinner.tsx" props={null} width={1} height={1} />
         : <Text size="footnote" dimColor>⠋</Text>
-    if (v.wins.length === 0) {
+    if (v.wins.length === 0 && !v.money) {
       // A failed first read used to leave the band hidden: show why instead.
       if (!v.refreshing && v.error) return (
         <Box paddingX={1}>
           <Text size="body" weight="semibold">Mana Pool</Text>
-          <Text size="caption" color={v.error.startsWith('No limit data') ? 'subtle' : 'error'} wrap="truncate">  {v.error.slice(0, 160)}</Text>
+          <Text size="caption" color={v.error === WAITING ? 'subtle' : 'error'} wrap="truncate">  {v.error.slice(0, 160)}</Text>
         </Box>
       )
       if (!v.refreshing) return next(e)
@@ -986,7 +1107,10 @@ export const register: Register = on => {
     const icon = (glyph: string, name: string, onPress: () => void) => <Button key={name} label={glyph} plain dimColor onPress={onPress} />
     const openManual = () => togglePane($, PANE)
     const openHistory = () => togglePane($, HPANE)
-    const P = (u: number) => (d.ok ? pctTxt(d.pc(u)) : '—')
+    // A cost in the band's unit: % of 5H, or dollars in API-key mode.
+    const P = (u: number) => (d.ok ? d.amt(d.pc(u)) : '—')
+    // API-key mode: what this session cost (/cost's own total).
+    const sesTxt = v.money?.session !== undefined ? `~${dollarTxt(v.money.session)}` : '—'
     // The band's width in cells, and a rough width for a run of footnote text:
     // one cell per character in a terminal; the desktop's proportional type
     // is narrower (about 0.75 of a cell).  Used to drop or shorten parts that
@@ -1107,7 +1231,7 @@ export const register: Register = on => {
       const ringMode = !!Svg && !!rw5?.bad
       const runTxt = (short: boolean) => (!rw5?.bad ? '' : rw5.leftMs <= 0 ? ' limit reached' : `${short ? ' out in' : ' runs out in'} ${dur(rw5.leftMs)}`)
       const ringTxt = (w: Win) => `${d.est(w).toFixed(1)}%`
-      const cacheTxt = d.idle === null ? '' : d.warm ? dur(TTL_MS - d.idle) : d.otherModel ? 'Cold' : 'Expired'
+      const cacheTxt = d.idle === null ? '' : d.warm ? dur(d.ttl - d.idle) : d.otherModel ? 'Cold' : 'Expired'
       // Points of 5H moved elsewhere (cloud, chat, phone): shown whenever above 0.
       const elseN = v.check?.outside ?? 0
       const elseTxt = `${elseN}%`
@@ -1117,7 +1241,7 @@ export const register: Register = on => {
             : barCells + tw(runTxt(short)))
       const fit = { cache: d.idle !== null, away: elseN > 0, last: !!d.lt, w7: true, short: false }
       const need = () =>
-        tw('Mana Pool') + (v.refreshing ? 3 : 0) +
+        tw('Mana Pool') + (v.refreshing ? 3 : 0) + (v.money ? 2 + tw(`Session ${sesTxt}`) : 0) +
         wins.reduce((n, w) => n + (w.kind === 'seven_day' && !fit.w7 ? 0 : winCells(w, fit.short)), 0) +
         (fit.away ? 2 + tw(`Elsewhere ${elseTxt}`) : 0) +
         (fit.last ? 2 + tw('Last turn ') + barCells : 0) +
@@ -1129,6 +1253,13 @@ export const register: Register = on => {
         <Box paddingX={1} justifyContent="space-between" alignItems="center">
           <Box alignItems="center" flexShrink={1} minWidth={0} overflow="hidden">
             <Box flexShrink={0}><Text size="footnote" weight="semibold" wrap="truncate">Mana Pool</Text>{spin()}</Box>
+            {/* API-key mode: the session's cost stands where the meters would. */}
+            {v.money ? (
+              <Box marginLeft={2} flexShrink={0} alignItems="center">
+                <Text {...lab} wrap="truncate">Session </Text>
+                <Text {...ft}>{sesTxt}</Text>
+              </Box>
+            ) : null}
             {wins.filter(w => w.kind !== 'seven_day' || fit.w7).map(w => (
               <Box key={w.kind} marginLeft={2} flexShrink={0} alignItems="center">
                 <Text {...lab} wrap="truncate">{tag(w)} </Text>
@@ -1154,7 +1285,7 @@ export const register: Register = on => {
             {d.lt && fit.last ? (
               <Box marginLeft={2} flexShrink={0} alignItems="center">
                 <Text {...lab} wrap="truncate">Last turn </Text>
-                {pill({ ...d.worst, label: `${P(d.lt.u)} · ${d.ratio.toFixed(1)}x` }, 'mini', true, 16, MINI_W)}
+                {pill({ ...d.worst, label: `${d.amt(d.ltCost)} · ${d.ratio.toFixed(1)}x` }, 'mini', true, 16, MINI_W)}
               </Box>
             ) : null}
             {/* Prompt cache clock: minutes until it expires (after that the next
@@ -1261,7 +1392,7 @@ export const register: Register = on => {
     return (
       <Box flexDirection="column" paddingX={1} width={CW + 2}>
         <Box justifyContent="space-between">
-          <Box><Text size="footnote" weight="semibold">Mana Pool</Text>{version ? <Text size="footnote" dimColor>  v{version}</Text> : null}{spin()}</Box>
+          <Box><Text size="footnote" weight="semibold">Mana Pool</Text>{version ? <Text size="footnote" dimColor>  v{version}</Text> : null}{v.money ? <Text size="footnote" dimColor>{version ? ' · ' : '  '}API key</Text> : null}{spin()}</Box>
           <Box columnGap={1}>
             {icon('▤', 'History', openHistory)}
             {icon('ⓘ', 'Manual', openManual)}
@@ -1269,8 +1400,21 @@ export const register: Register = on => {
           </Box>
         </Box>
 
+        {/* API-key mode: no meters.  What this session cost (/cost's own
+            total), today on this computer, and a note when Mana Pool's prices
+            disagree with Claude Code's (the price table needs an update). */}
+        {v.money ? (
+          <Box marginTop="sm">
+            {Lab('Session')}
+            <Text wrap="truncate">
+              <Text size="footnote" weight="medium" tabular>{sesTxt}</Text>
+              {v.money.today !== undefined ? <Text {...lab}> · today ~{dollarTxt(v.money.today)} (all sessions)</Text> : null}
+              {priceGap(v.money) ? <Text size="footnote" color="warning"> · {priceGap(v.money)}</Text> : null}
+            </Text>
+          </Box>
+        ) : null}
         {/* The two meters: how full, when they reset, and whether they last. */}
-        <Box marginTop="sm" flexDirection={stack ? 'column' : 'row'}>
+        <Box marginTop={wins.length ? 'sm' : undefined} flexDirection={stack ? 'column' : 'row'}>
           {wins.map((w, wi) => {
             const rw = d.runway(w)
             const est = d.est(w)
@@ -1336,9 +1480,9 @@ export const register: Register = on => {
             {Lab('Last turn')}
             {d.lt ? (
               <Text wrap="truncate">
-                <Text size="footnote" tabular>{P(d.lt.u)}</Text>
+                <Text size="footnote" tabular>{d.amt(d.ltCost)}</Text>
                 {/* Next turn: what the next turn here should cost (last 3 turns). */}
-                <Text {...lab}> of 5H · next {d.nextU === null ? 'unpriced' : `~${P(d.nextU)}`} · new session ~{P(d.lt.f)} (</Text>
+                <Text {...lab}>{v.money ? '' : ' of 5H'} · next {d.nextU === null ? 'unpriced' : `~${P(d.nextU)}`} · new session ~{P(d.lt.f)} (</Text>
                 <Text size="footnote" tabular>{d.ratio.toFixed(1)}x</Text>
                 <Text {...lab}>) · hand-off: {d.turnsTxt(d.payback)}</Text>
               </Text>
@@ -1352,7 +1496,7 @@ export const register: Register = on => {
           <Box flexShrink={1} minWidth={0}>
             {Lab('Turns')}
             {strip()}
-            <Text {...lab} wrap="truncate">{d.ses ? `${d.ses.turnCount} turn${d.ses.turnCount === 1 ? '' : 's'} · used ${P(d.ses.since5h.units)} of 5H${share !== null && share !== undefined ? ` · ${Math.round(share * 100)}% of last hour's use` : ''}` : 'no turns yet'}</Text>
+            <Text {...lab} wrap="truncate">{d.ses ? `${d.ses.turnCount} turn${d.ses.turnCount === 1 ? '' : 's'}${v.money ? '' : ` · used ${P(d.ses.since5h.units)} of 5H`}${share !== null && share !== undefined ? ` · ${Math.round(share * 100)}% of last hour's use` : ''}` : 'no turns yet'}</Text>
           </Box>
           {/* The legend keeps its size; the turn count on the left shortens instead. */}
           <Box flexShrink={0} marginLeft={1} alignItems="center">{key(HIST, 'k1')}<Text {...lab}> re-reading  </Text>{key(ME, 'k2')}<Text {...lab}> new work</Text></Box>
@@ -1374,7 +1518,7 @@ export const register: Register = on => {
             <Text size="footnote" color={d.idle === null ? 'subtle' : d.warm ? 'warning' : 'suggestion'}>{d.idle === null ? 'No reply yet' : d.warm ? 'Active' : d.otherModel ? 'Model changed' : 'Expired'}</Text>
             <Text {...lab}>
               {d.idle === null ? '' : d.warm
-                ? ` · expires in ${dur(TTL_MS - d.idle)} · after that, ${d.reloadU === null ? 're-cache unpriced' : `next message costs +${P(d.reloadU)} to re-cache`}`
+                ? ` · expires in ${dur(d.ttl - d.idle)} · after that, ${d.reloadU === null ? 're-cache unpriced' : `next message costs +${P(d.reloadU)} to re-cache`}`
                 : ` · next message ${d.reloadU === null ? `re-caches ${fmt(d.ctxTok)} (unpriced)` : `costs +${P(d.reloadU)} to re-cache ${fmt(d.ctxTok)}`} · a new session caches ${fmt(d.base + d.ho.extra)}`}
             </Text>
           </Text>
@@ -1425,7 +1569,7 @@ export const register: Register = on => {
                 return (
                   <Box key={r.k} width={COLW} flexShrink={0} paddingRight={1}>
                     <Text size="footnote" tabular color={best ? 'success' : undefined} dimColor={!best} wrap="truncate">
-                      {d.ok ? `${once === null ? 'unpriced' : `+${pctTxt(once)}`}, then ${pctTxt(turn)}/turn` : '—'}
+                      {d.ok ? `${once === null ? 'unpriced' : `+${d.amt(once)}`}, then ${d.amt(turn)}/turn` : '—'}
                     </Text>
                   </Box>
                 )
@@ -1562,7 +1706,9 @@ export const register: Register = on => {
     // minutes old) are added after the ranked ones, numbered on when hidden.
     const projAll = [...hv.projOrder, ...[...new Set(rows.filter(r => keys.includes(r[1])).map(r => r[2]))].filter(p => !hv.projOrder.includes(p)).sort()]
     const name = (p: string) => (hide ? `Project ${projAll.indexOf(p) + 1}` : p)
-    const scale: DrillScale = { keys, per7: hv.per7, weight: m => hv.weights[m] ?? 1, dayWork: hv.dayWork, name }
+    // API-key mode: dollars, at the same whole-day scale as the charts
+    const usdPer = v.money ? (v.money.day ?? v.money.scale) / UNITS_PER_USD : 0
+    const scale: DrillScale = { keys, per7: hv.per7, usd: usdPer, weight: m => hv.weights[m] ?? 1, dayWork: hv.dayWork, name }
     // The app refuses the whole pane over a Select with more than 64 options,
     // and 90D can hold 90 days with work.  So past 31 days, days go by month:
     // under Daily, the last 30 days and then one entry per older month; in the
@@ -1634,7 +1780,7 @@ export const register: Register = on => {
       const title = when && proj ? `${name(proj)} · ${when}` : when || (proj ? name(proj) : `All ${range} days`)
       const sub = [
         `${n} ${n === 1 ? 'session' : 'sessions'}`,
-        `${workTxt(list.units, hv.per7)}${hv.per7 > 0 ? ' of 7D' : ' work units'}`,
+        `${workTxt(list.units, hv.per7, usdPer)}${usdPer > 0 ? '' : hv.per7 > 0 ? ' of 7D' : ' work units'}`,
         proj ? (when ? '' : `${range} days`) : `${list.projects} ${list.projects === 1 ? 'project' : 'projects'}`,
       ].filter(Boolean).join(' · ')
       const exportIt = async () => {
@@ -1716,7 +1862,7 @@ export const register: Register = on => {
               {line('head', { start: 'Start', len: 'Length', proj: 'Project', model: 'Model', turns: 'Turns', work: 'Work' }, true)}
               {shown.map(l => line(l.sid, {
                 start: startTxt(l.start, oneDay), len: lengthTxt(l), proj: name(l.project),
-                model: cap(l.top), col: MODEL_COL[l.top] ?? MODEL_COL.other, turns: String(l.turns), work: workTxt(l.units, hv.per7),
+                model: cap(l.top), col: MODEL_COL[l.top] ?? MODEL_COL.other, turns: String(l.turns), work: workTxt(l.units, hv.per7, usdPer),
               }))}
               {more > 0 ? <Text size="footnote" dimColor>{more} more, smaller.  All in the export.</Text> : null}
             </Box>

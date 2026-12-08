@@ -2,7 +2,7 @@
 // every figure the band, the /manapool reply and the alerts show.  Pure: no
 // `$`, no colours.  Imports nothing from the rest of the mod.
 
-import type { LedgerRow, Sample, Session, Turn, View, Win } from '../types'
+import type { LedgerRow, Money, Sample, Session, Turn, View, Win } from '../types'
 
 // The slash command.
 export const CMD = 'manapool'
@@ -71,7 +71,10 @@ export const grp = (n: number) => Math.round(n).toLocaleString('en-US')
 // Work units as Opus dollars at list price: 1 unit is $2 per million tokens
 // (scan.py), and the History pane's and manual's figures are weighed to the Opus ruler.  Not
 // what a subscription costs; what the same work would cost through the API.
-export const usd = (n: number) => `$${(n / 5e5).toFixed(2)}`
+export const UNITS_PER_USD = 5e5
+export const usd = (n: number) => `$${(n / UNITS_PER_USD).toFixed(2)}`
+// A dollar amount (API-key mode): cents under $100, whole dollars above.
+export const dollarTxt = (x: number) => (x < 0.005 ? '<$0.01' : x < 100 ? `$${x.toFixed(2)}` : `$${Math.round(x)}`)
 // A share of the 5H limit: two decimals under 0.1, one above.
 export const pctTxt = (x: number) => (x < 0.005 ? '<0.01%' : x < 0.1 ? `${x.toFixed(2)}%` : x >= 100 ? `${Math.round(x)}%` : `${x.toFixed(1)}%`)
 export const cap = (k: string) => k.charAt(0).toUpperCase() + k.slice(1)
@@ -123,11 +126,22 @@ export const derive = (v: View, last: number | null, now: number) => {
     return lg && prompt > lg.over ? lg.w : (W[k] ?? LISTW[k] ?? LISTW.sonnet!)
   }
   const rate = v.rate ?? 0
-  const ok = rate > 0
-  const pc = (u: number) => u * rate // work units -> % of the 5H limit
+  // API-key mode (v.money, see register.tsx): no limit meter, so every cost
+  // is in dollars at list price, scaled to agree with Claude Code's own
+  // /cost.  pc() then gives dollars, and amt() writes them with a $.
+  const money = v.money
+  const ok = money ? true : rate > 0
+  const pc = (u: number) => (money ? (u / UNITS_PER_USD) * money.scale : u * rate) // work units -> % of 5H, or $
+  const amt = (x: number) => (money ? dollarTxt(x) : pctTxt(x))
+  // How long the prompt cache lives: Claude Code's own figure in API-key
+  // mode (often 5 minutes there), else the 1 hour Claude Code asks for.
+  const ttl = money?.ttlMs ?? TTL_MS
   const turns: Turn[] = ses?.turns ?? []
   const done = turns.filter(t => !t.live)
   const lt = done[done.length - 1]
+  // The last turn's cost: Claude Code's own figure in API-key mode when it
+  // has one for that turn, else Mana Pool's.
+  const ltCost = lt ? (money?.turns[String(lt.t)] ?? pc(lt.u)) : 0
   // your model: the one Claude Code reports, else the one the last turn ran on.
   // A reported model with no list price (Mythos today) stays itself: `me` is
   // '' and every forecast priced on it reads "unpriced" instead of borrowing
@@ -211,7 +225,7 @@ export const derive = (v: View, last: number | null, now: number) => {
   const curId = curFam + (verOf(curModel) ? `-${verOf(curModel)}` : '')
   const cacheId = ses?.lastModel ?? curId
   const otherModel = idle !== null && (cacheId.includes('-') && curId.includes('-') ? cacheId !== curId : cacheId.split('-')[0] !== curFam)
-  const warm = idle !== null && idle < TTL_MS && !otherModel
+  const warm = idle !== null && idle < ttl && !otherModel
   const ctxTok = v.ctx?.tokens ?? lt?.ctx ?? 0
   // When the prompt cache is cold, the conversation is written to cache again instead of read.
   // null = the current model is unpriced.
@@ -303,7 +317,7 @@ export const derive = (v: View, last: number | null, now: number) => {
   const allOn = MODELS.map(k => ({ k, pct: ses ? pc(ses.allOn[k] ?? 0) : 0 }))
 
   return {
-    w5, w7, ses, me, meName, ok, pc, rate, turns, lt, est, pace, runway, idle, warm, otherModel, ctxTok, reloadU, base, ho,
+    w5, w7, ses, me, meName, ok, pc, amt, ttl, ltCost, money, rate, turns, lt, est, pace, runway, idle, warm, otherModel, ctxTok, reloadU, base, ho,
     ratio, rMed, payback, histShare, turnsTxt, cost, detail, worst, pctFull, compactAt, grow, turnsLeft,
     switchRows, sesPct, allOn, oneTimeU, nextU, fin,
   }
@@ -316,6 +330,7 @@ export const derive = (v: View, last: number | null, now: number) => {
 export const summaryText = (v: View, last: number | null, now: number): string => {
   const d = derive(v, last, now)
   const L: string[] = []
+  if (d.money) L.push(moneyLine(d.money))
   for (const w of [d.w5, d.w7]) {
     if (!w) continue
     const rw = d.runway(w)
@@ -326,9 +341,20 @@ export const summaryText = (v: View, last: number | null, now: number): string =
   if (else5 > 0) L.push(`Elsewhere  ${else5}% of 5H  (cloud, claude.ai, phone or another computer)`)
   L.push(`Cost: ${d.cost.label}  (${d.cost.why})`)
   L.push(`Context: ${d.detail.label}  (${d.detail.why})`)
-  if (d.lt && d.ok) L.push(`Last turn ${pctTxt(d.pc(d.lt.u))} of 5H · in a new session ~${pctTxt(d.pc(d.lt.f))} (${d.ratio.toFixed(1)}x) · ${Math.round(d.histShare * 100)}% re-reading the conversation`)
-  if (d.ses && d.ok) L.push(`This session used ${pctTxt(d.sesPct)} of 5H · ${d.ses.turnCount} turns${d.ses.share1h !== null ? ` · ${Math.round(d.ses.share1h * 100)}% of last hour's use` : ''}`)
-  if (d.idle !== null) L.push(`Prompt cache ${d.warm ? `active, expires in ${dur(TTL_MS - d.idle)}` : d.otherModel ? 'cold (model changed)' : 'expired'}`)
+  const of5 = d.money ? '' : ' of 5H'
+  if (d.lt && d.ok) L.push(`Last turn ${d.amt(d.ltCost)}${of5} · in a new session ~${d.amt(d.pc(d.lt.f))} (${d.ratio.toFixed(1)}x) · ${Math.round(d.histShare * 100)}% re-reading the conversation`)
+  if (d.ses && d.ok && !d.money) L.push(`This session used ${pctTxt(d.sesPct)} of 5H · ${d.ses.turnCount} turns${d.ses.share1h !== null ? ` · ${Math.round(d.ses.share1h * 100)}% of last hour's use` : ''}`)
+  if (d.idle !== null) L.push(`Prompt cache ${d.warm ? `active, expires in ${dur(d.ttl - d.idle)}` : d.otherModel ? 'cold (model changed)' : 'expired'}`)
   return L.join('\n')
 }
+// API-key mode's first line: what this session and today cost, and whether
+// Mana Pool's prices agree with Claude Code's (see Money in types).
+export const moneyLine = (m: Money) =>
+  [`Session ${m.session === undefined ? '-' : `~${dollarTxt(m.session)}`}`,
+    m.today === undefined ? '' : `today ~${dollarTxt(m.today)} (all sessions)`,
+    priceGap(m)].filter(Boolean).join(' · ')
+// Mana Pool's list prices against Claude Code's own (/cost), once 3 turns
+// can be compared: off by over 5% means the price table needs an update.
+export const priceGap = (m: Money) =>
+  m.gap !== null && Math.abs(m.gap) > 0.05 ? `prices differ from /cost by ${Math.round(Math.abs(m.gap) * 100)}%` : ''
 export const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')

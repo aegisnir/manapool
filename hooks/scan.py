@@ -17,6 +17,7 @@ Called by the mod (hooks/register.tsx) with:
           --plugin=<name>       the mod's name: its data folder is <config>/plugins/data/<name>
           --data-dir=<path>     or that folder given directly (tests)
           --reading=<kind>|<resetsAt>|<pct>   a meter reading taken just now (one per window)
+          --list                plain API list prices: no model weights (API-key mode)
   scan.py --backfill --plugin=<name>   reads EVERY transcript once and fills the daily
          history (history.json) for days the normal scan no longer reaches
   stdin: {"samples": [...], "ledger": [...]}  what the mod has saved (may be empty;
@@ -97,6 +98,7 @@ from datetime import datetime, timedelta, timezone
 # Arguments
 # ---------------------------------------------------------------------------
 starts, session_id, since5h, now, busy, export = [], "", 0.0, 0.0, False, ""
+list_only = False  # --list: API-key mode, every cost at plain list price (see below)
 backfill = False  # --backfill: build the daily history from every transcript once (slow; run in the background)
 claim = ""  # --claim=<name>|<value>: claim a once-only alert across sessions (see below)
 share = ""  # --share=<path>: write the file /manapool share makes (see below)
@@ -126,6 +128,8 @@ for a in sys.argv[1:]:
         busy = a.split("=", 1)[1] == "1"
     elif a == "--backfill":
         backfill = True
+    elif a == "--list":
+        list_only = True
     elif a.startswith("--claim="):
         claim = a.split("=", 1)[1]
     # normpath: the path is shown back to the user, so it is put in the
@@ -1774,6 +1778,18 @@ fit["score"] = accuracy(sorted(
     ((win_bounds("five_hour", ra)[0], v[0], v[1], v[2]) for ra, v in _wins.items()
      if sum(v[1].values()) > 0 and win_bounds("five_hour", ra)[1] <= now),
     key=lambda r: r[0]))
+
+# --list (API-key mode): the session is billed in dollars, so every cost is
+# the plain list price.  Weights measured on this computer under a
+# subscription (the tick log is shared by every session) say how the
+# subscription's meter counts a model, not what the API charges, so they are
+# set back to exactly 1 here, before any cost below is worked out.  START is
+# not used either: it may move off 1.0 for subscriptions one day.
+if list_only:
+    for k in MM:
+        MM[k] = 1.0
+    fit["MM"] = {k: 1.0 for k in MM}
+    fit["source"] = "list"
 
 # ---------------------------------------------------------------------------
 # Limit by time (the History pane): how much work 1% of 5H holds, by weekday

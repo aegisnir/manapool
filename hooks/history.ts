@@ -2,7 +2,7 @@
 // `HW` (chart width) lives here because historyView changes it while drawing.
 
 import type { ByTimeCell, LedgerRow, Sample, View } from '../types'
-import { LISTW, SPAN, cap, current, derive, dur, esc, fmt, herePer1, herePts, keyOf, median, pctTxt, usd } from './numbers.js'
+import { LISTW, SPAN, UNITS_PER_USD, cap, current, derive, dollarTxt, dur, esc, fmt, herePer1, herePts, keyOf, median, pctTxt, usd } from './numbers.js'
 import { CARD, DIM, DOWN, EMPTY, GRID, HIST, HOVER_CSS, INK, ME, MODEL_COL, RED, SEVEN, TILE, UP, duoOf, hexOk, mixV, paint, pair, palette, rgb, shiftEnd, shiftStart, tipOk } from './look.js'
 import type { Ok } from './look.js'
 
@@ -28,7 +28,7 @@ const byStrength = (a: string, b: string) => {
 let HW = 408
 const FONT = `font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif"`
 const pad2 = (n: number) => String(n).padStart(2, '0')
-const keyOfDay = (d: Date) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`
+export const keyOfDay = (d: Date) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`
 const dayOfKey = (k: string) => new Date(`${k}T12:00:00`)
 const shortDay = (k: string) => dayOfKey(k).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
 const WEEK = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
@@ -182,6 +182,10 @@ export const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last
   // costs): model bars by their own weight, and the day's project, hour and
   // re-reading figures by the day's mix.  Elsewhere has no model; it takes
   // the current 7D window's mix (f7).
+  // API-key mode (v.money): no meter, so work shows in dollars at list
+  // price, scaled to agree with /cost (see Money in types), and the charts
+  // that need a meter are left out.
+  const money = v.money
   const MMw = v.fit?.MM ?? {}
   const wOf = (name: string) => MMw[name] ?? 1
   const f7 = w7 && (w7.tokens.listUnits ?? 0) > 0 && w7.tokens.units > 0 ? w7.tokens.units / (w7.tokens.listUnits as number) : 1
@@ -193,7 +197,10 @@ export const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last
     const rr = lu > 0 ? wu / lu : 1
     const p: Record<string, number> = {}
     for (const [n, u] of Object.entries(b.p)) p[n] = u * rr
-    D[k] = { ...b, m, p, h: b.h.map(u => u * rr), r: b.r * rr, ...(b.e !== undefined ? { e: b.e * f7 } : {}) }
+    // API-key mode has no meter, so no elsewhere and no readings: a day
+    // keeps its work only (elsewhere left by a subscription is dropped).
+    const base = money ? { n: b.n } : b
+    D[k] = { ...base, m, p, h: b.h.map(u => u * rr), r: b.r * rr, ...(!money && b.e !== undefined ? { e: b.e * f7 } : {}) }
   }
   const today = new Date(now)
   const keys: string[] = []
@@ -213,11 +220,11 @@ export const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last
   // stack past it: the same gap shown twice.
   const w7start = w7?.resetsAt ? Date.parse(w7.resetsAt) - 7 * 86400e3 : 0
   const e7 = w7start ? Object.entries(D).filter(([k]) => dayOfKey(k).getTime() >= new Date(w7start).setHours(0, 0, 0, 0)).reduce((a, [, b]) => a + (b.e ?? 0), 0) : 0
-  const per7 = tick7 ? ((tick7.lu as number) * f7 + e7) / tick7.pct : led7.length ? median(led7) * f7 : 0
-  const unit = per7 > 0 ? '% of 7D' : 'work units'
-  const val = (u: number) => (per7 > 0 ? u / per7 : u)
-  const valTxt = (u: number) => (per7 > 0 ? pctTxt(val(u)) : fmt(u))
-  const tick = (x: number) => (per7 > 0 ? `${+x.toFixed(1)}%` : fmt(x))
+  const per7 = money ? 0 : tick7 ? ((tick7.lu as number) * f7 + e7) / tick7.pct : led7.length ? median(led7) * f7 : 0
+  const unit = money ? '$' : per7 > 0 ? '% of 7D' : 'work units'
+  const val = (u: number) => (money ? (u / UNITS_PER_USD) * (money.day ?? money.scale) : per7 > 0 ? u / per7 : u)
+  const valTxt = (u: number) => (money ? `~${dollarTxt(val(u))}` : per7 > 0 ? pctTxt(val(u)) : fmt(u))
+  const tick = (x: number) => (money ? `$${+x.toFixed(x < 10 ? 1 : 0)}` : per7 > 0 ? `${+x.toFixed(1)}%` : fmt(x))
   const d = derive(v, last, now)
   const text: string[] = []
 
@@ -246,7 +253,21 @@ export const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last
     const wk = keys.slice(-7).map(k => D[k]).filter(Boolean) as HistDay[]
     const wkTot = wk.reduce((a, b) => a + dayTotal(b), 0), wkR = wk.reduce((a, b) => a + b.r, 0)
     const rr = wkTot > 0 ? wkR / wkTot : 0
-    if (w7) {
+    if (money) {
+      // No meter: today, the last 7 days and the re-reading share.
+      const tot = (ks: string[]) => ks.reduce((a, k) => a + dayTotal(D[k]), 0)
+      // Today as the band says it (never below this session); the 7 days
+      // take the same lift so they never fall below Today.
+      const t0 = val(tot(keys.slice(-1)))
+      const tDay = Math.max(t0, money.today ?? 0)
+      const tWeek = val(tot(keys.slice(-7))) + (tDay - t0)
+      const todayTxt = `~${dollarTxt(tDay)}`, weekTxt = `~${dollarTxt(tWeek)}`
+      const body = box(0, 'Today', todayTxt, 'all sessions') +
+        box(1, '7 days', weekTxt, `~${dollarTxt(tWeek / 7)} a day`) +
+        box(2, 'Re-reading', `${Math.round(rr * 100)}%`, 'of work, 7 days')
+      tiles = { svg: svgDoc(th, body), alt: `Today ${todayTxt}, 7 days ${weekTxt}, ${Math.round(rr * 100)}% re-reading` }
+      text.push(`Today ${todayTxt} · 7 days ${weekTxt} · re-reading ${Math.round(rr * 100)}%`)
+    } else if (w7) {
       const body = box(0, '7D used', `${Math.round(pct7)}%`, resetTxt ? `Resets ${resetTxt}` : '', meter) +
         box(1, 'Per day left', `~${perDay < 10 ? perDay.toFixed(1) : Math.round(perDay)}%`, daysLeft >= 1 ? `${daysLeft.toFixed(1)} days to reset` : 'until reset') +
         box(2, 'Re-reading', `${Math.round(rr * 100)}%`, 'of work, 7 days')
@@ -315,7 +336,7 @@ export const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last
       // session was open says since when (scan.py "es").
       const unmeasured = keys.slice(a, z + 1).filter(k => !((D[k]?.s ?? 0) > 0)).length
       const since = a === z && D[keys[a]!]?.es ? ` since ${new Date(D[keys[a]!]!.es! * 1000).toLocaleDateString('en-US', { weekday: 'short' })}` : ''
-      const elseLine = [...(es > 0 ? [`Elsewhere ${valTxt(es)}${since}`] : []),
+      const elseLine = money ? [] : [...(es > 0 ? [`Elsewhere ${valTxt(es)}${since}`] : []),
         ...(unmeasured === z - a + 1 ? ['Elsewhere not measured'] : unmeasured > 0 ? [`Elsewhere not measured on ${unmeasured} ${unmeasured === 1 ? 'day' : 'days'}`] : [])]
       hv += hover(hitRect(x0 + a * sx, top, (z - a + 1) * sx, base - top), a === z ? crossX(cx, top, base) : `<rect x="${x0 + a * sx}" y="${top}" width="${(z - a + 1) * sx}" height="${base - top}" fill="${INK}" fill-opacity=".07"/>`,
         tipBox(cx, top, H, sum + es > 0 ? [name, `${valTxt(sum + es)}${per7 > 0 && sum > 0 ? ` · ${fmt(sum)} units here` : ''}`,
@@ -333,7 +354,7 @@ export const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last
     const esum = elsew.reduce((a, b) => a + b, 0)
     daily = {
       svg: svgDoc(H, out), alt: `Daily work over ${range} days, ${valTxt(sum)} in all${esum > 0 ? `, plus ${valTxt(esum)} elsewhere` : ''}`,
-      right: unit === '% of 7D' ? '% of 7D per day' : 'work units per day',
+      right: money ? '$ per day, list prices' : unit === '% of 7D' ? '% of 7D per day' : 'work units per day',
       legend: [...[...present].sort(byStrength).map(m => ({ name: cap(m), col: MODEL_COL[m]! })), ...(anyElse ? [{ name: 'Elsewhere', col: DIM, glyph: '▨' }] : [])],
     }
     text.push(`Daily (${range}D): ${keys.slice(-7).map(k => `${shortDay(k)} ${valTxt(dayTotal(D[k]))}`).join(' · ')}`)
@@ -1248,6 +1269,8 @@ export const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last
     }
   }
 
+  // API-key mode: the meter's charts (pace, windows, limit by time) don't apply.
+  if (money) pace = pace7 = windows = byTime = null
   const dayWork: Record<string, number> = {}
   for (const k of keys) dayWork[k] = dayTotal(D[k])
   const weights: Record<string, number> = {}

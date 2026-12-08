@@ -1119,6 +1119,205 @@ test('/manapool answers with the plain-text summary', async ($, on) => {
 })
 
 
+// API-key mode: no limit meter, so the band, History, manual and /manapool
+// show dollars.  `money` is what register.tsx builds from /cost; the last
+// turn's cost here is Claude Code's own figure for it ($0.42).
+const KEY_TURN = { t: Math.floor(NOW / 1000) - 600, u: 50000, h: 0, f: 10000, n: 1, subs: 0, out: 10, ctx: 1000, k: 'sonnet', on: { sonnet: 1 }, onf: { sonnet: 1 } }
+const keyView = (extra: Record<string, unknown> = {}): any => ({
+  wins: [], samples: [], updatedAt: Math.floor(NOW / 1000),
+  money: { scale: 1, gap: 0.12, turns: { [String(KEY_TURN.t)]: 0.42 }, session: 4.12, today: 11.8, ttlMs: 300000 },
+  session: { ...SESSION, compactionsAll: 0, turns: [KEY_TURN], turnCount: 1 },
+  ...extra,
+})
+
+for (const surface of ['terminal', 'desktop'] as const) {
+  test(`${surface}: API key: Full shows dollars, no 5H`, async ($, on) => {
+    seed(on, keyView())
+    const ui = await $.ui.mount(BAND(surface))
+    const all = JSON.stringify(await ui.findAll({} as any))
+    expect(all).toContain('API key')
+    expect(all).toContain('$4.12')
+    expect(all).toContain('$0.42')
+    expect(all).toMatch(/prices differ from \/cost by 12%/)
+    expect(all).not.toContain('of 5H')
+    expect(all).not.toContain('Waiting for the first reply')
+    await ui.unmount()
+  })
+  test(`${surface}: API key: Mini shows the session cost`, async ($, on) => {
+    seed(on, keyView(), 'mini')
+    const ui = await $.ui.mount(BAND(surface))
+    const all = JSON.stringify(await ui.findAll({} as any))
+    expect(all).toContain('$4.12')
+    expect(all).not.toContain('of 5H')
+    await ui.unmount()
+  })
+}
+
+test('API key: History shows Today and 7 days in dollars, no pace charts', async ($, on) => {
+  const d = new Date(), key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+  // 500,000 list units is $1.00; elsewhere (e) is a subscription figure and is dropped
+  // Whole days are scaled by `day` (1.5: /cost's side calls), so $1.50.
+  const days = { [key]: { m: { opus: 500000 }, p: { x: 500000 }, h: Array(24).fill(0), r: 0, n: 1, e: 900000 } }
+  const view = keyView({ history: { full: true, days } })
+  view.money = { ...view.money, day: 1.5, today: 0.5 }
+  const ui = await openHistory($, on, view)
+  const all = JSON.stringify(await ui.findAll({} as any))
+  expect(all).toMatch(/Today ~\$1\.50/)
+  expect(all).toMatch(/7 days ~\$1\.50/)
+  expect(all).not.toContain('7D used')
+  expect(all).not.toContain('5H windows')
+  expect(all).not.toMatch(/Elsewhere/)
+  await ui.unmount()
+})
+
+// The live test: Today showed $0.05 under a $0.07 session (/cost counts
+// side calls the transcript never has).  Today is never below the session,
+// and the 7 days never below Today.
+test('API key: History Today is never below this session', async ($, on) => {
+  const d = new Date(), key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+  const view = keyView({ history: { full: true, days: { [key]: { m: { opus: 25000 }, p: { x: 25000 }, h: Array(24).fill(0), r: 0, n: 1 } } } })
+  view.money = { ...view.money, day: 1, today: 0.07 }
+  const ui = await openHistory($, on, view)
+  const all = JSON.stringify(await ui.findAll({} as any))
+  expect(all).toMatch(/Today ~\$0\.07/)
+  expect(all).toMatch(/7 days ~\$0\.07/)
+  await ui.unmount()
+})
+
+test('API key: the manual explains the dollar figures', async ($, on) => {
+  seed(on, keyView())
+  on('store.get', () => ({ value: [] }))
+  const ui = await $.ui.mount({ plugin: 'manapool', component: 'Pane', requestId: 'manapool', surface: 'desktop',
+    props: { title: 'Mana Pool', isFocused: false, bodyColumns: 60, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} } } as any)
+  const all = JSON.stringify(await ui.findAll({} as any))
+  expect(all).toContain('## API key')
+  expect(all).not.toContain('Limit audit')
+  await ui.unmount()
+})
+
+test('API key: /manapool answers with the session cost', async ($, on) => {
+  on('ui.open', () => ({ value: { isPlaced: true } })); on('clock.now', () => ({ value: Date.now() }))
+  seed(on, keyView())
+  const r: any = await ($ as any).command.run({ command: 'manapool', args: '' })
+  const text = String(r?.text)
+  expect(text).toMatch(/Session ~\$4\.12/)
+  expect(text).toMatch(/\$0\.42/)
+  expect(text).not.toMatch(/of 5H/)
+  expect(text).not.toMatch(/Waiting for the first reply/)
+})
+
+// After a reload `paid` is empty, but /cost above 0 with no reading still
+// says API key: the band stays in dollars instead of waiting again.
+test('API key: a reload stays in dollars', async ($, on) => {
+  const views: any[] = []
+  on('process.run', (_: unknown, e: any) => {
+    const argv = [...(e.argv ?? [])] as string[]
+    if (argv.includes('-c')) return { value: { exitCode: 0, stdout: '3', stderr: '' } } as any
+    return { value: { exitCode: 0, stdout: JSON.stringify({ _samples: [], _check: null, _session: SESSION }), stderr: '' } } as any
+  })
+  on('command.register', () => ({ value: { command: 'manapool' } }))
+  on('session.start', (_: unknown, e: any) => ({ cwd: e.cwd }))
+  on('session.id', () => ({ value: 'test-session' }))
+  on('session.usage', () => ({ value: { startedAt: Date.now() - 600e3, rateLimits: [], cost: { usd: 0.07 } } }) as any)
+  on('session.model', () => ({ value: 'claude-sonnet-5-5' }))
+  on('fs.read', () => ({ value: '{"version":"0.0.0"}' }))
+  on('store.get', () => ({ value: undefined }))
+  on('store.set', () => ({ value: undefined }))
+  on('store.keys', () => ({ value: [] }))
+  on('store.delete', () => ({ value: undefined }))
+  on('clock.now', () => ({ value: Date.now() }))
+  on('clock.sleep', () => ({ value: undefined }))
+  on('clock.every', () => ({ value: undefined }))
+  on('state.set', (_: unknown, e: any) => {
+    if (e.key === 'view') views.push(e.value?.value)
+    return { value: { isSet: true, version: 2 } }
+  })
+  seed(on, { wins: [], samples: [], updatedAt: 0 })
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true } as any)
+  await wait(400)
+  const written = views.filter(Boolean)
+  expect(written.some(v => v.money?.session === 0.07)).toBe(true)
+  expect(written.some(v => /Waiting for the first reply/.test(String(v.error)))).toBe(false)
+})
+
+// API-key mode end to end: no reading and nothing paid says "Waiting for
+// the first reply"; a turn that /cost charged switches to dollars, with the scan run at
+// list prices and that turn's cost paired to the scan's turn; a reading
+// (a subscription) switches back to the meter.
+test('API key: detection, pairing and the switch back to the meter', async ($, on) => {
+  const views: any[] = [], scans: string[][] = []
+  let usd = 0, limits: any[] = [], startAt = Date.now()
+  const began = Date.now()
+  on('process.run', (_: unknown, e: any) => {
+    const argv = [...(e.argv ?? [])] as string[]
+    if (argv.includes('-c')) return { value: { exitCode: 0, stdout: '3', stderr: '' } } as any
+    scans.push(argv)
+    const turn = { ...KEY_TURN, t: Math.round(startAt / 1000) }
+    // since5h: this session's transcript at list price, 50,000 units = $0.10
+    const out = { _samples: [], _check: null, _session: { ...SESSION, since5h: { ...SESSION.since5h, units: 50000 }, turns: [turn], turnCount: 1 } }
+    return { value: { exitCode: 0, stdout: JSON.stringify(out), stderr: '' } } as any
+  })
+  on('command.register', () => ({ value: { command: 'manapool' } }))
+  on('session.start', (_: unknown, e: any) => ({ cwd: e.cwd }))
+  on('session.id', () => ({ value: 'test-session' }))
+  on('session.usage', () => ({ value: { startedAt: began, rateLimits: limits, cost: { usd }, promptCache: { isWarm: true, ttl: '5m' } } }) as any)
+  on('session.model', () => ({ value: 'claude-sonnet-5-5' }))
+  on('fs.read', () => ({ value: '{"version":"0.0.0"}' }))
+  on('store.get', () => ({ value: undefined }))
+  on('store.set', () => ({ value: undefined }))
+  on('store.keys', () => ({ value: [] }))
+  on('store.delete', () => ({ value: undefined }))
+  on('clock.now', () => ({ value: Date.now() }))
+  on('clock.sleep', () => ({ value: undefined }))
+  on('clock.every', () => ({ value: undefined }))
+  on('state.set', (_: unknown, e: any) => {
+    if (e.key === 'view') views.push(e.value?.value)
+    return { value: { isSet: true, version: 2 } }
+  })
+  on('turn.start', (_: unknown, e: any) => ({ turnId: e.turnId ?? 'k' }))
+  on('turn.complete', () => ({ text: '' }))
+  on('ui.toast', () => ({ value: undefined }))
+  seed(on, { wins: [], samples: [], updatedAt: 0 })
+  // (the seeded state.get keeps answering the seeded view, so other writes
+  // repeat it: each phase looks at what was written during that phase)
+  const since = (n: number) => views.slice(n).filter(Boolean)
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true } as any)
+  await wait(400)
+  expect(since(0).some(v => /Waiting for the first reply/.test(String(v.error)))).toBe(true)
+  expect(since(0).some(v => v.money)).toBe(false)
+
+  // one paid turn: /cost goes from $0 to $0.12
+  let mark = views.length
+  startAt = Date.now()
+  await ($ as any).turn.start({ turnId: 'k1', text: 'hi' })
+  usd = 0.12
+  await ($ as any).turn.complete({ turnId: 'k1', text: '', answer: '', reason: 'answer' })
+  await wait(400)
+  expect(scans.at(-1)).toContain('--list')
+  const paidView = since(mark).find(v => v.money)
+  expect(paidView?.wins).toEqual([])
+  expect(paidView?.error).toBeFalsy()
+  expect(paidView?.money?.session).toBe(0.12)
+  expect(paidView?.money?.ttlMs).toBe(300000)
+  expect(Math.abs((paidView?.money?.turns[String(Math.round(startAt / 1000))] ?? 0) - 0.12) < 1e-9).toBe(true)
+  // counted from this process's start, as /cost is
+  expect(scans.at(-1)).toContain(`--since5h=${began / 1000}`)
+  // whole days: /cost $0.12 over the transcript's $0.10 = 1.2
+  expect(Math.abs((paidView?.money?.day ?? 0) - 1.2) < 1e-9).toBe(true)
+  // no history yet, so Today is the session itself, never less
+  expect(paidView?.money?.today).toBe(0.12)
+
+  // a reading arrives: back to the meter, no dollars
+  mark = views.length
+  limits = [{ kind: 'five_hour', percentUsed: 12, resetsAt: iso(NOW + 2 * 3600e3) }]
+  await ($ as any).turn.start({ turnId: 'k2', text: 'hi' })
+  await ($ as any).turn.complete({ turnId: 'k2', text: '', answer: '', reason: 'answer' })
+  await wait(400)
+  expect(scans.at(-1)).not.toContain('--list')
+  expect(since(mark).some(v => v.wins?.length === 1)).toBe(true)
+  expect(since(mark).some(v => v.money)).toBe(false)
+})
+
 // ---------------- History drill-down and Hide Names ----------------
 const dayKeyOf = (ms: number) => { const d = new Date(ms); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}` }
 const TODAY = dayKeyOf(NOW)
@@ -1179,6 +1378,21 @@ test('Drill-down: a day lists its sessions biggest first, in % of 7D, with Back 
   const buttons = ((await ui.findAll({ type: 'Button' })) as any[]).map(b => String(b.props?.label ?? b.label ?? ''))
   expect(buttons).toContain('‹ History')
   expect(buttons).toContain('Export CSV')
+  await ui.unmount()
+})
+
+// API-key mode: the list is in dollars (list price times the whole-day
+// scale), never work units or % of 7D.
+test('Drill-down in API-key mode: sessions in dollars', async ($, on) => {
+  const view: any = { ...keyView(), history: (drillView() as any).history }
+  view.money = { ...view.money, day: 2 }
+  const ui = await openHistory($, on, view, 7, [], { drill: ['drill-1', { day: TODAY, project: '' }], sess: ['sess-1', sessOf(drillRows())] })
+  const w = await words(ui)
+  // 35,000 list units = $0.07, times 2; s-big 20,000 = $0.08
+  expect(w).toMatch(/3 sessions · ~\$0\.14 · 2 projects/)
+  expect(w).toContain('~$0.08')
+  expect(w).not.toContain('work units')
+  expect(w).not.toContain('of 7D')
   await ui.unmount()
 })
 
