@@ -1,8 +1,72 @@
 // The manual pane's text (/manapool opens it).  Pure: no `$`.
 
 import type { LedgerRow, View } from '../types'
-import { CMD, MODELS, cap, day, derive, fmt, grp, herePer1, pctTxt, usd } from './numbers.js'
+import { CMD, MODELS, cap, day, derive, dur, fmt, grp, herePer1, pctTxt, usd } from './numbers.js'
 import { manualLines } from './extras.js'
+
+// ---------------------------------------------------------------------------
+// Data status: how far to trust the numbers, and what they rest on.  Labels
+// and numbers only.  The accuracy figures come from scan.py (accuracy).
+// ---------------------------------------------------------------------------
+const LEVEL: Record<string, string> = { high: 'High', medium: 'Medium', low: 'Low' }
+const pct1 = (x: number) => `${(x * 100).toFixed(1)}%`
+// "Nov 5" from epoch ms or a local YYYY-MM-DD day
+const short = (t: number | string) => {
+  // a day is read as local midnight: new Date('2026-09-08') would be UTC and show Sep 7 west of London
+  const [y = 1970, m = 1, dd = 1] = typeof t === 'string' ? t.split('-').map(Number) : []
+  const d = typeof t === 'number' ? new Date(t) : new Date(y, m - 1, dd)
+  return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
+}
+// "Today at 7:30 AM" or "Dec 7 at 7:30 AM"
+const when = (ms: number, now: number) => {
+  const sameDay = new Date(ms).toDateString() === new Date(now).toDateString()
+  return `${sameDay ? 'Today' : short(ms)} at ${new Date(ms).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}`
+}
+export const dataStatus = (v: View, now: number): string[] => {
+  const L: string[] = []
+  const sc = v.fit?.score
+  const level = sc?.level ?? 'learning'
+  const reads = v.samples.filter(s => s.at > 0)
+  // scan.py decides "no 5H meter" from every kept reading: the view saved for
+  // a quick start holds only the current windows' readings, and right after a
+  // 5H reset those can all be 7D
+  const five = level !== 'none'
+  const rows: [string, string][] = []
+  if (!five) rows.push(['Accuracy', '**No 5H meter**'])
+  else if (level === 'learning' || !sc) rows.push(['Accuracy', `**Learning** (${sc?.n ?? 0} of ${sc?.need ?? 10} windows)`])
+  else if (level === 'list') {
+    rows.push(['Accuracy', '**Same as list prices** (one model)'])
+    if (sc.miss != null) rows.push(['Average miss', pct1(sc.miss)])
+  } else {
+    rows.push(['Accuracy', `**${LEVEL[level] ?? cap(level)}**`])
+    if (sc.miss != null) rows.push(['Average miss', pct1(sc.miss)])
+    if (sc.list != null) rows.push(['Without weights', pct1(sc.list)])
+    if (sc.better != null) rows.push(['Better in', `${sc.better} of ${sc.n} windows`])
+  }
+  if (reads.length) {
+    const first = reads.reduce((a, b) => Math.min(a, b.at), Infinity) * 1000  // reduce: 120 days of readings is too many to spread into Math.min
+    const lastS = reads.reduce((a, b) => (b.at > a.at ? b : a))
+    const ms = lastS.at * 1000
+    rows.push(['Last reading', `${when(ms, now)} (${five ? '' : '7D, '}${dur(now - ms)} ago)`])
+    rows.push(['Meter readings', `${short(first)} to ${short(ms)}${five ? '' : ' (7D only)'}`])
+  } else {
+    rows.push(['Last reading', 'None yet'])
+  }
+  const span = v.fit?.span
+  rows.push(['Weights from', !five ? 'Needs 5H readings' : span && v.fit?.windows ? `${v.fit.windows} windows, ${short(span[0] * 1000)} to ${short(span[1] * 1000)}` : 'None yet'])
+  const days = Object.keys(v.history?.days ?? {}).sort()
+  const [firstDay, lastDay] = [v.history?.from ?? days[0], days[days.length - 1]]
+  if (firstDay && lastDay) rows.push(['History', `${short(firstDay)} to ${short(lastDay)}`])
+  const unp = Object.entries(v.unpriced ?? {})
+  rows.push(['Unpriced models', `${unp.length ? unp.map(([m, n]) => `${m}, ${n} calls`).join('; ') : 'None'} (last 29 days)`])
+  L.push('## Data status', '')
+  L.push('| Item | Value |', '|---|---|')
+  for (const [k, val] of rows) L.push(`| ${k} | ${val} |`)
+  L.push('')
+  // the note explains the figures, so it shows only with them
+  if (rows.some(([k]) => k === 'Average miss')) L.push(`Average miss: the last ${sc?.of ?? 30} finished 5H windows (10+ points), each predicted from the windows before it.${rows.some(([k]) => k === 'Without weights') ? '  Without weights: the same at API list prices.' : ''}`, '')
+  return L
+}
 
 // ---------------------------------------------------------------------------
 // The manual (side pane).  Pure: no `$`.
@@ -85,6 +149,8 @@ export const manualText = (v: View | null, last: number | null, now: number, led
   L.push('- **Hours:** work by weekday and hour, in local time.')
   L.push('- **Re-reading:** per day, the share of work spent re-reading.', '')
 
+  if (v) L.push(...dataStatus(v, now))
+
   const fit = v?.fit
   L.push('## Model cost on this meter', '')
   if (fit) {
@@ -116,16 +182,14 @@ export const manualText = (v: View | null, last: number | null, now: number, led
   L.push('- **The meter shows whole percents only.**  Claude Code reports 12%, never 12.4%.  Mana Pool works around this by catching the moment the meter steps from 12% to 13%: the work between two steps is one point.  The meter also lags the work a little, so one step can still be off.  Many windows together even that out.')
   L.push('- **Model weights: checked.**  On the author\'s 82 five-hour windows (November 2026), Mana Pool predicted each window from the ones before it.  Plain list prices missed by about **30%**.  With weights, about **6.5%** (about 2% of that is the meter\'s rounding).')
   L.push('- **Token types: not checked.**  Re-reading cached context might count cheaper than the price list says: the third of the author\'s Opus windows with the most re-reading counted about 17% lighter than the third with the least.  But that can\'t be told apart from "Fable counts harder" yet, because their Fable work is mostly writing and their Opus work mostly re-reading.  So token types stay at list prices, and Opus 1.00x stands for your usual mix of fresh work and re-reading.')
-  L.push('- **Your weights will differ.**  The figures in this section come from the author\'s use; the table above shows yours.  Until a model has enough data, it borrows its sibling\'s weight (Mythos uses Fable\'s), or Opus\'s.')
+  L.push('- **Your weights will differ.**  The figures in this section come from the author\'s use; the table above shows yours, and **Data status** how well they predict your meter.  Until a model has enough data, it borrows its sibling\'s weight (Mythos uses Fable\'s), or Opus\'s.')
   L.push('- **What it can\'t measure:**')
   L.push('  - **Use elsewhere at the same time.**  Using claude.ai, the phone app or another computer while Claude Code runs on yours looks like a smaller limit, not like use elsewhere.')
   L.push('  - **A limit change as it happens.**  Mana Pool notices a new limit only after some use under it.')
   L.push('  - **Answer quality.**  It counts cost, not whether a cheaper model would have done the job as well.', '')
   L.push('**Measured:** token counts, calls, turns, subagents, context size, cache timing, auto-compacts, and the whole-number percents.', '')
   L.push('**Estimated** (shown with `~`): the decimals, pace and runway, every % of a turn or a switch, and the new-session price (it assumes the hand-off note\'s size).', '')
-  L.push('**Prices:** each call at its exact model version.  Mythos 5, 5.1 and 5.2 at the price of Fable of the same version; Mythos Preview has no listed price and is left out.  Cache writes by lifetime (the 1-hour kind at 2x input, the 5-minute kind at 1.25x).  Fast mode at 2x (forecasts on a model in fast mode are priced fast too; other models at standard speed).  Haiku 5.5 prompts over 100k at its higher tier.', '')
-  const unp = Object.entries(v?.unpriced ?? {})
-  if (unp.length) L.push(`**Not priced:** ${unp.map(([m, n]) => `${m} (${n} calls)`).join(', ')}.  Not in the price table, so left out of every figure.`, '')
+  L.push('**Prices:** each call at its exact model version.  Mythos 5, 5.1 and 5.2 at the price of Fable of the same version; Mythos Preview has no listed price and is left out.  A model not in the price table is left out of every figure and listed under **Data status**.  Cache writes by lifetime (the 1-hour kind at 2x input, the 5-minute kind at 1.25x).  Fast mode at 2x (forecasts on a model in fast mode are priced fast too; other models at standard speed).  Haiku 5.5 prompts over 100k at its higher tier.', '')
 
   L.push('## Limit audit', '')
   L.push(`Anthropic doesn't say how much work a 5-hour or weekly window holds.  So Mana Pool keeps a **ledger**: one row per finished window, the newest 3,000 (over a year of heavy use).  If the limit shrinks, **Per 1%** drops.  \`/${CMD} export\` saves it as a CSV (\`~/Documents/Mana Pool/manapool-ledger.csv\`).`, '')

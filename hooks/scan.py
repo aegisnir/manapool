@@ -1404,16 +1404,21 @@ def _solve(A, b):
     return [M[i][n] / M[i][i] for i in range(n)]
 
 
-def window_weights(wins):
+def window_weights(wins, at=None, fit=fit, MM=MM):
     """wins: [(points, {model: K-weighted units}, last tick end)], one per 5H
     window.  Sets MM and fit["measured"] / ["anchor"] / ["model_windows"] /
     ["per1"]; a model with too little work to tell is priced like its
     sibling (SIBLING) when that one is measured, else at its starting weight
-    (START: like Opus, 1.0x, today)."""
+    (START: like Opus, 1.0x, today).
+    at, fit, MM: the clock recent windows are weighed from, and where the
+    result goes.  Left out, that is now and the live weights; the accuracy
+    check below passes its own, to refit as of a past window without
+    touching the weights in use."""
+    at = now if at is None else at
     fit["windows"] = len(wins)
     fit["anchor"] = "average"
     fit["measured"] = {}
-    dec = [0.5 ** (max(0.0, now - t) / 86400 / HALF_LIFE_DAYS) for _, _, t in wins]
+    dec = [0.5 ** (max(0.0, at - t) / 86400 / HALF_LIFE_DAYS) for _, _, t in wins]
     tot = {k: sum(d * x.get(k, 0.0) for d, (_, x, _) in zip(dec, wins)) for k in MODELS}
     all_ = sum(tot.values())
     share = lambda x, k: x.get(k, 0.0) / sum(x.values()) if sum(x.values()) > 0 else 0.0
@@ -1533,6 +1538,83 @@ window_weights([tuple(v) for v in _wins.values() if sum(v[1].values()) > 0])
 fit["MM"] = {k: round(v, 3) for k, v in MM.items()}
 if any(MM[k] != START[k] for k in MM):
     fit["source"] = "fit-windows"
+_worked = sorted(ra for ra, v in _wins.items() if sum(v[1].values()) > 0)
+if _worked:
+    # the dates the weights come from (the manual's Data status: Weights from)
+    fit["span"] = [win_bounds("five_hour", _worked[0])[0], max(_wins[ra][2] for ra in _worked)]
+
+# ---------------------------------------------------------------------------
+# Accuracy check (the manual's Data status): do the weights predict the 5H
+# meter better than plain list prices?
+# - Each of the newest SCORE_N finished windows with SCORE_MIN_PTS+ points is
+#   predicted from the windows before it only: a forward test, the same one
+#   the 2026-12-01 replay used, so its figures match the README's.
+# - Whole windows, not single ticks: almost every tick is a 1-point step,
+#   mostly the meter's rounding, so one tick says next to nothing.
+# - Two predictions per window, each a rate times its work.  The rate is the
+#   earlier windows' points over their work; the work is weighed once at the
+#   weights fitted on those earlier windows, once at list prices (1.0x).  Only
+#   the weights differ, so the comparison is fair: a plan change hits both.
+# - Miss = the misses added up over the points added up, so a big window
+#   counts for more than a 10-point one.
+# - Bounded: at most SCORE_N refits per scan (about 30 ms on 100 windows), so
+#   it does not grow with months of data.
+# - The window still open is never scored: its points are not final.
+# ---------------------------------------------------------------------------
+SCORE_N = 30           # windows scored: the newest ones
+SCORE_MIN_PTS = 10     # under 10 points the meter's rounding alone is 10%+
+SCORE_MIN_PRIOR = 15   # windows before it, so a forecast has something to stand on
+SCORE_MIN_SCORED = 10  # scored windows before a level is shown (Learning until then)
+SCORE_HIGH_MISS = 0.10  # High: an average miss at or under 10% ...
+SCORE_HIGH_SHARE = 2 / 3  # ... and closer than list prices in 2 of 3 windows
+
+
+def accuracy(rows):
+    """rows: [(window start, points, {model: units}, last tick end)], the
+    finished 5H windows oldest first.  Returns the Data status figures."""
+    picks = [i for i, r in enumerate(rows) if i >= SCORE_MIN_PRIOR and r[1] >= SCORE_MIN_PTS][-SCORE_N:]
+    miss_w = miss_l = pts = 0.0
+    better, same = 0, True
+    for i in picks:
+        st, y, x, _ = rows[i]
+        prior = rows[:i]
+        mm = dict(START)
+        window_weights([(p[1], p[2], p[3]) for p in prior], at=st, fit={}, MM=mm)
+        guesses = []
+        for wts in (mm, {}):  # the weights, then list prices (every model at 1.0x)
+            work = lambda xs: sum(wts.get(k, 1.0) * v for k, v in xs.items())
+            done = sum(work(p[2]) for p in prior)
+            rate = sum(p[1] for p in prior) / done if done > 0 else 0.0
+            guesses.append(rate * work(x))
+        gw, gl = guesses
+        miss_w += abs(gw - y)
+        miss_l += abs(gl - y)
+        pts += y
+        better += abs(gw - y) < abs(gl - y)
+        same = same and abs(gw - gl) <= 1e-6 * max(y, 1.0)  # every weight 1.0x: the two are one forecast
+    n = len(picks)
+    out_ = {"n": n, "need": SCORE_MIN_SCORED, "of": SCORE_N}
+    if n:
+        out_.update({"miss": round(miss_w / pts, 4), "list": round(miss_l / pts, 4), "better": better})
+    if samples and not any(s.get("kind") == "five_hour" for s in samples):
+        out_["level"] = "none"      # readings, but no 5H meter on this plan (no readings at all: learning)
+    elif n < SCORE_MIN_SCORED:
+        out_["level"] = "learning"
+    elif same:
+        out_["level"] = "list"      # one model, or a new install: the weights are list prices
+    elif miss_w / pts <= SCORE_HIGH_MISS and better >= SCORE_HIGH_SHARE * n and miss_w < miss_l:
+        out_["level"] = "high"
+    elif miss_w < miss_l:
+        out_["level"] = "medium"
+    else:
+        out_["level"] = "low"       # no better than list prices: the weights may be stale (a plan change?)
+    return out_
+
+
+fit["score"] = accuracy(sorted(
+    ((win_bounds("five_hour", ra)[0], v[0], v[1], v[2]) for ra, v in _wins.items()
+     if sum(v[1].values()) > 0 and win_bounds("five_hour", ra)[1] <= now),
+    key=lambda r: r[0]))
 
 # ---------------------------------------------------------------------------
 # Limit by time (the History pane): how much work 1% of 5H holds, by weekday
@@ -2102,6 +2184,9 @@ if SAMPLES_FILE:
 
 out["_unpriced"] = unpriced  # model id -> calls left out (not in the price table)
 out["_history"] = {"full": _hfull, "days": {k: _hdays[k] for k in sorted(_hdays)[-HIST_SEND:]}}
+# the oldest day kept (up to 400 days back), for the manual's Data status: only 92 are sent
+if _hdays:
+    out["_history"]["from"] = min(_hdays)
 # When the next backfill may start (0: now), so a session waits out a failed one.
 out["_backfillNext"] = bf_state()[1] if BF_FILE and not _hfull else 0
 out["_byTime"] = out_by_time

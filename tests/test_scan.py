@@ -1602,6 +1602,70 @@ check("start, no Opus: still measured against the average", both["anchor"], "ave
 check("start, no Opus: doubling every starting weight changes no measured weight", [both["MM"][k] for k in ("fable", "sonnet")], [plain["MM"][k] for k in ("fable", "sonnet")])
 check("start, no Opus: a model with no work is restated too", both["MM"]["haiku"], 0.5, tol=0.001)
 
+# ---------------- accuracy check (the manual's Data status) ----------------
+# Each finished 5H window with 10+ points is predicted from the windows before
+# it, with the weights and at list prices.  score_case builds one window per
+# entry of `per1s`: 12 one-point ticks of (model, list units per 1%).  The
+# jitter cycle sums to 4 every 4 ticks, so each window holds its rate exactly.
+def score_case(per1s, start, per_win=12):
+    jitter = [0.5, 1.5, 0.8, 1.2]
+    recs, smp = [], []
+    for w, ws in enumerate(windows_of(len(per1s) * per_win, start, per_win)):
+        model, per1 = per1s[w]
+        res_, t, pct = iso(ws + 5 * 3600), ws, 0
+        smp.append({"at": ws, "kind": "five_hour", "pct": 0, "resetsAt": res_})
+        per_tok = 10 if "opus" in model else 25  # output units per token (opus 5.5, fable 5.1)
+        for i in range(per_win):
+            t += 60
+            recs.append(asst(t, f"s{start}-{w}-{i}", model, o=round(per1 * jitter[i % 4] / per_tok)))
+            t += 10
+            pct += 1
+            smp.append({"at": t, "kind": "five_hour", "pct": pct, "resetsAt": res_})
+    return recs, smp
+
+
+OPUS, FABLE = ("claude-opus-5-5", 2000), ("claude-fable-5-1", 1000)  # Fable moves the meter 2x per list unit
+# 31 windows, Opus and Fable taking turns; the newest is still open.
+recs, smp = score_case([OPUS, FABLE] * 15 + [OPUS], start)
+sc = run({"w.jsonl": recs}, [start], {"samples": smp, "ledger": []})["_fit"]["score"]
+# 30 finished; the first 15 only stand behind the forecasts; the open one is never scored
+check("accuracy: windows scored", sc["n"], 15, tol=0)
+check("accuracy: the weights land on the meter", sc["miss"], 0.0, tol=0.02)
+# at list prices: rate = 24 points per 36,000 units, so an Opus window
+# (24,000) reads 16 points and a Fable one (12,000) reads 8, both 1/3 off
+check("accuracy: list prices miss by a third", sc["list"], 1 / 3, tol=0.03)
+check("accuracy: weights closer in every window", sc["better"], 15, tol=0)
+check("accuracy: level", sc["level"], "high")
+# Fewer windows than the check needs: Learning, with the count so far.
+recs, smp = score_case([OPUS, FABLE] * 10, start)
+sc = run({"w.jsonl": recs}, [start], {"samples": smp, "ledger": []})["_fit"]["score"]
+check("accuracy: under 10 scored windows is learning", (sc["level"], sc["n"], sc["need"]), ("learning", 4, 10))
+# Windows under 10 points are not scored (the meter's rounding alone is 10%+).
+recs, smp = score_case([OPUS, FABLE] * 15 + [OPUS], start, per_win=8)
+sc = run({"w.jsonl": recs}, [start], {"samples": smp, "ledger": []})["_fit"]["score"]
+check("accuracy: windows under 10 points are left out", (sc["n"], sc["level"]), (0, "learning"))
+# One model: the weights are list prices, so the two forecasts are one.
+recs, smp = score_case([OPUS] * 31, start)
+sc = run({"w.jsonl": recs}, [start], {"samples": smp, "ledger": []})["_fit"]["score"]
+check("accuracy: one model reads as the same as list prices", (sc["level"], sc["miss"] == sc["list"]), ("list", True))
+# The meter changes how it counts Fable (2x, then like Opus): weights fitted
+# on the old windows now miss the Fable windows, and list prices do better.
+FABLE1 = ("claude-fable-5-1", 2000)
+recs, smp = score_case([OPUS, FABLE] * 8 + [OPUS, FABLE1] * 15 + [OPUS], start)
+sc = run({"w.jsonl": recs}, [start], {"samples": smp, "ledger": []})["_fit"]["score"]
+check("accuracy: weights that no longer fit read low", (sc["level"], sc["miss"] > sc["list"]), ("low", True))
+# No 5H readings at all (only 7D): nothing to check against.
+d = run({"w.jsonl": recs}, [start], {"samples": [dict(s, kind="seven_day", resetsAt=iso(NOW + 86400)) for s in smp], "ledger": []})
+check("accuracy: no 5H meter", d["_fit"]["score"]["level"], "none")
+# No readings at all yet (a new install's first scan): learning, not "no 5H meter".
+d = run({"w.jsonl": recs}, [start], {"samples": [], "ledger": []})
+check("accuracy: no readings yet is learning", (d["_fit"]["score"]["level"], d["_fit"]["score"]["n"]), ("learning", 0))
+# The weights in use are not touched by the refits.
+recs, smp = weight_case(20, 12, start)
+d = run({"w.jsonl": recs}, [start], {"samples": smp, "ledger": []})
+check("accuracy: the check leaves the weights in use alone", d["_fit"]["MM"]["fable"] / d["_fit"]["MM"]["opus"], 2.0, tol=0.15)
+check("accuracy: the weights' span runs from the first window", d["_fit"]["span"][0], windows_of(32, start, 4)[0], tol=1)
+
 # Limit resets.  A used reset ("Reset for free" on claude.ai) drops a window's
 # percent while resetsAt stays the same.  A lower reading counts as a reset
 # only when it is fresh: this session's newest reply came after the top
