@@ -105,7 +105,7 @@ export const manualText = (v: View | null, last: number | null, now: number, led
   L.push('- **Cache:** the prompt cache clock.  **Active** means the conversation is still cached, so the next message re-reads it cheaply.  An hour after the last reply it **expires**, and the next message pays once to cache the whole conversation again.  Each model has its own cache: after a switch it shows **Model changed**, and the next message pays that too.')
   L.push('- **Limit check** (once past windows are recorded): whether your 5-hour limit is its usual size right now.  **Normal** means within 15% of usual.  Red means a smaller limit (15%+ less work per 1%), or limit used **elsewhere**.  Elsewhere points for this window show here whenever there are any.')
   L.push('- **Other models:** what moving to each other model would cost, two ways.  **Switch now:** this session changes model; the whole conversation is cached on the new model once, and every turn still re-reads it.  **Hand off:** write a short note and start a new session on that model; it starts small and carries no old conversation.  Each shows a one-time cost, then a cost per turn.  Green marks the cheaper path over the next 5 turns.  The longer a session gets, the more a hand-off wins.')
-  L.push('- **▤ ⓘ ⊖ ⊕:** the History pane, this manual, Mini (one line) and Full.  Mini shows the bars, **elsewhere** when there is any, the last turn as a pill (coloured by whichever of Cost and Context is worse), and the cache clock.  In the desktop app, Full looks best with **Settings → Appearance → Transcript width** set to **Wide**.', '')
+  L.push('- **▤ ⓘ ⊖ ⊕** (▾ ▴ in a terminal)**:** the History pane, this manual, Mini (one line) and Full.  In a terminal, Claude Code’s own **[-]** beside them hides the whole band (also ctrl+x ctrl+a).  Mini shows the bars, **elsewhere** when there is any, the last turn as a pill (coloured by whichever of Cost and Context is worse), and the cache clock.  In the desktop app, Full looks best with **Settings → Appearance → Transcript width** set to **Wide**.', '')
 
   L.push('## The pills', '')
   L.push('| Pill | Green | Blue | Amber | Red |', '|---|---|---|---|---|')
@@ -244,7 +244,7 @@ export const manualText = (v: View | null, last: number | null, now: number, led
   L.push(`- \`/${CMD} test-notify\`: sends a test notification.`)
   L.push(`- While a word after \`/${CMD}\` is typed, the rows under the prompt box list the words that fit and what each does (dates and times show their format).  Terminal only for now; the desktop app shows the dim hint instead.`)
   L.push(`- \`/${CMD} close\`: closes this manual and History.`)
-  L.push(`- \`/${CMD} mini\` or \`/${CMD} full\`: sets the band's size (also ⊖ and ⊕).`)
+  L.push(`- \`/${CMD} mini\` or \`/${CMD} full\`: sets the band's size (also ⊖ and ⊕, or ▾ and ▴ in a terminal).`)
   L.push(`- \`/${CMD} theme\`: lists the nine colours; \`/${CMD} theme ruby\` picks one (also the Theme menu in the History pane).`, '')
   L.push(`**With Runenir:** **Sync** keeps Mana Pool and the Runenir theme on one colour (on by default; the switch beside the Theme menu, or \`/${CMD} theme sync off\`).  A pick in the Theme menu runs \`/runenir\` for you, and \`/runenir ruby\` turns Mana Pool Ruby too.  After \`/runenir off\`, Mana Pool goes back to Onyx and keeps its own colour until Runenir is back on.`, '')
 

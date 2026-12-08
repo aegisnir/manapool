@@ -154,13 +154,16 @@ const rightBar = (x: number, y: number, w: number, h: number, fill: string) => {
 }
 
 export type HistRange = 7 | 30 | 90
+// One row of the History pane on a surface without Svg (the terminal): a grey
+// label, the key figure in main text, the rest grey (red when `bad`).
+export type TextRow = { label: string; lead: string; rest: string; bad?: boolean }
 export type Chart = { svg: string; alt: string; right?: string; rightBad?: boolean; legend?: { name: string; col: string; glyph?: string }[]; note?: string }
 type HistView = {
   ok: boolean; full: boolean; unit: string
   tiles: { svg: string; alt: string } | null
   daily: Chart | null; pace: Chart | null; pace7: Chart | null; windows: Chart | null; byTime: Chart | null
   projects: Chart | null; hours: Chart | null; reread: Chart | null
-  text: string[]  // the same, as plain lines, for a surface without Svg
+  text: TextRow[]  // the same, as rows, for a surface without Svg (the terminal)
   // For the drill-down (drill.ts), so its rows are measured as the charts are:
   per7: number                       // weighted work units per 1% of 7D (0: unknown)
   weights: Record<string, number>    // each model's measured weight
@@ -226,7 +229,7 @@ export const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last
   const valTxt = (u: number) => (money ? `~${dollarTxt(val(u))}` : per7 > 0 ? pctTxt(val(u)) : fmt(u))
   const tick = (x: number) => (money ? `$${+x.toFixed(x < 10 ? 1 : 0)}` : per7 > 0 ? `${+x.toFixed(1)}%` : fmt(x))
   const d = derive(v, last, now)
-  const text: string[] = []
+  const text: TextRow[] = []
 
   // --- tiles: 7D used (with the band's gradient meter), per day left, re-reading ---
   let tiles: HistView['tiles'] = null
@@ -266,13 +269,13 @@ export const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last
         box(1, '7 days', weekTxt, `~${dollarTxt(tWeek / 7)} a day`) +
         box(2, 'Re-reading', `${Math.round(rr * 100)}%`, 'of work, 7 days')
       tiles = { svg: svgDoc(th, body), alt: `Today ${todayTxt}, 7 days ${weekTxt}, ${Math.round(rr * 100)}% re-reading` }
-      text.push(`Today ${todayTxt} · 7 days ${weekTxt} · re-reading ${Math.round(rr * 100)}%`)
+      text.push({ label: 'Today', lead: todayTxt, rest: ` · 7 days ${weekTxt} · re-reading ${Math.round(rr * 100)}%` })
     } else if (w7) {
       const body = box(0, '7D used', `${Math.round(pct7)}%`, resetTxt ? `Resets ${resetTxt}` : '', meter) +
         box(1, 'Per day left', `~${perDay < 10 ? perDay.toFixed(1) : Math.round(perDay)}%`, daysLeft >= 1 ? `${daysLeft.toFixed(1)} days to reset` : 'until reset') +
         box(2, 'Re-reading', `${Math.round(rr * 100)}%`, 'of work, 7 days')
       tiles = { svg: svgDoc(th, body), alt: `7D used ${Math.round(pct7)}%, about ${perDay.toFixed(1)}% per day left, ${Math.round(rr * 100)}% re-reading` }
-      text.push(`7D ${Math.round(pct7)}% · ~${perDay.toFixed(1)}% per day left · re-reading ${Math.round(rr * 100)}%`)
+      text.push({ label: '7D used', lead: `${Math.round(pct7)}%`, rest: ` · ~${perDay.toFixed(1)}% per day left · re-reading ${Math.round(rr * 100)}%` })
     }
   }
 
@@ -357,9 +360,10 @@ export const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last
       right: money ? '$ per day, list prices' : unit === '% of 7D' ? '% of 7D per day' : 'work units per day',
       legend: [...[...present].sort(byStrength).map(m => ({ name: cap(m), col: MODEL_COL[m]! })), ...(anyElse ? [{ name: 'Elsewhere', col: DIM, glyph: '▨' }] : [])],
     }
-    text.push(`Daily (${range}D): ${keys.slice(-7).map(k => `${shortDay(k)} ${valTxt(dayTotal(D[k]))}`).join(' · ')}`)
+    // The last 7 days in words; the pane draws the whole range as a strip beside them.
+    text.push({ label: 'Daily', lead: '', rest: keys.slice(-7).map(k => `${shortDay(k)} ${valTxt(dayTotal(D[k]))}`).join(' · ') })
     const e7 = elsew.slice(-7).reduce((a, b) => a + b, 0)
-    if (e7 > 0) text.push(`Elsewhere (7 days): ${valTxt(e7)}`)
+    if (e7 > 0) text.push({ label: 'Elsewhere', lead: valTxt(e7), rest: ' · 7 days' })
   }
 
   // --- Model colours for the pace lines (0.7.11) ---
@@ -587,7 +591,7 @@ export const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last
       legend: [...(mx5 ? legendOf(mx5) : [{ name: 'This window', col: ME }]), ...(past.length >= 3 ? [{ name: 'Usual', col: HIST }, { name: `Usual range: middle half of ${past.length} windows, ${range}D`, col: mixV(CARD, HIST, 0.45) }] : []),
         { name: 'Dashed: even pace', col: DIM }],
     }
-    text.push(`5H ${Math.round(pctNow)}% · ${pace.right}`)
+    text.push({ label: '5H pace', lead: `${Math.round(pctNow)}%`, rest: ` · ${pace.right}`, bad: rw.bad })
   }
 
   // --- Estimated weeks: past 7D weeks rebuilt from the daily history ---
@@ -773,7 +777,7 @@ export const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last
         ...(usual7.p50.length ? [{ name: 'Usual', col: HIST }, { name: `Usual range: middle half of ${weeks.length} weeks${nEst ? `, ${nEst} estimated` : ''}`, col: mixV(CARD, HIST, 0.45) }] : showLast ? [{ name: 'Last week', col: HIST }] : []),
         { name: 'Dashed: even pace', col: DIM }],
     }
-    text.push(`7D ${Math.round(pctNow)}% · ${pace7.right}`)
+    text.push({ label: '7D pace', lead: `${Math.round(pctNow)}%`, rest: ` · ${pace7.right}`, bad: rw.bad })
   }
 
   // --- 5H windows: each window's climb, and how much work 1% bought in it ---
@@ -1099,7 +1103,7 @@ export const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last
           ...(med ? [{ name: `Usual ${fmt(med)}`, col: DIM, glyph: '┄' }, { name: 'Normal ±10%', col: mixV(CARD, HIST, 0.5) }] : []),
           { name: 'No use', col: DIM, glyph: '▨' }],
       }
-      text.push(`5H windows: ${right}`)
+      text.push({ label: '5H windows', lead: right, rest: '' })
     }
   }
 
@@ -1159,7 +1163,7 @@ export const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last
         svg: svgDoc(H, out + hv), alt: `Work per 1% of 5H by weekday and ${bh}-hour block against the usual figure of ${bt.ticks} ticks`, right,
         legend: [{ name: 'Smaller limit', col: DOWN }, { name: 'Bigger limit', col: UP }, { name: 'Outline: too little data', col: DIM }],
       }
-      text.push(`Limit by time: ${right}`)
+      text.push({ label: 'Limit by time', lead: right, rest: '' })
     }
   }
 
@@ -1195,7 +1199,8 @@ export const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last
       out += hv
       const label_ = (r: [string, number], i: number) => (rest > 0 && i === rows.length - 1 ? r[0] : shown(r[0]))
       projects = { svg: svgDoc(Math.max(H, 48), out), alt: `Top projects: ${rows.map((r, i) => `${label_(r, i)} ${valTxt(r[1])}`).join(', ')}`, right: `${unit}, ${range} days` }
-      text.push(`Projects: ${rows.slice(0, 3).map((r, i) => `${label_(r, i)} ${valTxt(r[1])}`).join(' · ')}`)
+      const top3 = rows.slice(0, 3).map((r, i) => `${label_(r, i)} ${valTxt(r[1])}`)
+      text.push({ label: 'Projects', lead: top3[0] ?? '', rest: top3.slice(1).map(t => ` · ${t}`).join('') })
     }
   }
 

@@ -5,7 +5,7 @@
 import { expect, test } from 'claude-code/testing'
 import type { Mounted } from 'claude-code/testing'
 import { lookFromScene, lookOf, mixV, paint, setLook, swatchSvg } from '../hooks/look.js'
-import { historyReply, sinceReset } from '../hooks/numbers.js'
+import { dur, historyReply, sinceReset } from '../hooks/numbers.js'
 import { DRILL_ROWS, drillCsv, drillList } from '../hooks/drill.js'
 import { historyView } from '../hooks/history.js'
 import { rowsFor } from '../hooks/typeahead.js'
@@ -36,10 +36,10 @@ const seedState = (on: any, keys: Record<string, [string, unknown]>) =>
 const seed = (on: any, view: unknown, mode = 'full') => seedState(on, { view: ['view-3', view], mode: ['mode-3', mode] })
 // The History pane, drawn on the desktop from `view` at `range` days, with
 // `ledger` in the store and any `more` saved values.
-const openHistory = ($: any, on: any, view: unknown, range = 7, ledger: unknown[] = [], more: Record<string, [string, unknown]> = {}) => {
+const openHistory = ($: any, on: any, view: unknown, range = 7, ledger: unknown[] = [], more: Record<string, [string, unknown]> = {}, surface = 'desktop') => {
   seedState(on, { hist: ['hist-1', view], range: ['range-1', range], ...more })
   on('store.get', (_: unknown, e: any) => ({ value: e?.key === 'ledger' ? ledger : [] }))
-  return $.ui.mount({ plugin: 'manapool', component: 'Pane', requestId: 'manapool-history', surface: 'desktop',
+  return $.ui.mount({ plugin: 'manapool', component: 'Pane', requestId: 'manapool-history', surface,
     props: { title: 'Mana Pool History', isFocused: false, bodyColumns: 60, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} } } as any)
 }
 
@@ -889,7 +889,9 @@ for (const surface of ['desktop', 'terminal'] as const) {
   test(`colour: band words use the theme colours, not hex (${surface})`, async ($, on) => {
     seedState(on, { view: ['view-3', viewOf(88, 30, { check: CHECK, session: SESSION })], look: ['look-1', 'ruby'] })
     const ui = await $.ui.mount(BAND(surface))
-    const texts = ((await ui.findAll({ type: 'Text' } as any)) as any[]).map(t => t.props?.color).filter(Boolean)
+    // A model's ■ key in the terminal's Other models row is the model's own
+    // colour, the same in every theme (as the History pane's), so it is left out.
+    const texts = ((await ui.findAll({ type: 'Text' } as any)) as any[]).filter(t => !String(t.text).startsWith('■')).map(t => t.props?.color).filter(Boolean)
     // the terminal's turn strip keeps the Dark violet and grey (a Text can't follow the mode)
     const hex = texts.filter((c: string) => c.startsWith('#') && !(surface === 'terminal' && /^#(a38df8|736969)$/.test(c)))
     expect(hex).toEqual([])
@@ -1985,4 +1987,90 @@ test('typeahead: the rows join the engine\'s own, only for /manapool', async ($,
   expect(r.suggestions.map((o: any) => o.text)).toEqual(['engine-row', 'resets'])
   const o: any = await ($ as any).prompt.autocomplete({ text: 'hello res', cursor: 9, token: 'res', start: 6 })
   expect(o.suggestions.map((x: any) => x.text)).toEqual(['engine-row'])
+})
+
+// 2026-12-08: the band in a plain terminal.  Pills were coloured brackets
+// around plain words; now the words and brackets take the level colour, bold.
+test('terminal: a pill is its words and brackets in the level colour', async ($, on) => {
+  seed(on, viewOf(12, 30, { session: SESSION }))
+  const ui = await $.ui.mount(BAND('terminal'))
+  const fine = ((await ui.findAll({ type: 'Text' } as any)) as any[]).find(t => t.text === '[Fine]')
+  expect(fine?.props?.color).toBe('success')
+  expect(fine?.props?.weight).toBe('bold')
+  await ui.unmount()
+})
+
+// Claude Code draws its own [-] (hide the band) beside a terminal band, so
+// Mana Pool's Mini and Full are triangles there; the desktop keeps ⊖ and ⊕.
+for (const surface of ['terminal', 'desktop'] as const) {
+  for (const size of ['full', 'mini'] as const) {
+    test(`${surface} ${size}: the size control`, async ($, on) => {
+      seed(on, viewOf(12, 30), size)
+      const ui: any = await $.ui.mount(BAND(surface))
+      const key = size === 'full' ? 'Collapse' : 'Expand'
+      const want = surface === 'terminal' ? (size === 'full' ? '▾' : '▴') : (size === 'full' ? '⊖' : '⊕')
+      expect((await ui.find({ type: 'Button', key } as any))?.props?.label).toBe(want)
+      await ui.unmount()
+    })
+  }
+}
+
+test('terminal: Other models carry a ■ in each model colour', async ($, on) => {
+  seed(on, viewOf(12, 30, { session: SESSION }))
+  const ui = await $.ui.mount(BAND('terminal'))
+  const keys = ((await ui.findAll({ type: 'Text' } as any)) as any[]).filter(t => t.text === '■ ')
+  expect(keys.length).toBeGreaterThan(2)
+  for (const k of keys) expect(String(k.props?.color)).toMatch(/^#[0-9a-f]{6}$/)
+  await ui.unmount()
+})
+
+// The cache clock rounded down, so its last minute read "expires in 0m".
+test('dur: under a minute is <1m, none left is 0m', () => {
+  expect(dur(30e3)).toBe('<1m')
+  expect(dur(1)).toBe('<1m')
+  expect(dur(0)).toBe('0m')
+  expect(dur(-5e3)).toBe('0m')
+  expect(dur(60e3)).toBe('1m')
+  expect(dur(3 * 3600e3 + 5 * 60e3)).toBe('3h 5m')
+})
+
+// The History pane in a terminal: its charts drew nothing there, so it was
+// headings over blank space.  Now each chart's figures are a row of text.
+test('History pane in a terminal: rows, not empty charts', async ($, on) => {
+  const d = new Date(), key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+  const view = viewOf(12, 10, {
+    history: { full: true, days: { [key]: { m: { opus: 100000 }, p: { manapool: 100000 }, h: Array(24).fill(0), r: 0, n: 1 } } },
+  })
+  const ui: any = await openHistory($, on, view, 7, [], {}, 'terminal')
+  expect(await ui.findAll({ type: 'Svg' })).toEqual([])
+  const w = await words(ui)
+  expect(w).toMatch(/7D used/)
+  expect(w).toMatch(/Daily/)
+  expect(w).toMatch(/Projects/)
+  expect(w).toMatch(/manapool/)
+  expect(w).toMatch(/[▁▂▃▄▅▆▇█]/) // Daily's strip
+  expect(w).not.toMatch(/Hours|Re-reading /)
+  // the range and the Sessions menus still work in text
+  expect(await ui.find({ type: 'Button', key: 'range30' } as any)).toBeDefined()
+  expect(await ui.find({ type: 'Select', key: 'dayPick' } as any)).toBeDefined()
+  await ui.unmount()
+})
+
+test('History pane in a terminal, no daily history yet: the pace rows still show', async ($, on) => {
+  const ui: any = await openHistory($, on, viewOf(12, 10), 7, [], {}, 'terminal')
+  const w = await words(ui)
+  expect(w).toMatch(/No history yet/)
+  expect(w).toMatch(/7D used/)
+  await ui.unmount()
+})
+
+test('History pane in a terminal: a picked day lists its sessions', async ($, on) => {
+  const ui: any = await openHistory($, on, drillView(), 7, [], { drill: ['drill-1', { day: TODAY, project: '' }], sess: ['sess-1', sessOf(drillRows())] }, 'terminal')
+  const w = await words(ui)
+  expect(w).toMatch(/3 sessions/)
+  expect(w).toContain('secret-client')
+  expect(await ui.findAll({ type: 'Svg' })).toEqual([])
+  const buttons = ((await ui.findAll({ type: 'Button' })) as any[]).map(b => String(b.props?.label ?? ''))
+  expect(buttons).toContain('Export CSV')
+  await ui.unmount()
 })

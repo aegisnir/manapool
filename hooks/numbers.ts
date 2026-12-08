@@ -60,7 +60,10 @@ export const WALL_MS = 30 * 60 * 1000
 // ---------------------------------------------------------------------------
 export const fmt = (n: number) =>
   n >= 1e9 ? `${(n / 1e9).toFixed(1)}B` : n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : `${Math.round(n)}`
+// Rounds down, so the last minute of a countdown read "0m" and looked stuck:
+// under a minute (but not yet over) is "<1m".  "0m" is kept for none left.
 export const dur = (ms: number) => {
+  if (ms > 0 && ms < 60000) return '<1m'
   const m = Math.max(0, Math.floor(ms / 60000))
   return m >= 1440 ? `${Math.floor(m / 1440)}d ${Math.floor((m % 1440) / 60)}h` : m >= 60 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${m}m`
 }

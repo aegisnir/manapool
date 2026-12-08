@@ -402,7 +402,7 @@ export const register: Register = on => {
             .then(r => r.exitCode === 0 && JSON.parse(r.stdout).claimed === true).catch(() => false)
           if (!won) return
           const resets = clock(Date.parse(w5.resetsAt))
-          const text = rw.leftMs <= 0 ? `5H limit reached (resets ${resets}).` : `5H runs out in ~${dur(rw.leftMs)} at this pace (resets ${resets}).`
+          const text = rw.leftMs <= 0 ? `5H limit reached (resets ${resets}).` : `5H runs out in ${dur(rw.leftMs).startsWith('<') ? '' : '~'}${dur(rw.leftMs)} at this pace (resets ${resets}).`
           io.toast(text)
           const how = await wallNotify(io, text)
           await save(io, 'wall5hHow', { at: now, how }, now)
@@ -917,7 +917,7 @@ export const register: Register = on => {
         ].join('\n'),
       }
     }
-    // The panes' close and the band's ⊖/⊕ as commands, for when a click does
+    // The panes' close and the band's ⊖/⊕ (▾/▴ in a terminal) as commands, for when a click does
     // nothing: some terminals drop mouse input, and a desktop side pane's own
     // close mark has been seen to do nothing.  (From aueibu's fork.)
     // /manapool theme lists the colours; /manapool theme ruby picks one (while
@@ -1105,6 +1105,12 @@ export const register: Register = on => {
     const lab = { size: 'footnote', dimColor: true } as any // grey footnote text: labels and notes
     const spin = (key = 'spin') => (v.refreshing ? <Box flexShrink={0}><Text {...lab}>  </Text>{spinner(key)}</Box> : null)
     const icon = (glyph: string, name: string, onPress: () => void) => <Button key={name} label={glyph} plain dimColor onPress={onPress} />
+    // Mini and Full.  In a terminal Claude Code draws its own [-] right beside
+    // the band (it hides the whole band), and ⊖ next to it read as a second
+    // minus.  There they are triangles, pointing the way the band moves: it
+    // sits on the prompt, so Full grows up (▴) and Mini folds down (▾).
+    const tty = e.surface === 'terminal'
+    const toMini = tty ? '▾' : '⊖', toFull = tty ? '▴' : '⊕'
     const openManual = () => togglePane($, PANE)
     const openHistory = () => togglePane($, HPANE)
     // A cost in the band's unit: % of 5H, or dollars in API-key mode.
@@ -1207,8 +1213,13 @@ export const register: Register = on => {
           `<text x="${wpx / 2}" y="${ty}" text-anchor="middle" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif" font-size="12" fill="${INK}">${esc(p.label)}</text></svg>`
         return <Box key={uid} width={Math.ceil(wpx / 8.8)} flexShrink={0} justifyContent={right ? 'flex-end' : 'flex-start'}><Svg source={src} alt={p.label} width={wpx} height={H} /></Box>
       }
+      // Terminal: the words and brackets in the level colour, bold.  Was
+      // coloured brackets around plain words, which read as no colour at all.
+      // Theme keys, so it follows the person's terminal theme (Dark, Light,
+      // colour-blind).  Bold because green and red on Dark are APCA Lc 48-52,
+      // fine for bold short labels (45) but not for regular text (60).
       const key = LVL_KEY[p.lvl] ?? LVL_KEY[0]
-      return <Text key={uid}><Text color={key}>[</Text>{p.label}<Text color={key}>]</Text></Text>
+      return <Text key={uid} color={key} weight="bold">[{p.label}]</Text>
     }
 
     // MINI: one line.  Bars, the 5H runway when it runs out, the last turn, the worst pill.
@@ -1300,7 +1311,7 @@ export const register: Register = on => {
           <Box alignItems="center" flexShrink={0} columnGap={1}>
             {icon('▤', 'History', openHistory)}
             {icon('ⓘ', 'Manual', openManual)}
-            <Box>{icon('⊕', 'Expand', () => update($, mode, () => 'full'))}</Box>
+            <Box>{icon(toFull, 'Expand', () => update($, mode, () => 'full'))}</Box>
           </Box>
         </Box>
       )
@@ -1396,7 +1407,7 @@ export const register: Register = on => {
           <Box columnGap={1}>
             {icon('▤', 'History', openHistory)}
             {icon('ⓘ', 'Manual', openManual)}
-            <Box>{icon('⊖', 'Collapse', () => update($, mode, () => 'mini'))}</Box>
+            <Box>{icon(toMini, 'Collapse', () => update($, mode, () => 'mini'))}</Box>
           </Box>
         </Box>
 
@@ -1557,7 +1568,14 @@ export const register: Register = on => {
         <Box flexDirection="column">
           <Box>
             {Lab('Other models')}
-            {d.switchRows.map(r => <Box key={r.k} width={COLW} flexShrink={0} paddingRight={1}><Text size="footnote">{cap(r.k)}</Text></Box>)}
+            {/* Terminal: a ■ in the model's colour before its name (the History
+                pane's colours; the name stays main text, as model colours are
+                too faint for words on one of Dark or Light). */}
+            {d.switchRows.map(r => (
+              <Box key={r.k} width={COLW} flexShrink={0} paddingRight={1}>
+                <Text size="footnote" wrap="truncate">{tty ? <Text color={darkOf(MODEL_COL[r.k] ?? MODEL_COL.other!)}>■ </Text> : null}{cap(r.k)}</Text>
+              </Box>
+            ))}
           </Box>
           {([['now', 'switch now'], ['handoff', 'hand off']] as const).map(([path, name]) => (
             <Box key={path}>
@@ -1600,7 +1618,10 @@ export const register: Register = on => {
   // The History pane: charts of past use (see historyView).
   on('ui.render', { component: 'Pane', requestId: HPANE }, async ($, e) => {
     started = true
-    const { Box, Text, Button, Select, Svg, Client } = $.ui.resolve(e) as any
+    const { Box, Text, Button, Select, Svg: SvgEl, Client } = $.ui.resolve(e) as any
+    // The terminal's table has an Svg that draws nothing there (as in the
+    // band), so treat the terminal as having none: it gets the numbers as rows.
+    const Svg = e.surface === 'terminal' ? undefined : SvgEl
     const theme = await themeNow($)
     setLook(theme.look)
     // Reads histAtom, not `view` or `lastReply`: see histAtom for why.
@@ -1690,7 +1711,7 @@ export const register: Register = on => {
         {fits.has(c) ? <Svg source={c.svg} alt={c.alt} isInteractive {...dims(c.svg)} />
           : <Text size="footnote" dimColor>Too much to draw at this range</Text>}
         {fits.has(c) ? legend(c.legend) : null}
-        {below}
+        {below ? <Box marginTop={1}>{below}</Box> : null}
       </Box>
     ) : null
 
@@ -1734,7 +1755,7 @@ export const register: Register = on => {
     const projMenu = [{ value: '-', label: 'Choose a Project' }, ...projOpts().map(p => ({ value: p, label: name(p) }))]
     const pickers = {
       day: (
-        <Box key="dayPick" marginTop={1}>
+        <Box key="dayPick">
           <Select key="dayPick" label="Sessions" value="-"
             options={dayMenu}
             onSelect={(val: string) => (val === '-' ? undefined
@@ -1742,7 +1763,7 @@ export const register: Register = on => {
         </Box>
       ),
       project: (
-        <Box key="projPick" marginTop={1}>
+        <Box key="projPick">
           <Select key="projPick" label="Sessions" value="-"
             options={projMenu}
             onSelect={(val: string) => (val === '-' ? undefined : openDrill($, { day: '', project: val }))} />
@@ -1816,6 +1837,8 @@ export const register: Register = on => {
           {proj ? null : cell('p', null, c.proj, false, dim)}
           <Box key="m" width={9} flexShrink={0} alignItems="center">
             {c.col && Svg ? <Svg source={swatchSvg(c.col)} alt="" width={11} height={13} /> : null}
+            {/* Terminal: the same key as a ■ in the model's Dark colour. */}
+            {c.col && !Svg ? <Text size="footnote" color={darkOf(c.col)}>■ </Text> : null}
             <Text size="footnote" dimColor={dim}>{c.col && Svg ? ' ' : ''}{c.model}</Text>
           </Box>
           {cell('t', 5, c.turns, true, dim)}
@@ -1876,33 +1899,82 @@ export const register: Register = on => {
       )
     })()
 
+    // The header: title, then the switches and the range.
+    const header = (
+      <Box justifyContent="space-between" alignItems="center">
+        <Text weight="semibold">History</Text>
+        <Box columnGap={2} alignItems="center" flexWrap="wrap" justifyContent="flex-end">
+          <Box columnGap={1} alignItems="center">
+            {lookPick}
+            {syncButton}
+            {namesButton}
+          </Box>
+          <Box columnGap={1}>{([7, 30, 90] as HistRange[]).map(pick)}</Box>
+        </Box>
+      </Box>
+    )
     if (!Svg) {
-      // A surface without vector drawing (the terminal): the key numbers as
-      // text, and the drill-down's pickers and list.
+      // A surface without vector drawing (the terminal).  The charts drew
+      // nothing there, so the pane was headings over blank space.  Instead:
+      // each chart's key figures as one row (historyView's `text`), under a
+      // grey label column like the band's, and Daily as a strip of blocks.
+      // Hours and Re-reading have no row form and are left out; the
+      // drill-down (Sessions menus, list, Export CSV) is text already.
       if (drillView) return drillView
+      const LW = 14 // label column, in cells (the band's LABW)
+      const width = cols > 0 ? cols : 80
+      const Row = (label: string, body: any, k = label) => (
+        <Box key={k}>
+          <Box width={LW} flexShrink={0}><Text size="footnote" dimColor>{label}</Text></Box>
+          <Box flexShrink={1} minWidth={0}>{body}</Box>
+        </Box>
+      )
+      // One block per day of the range, newest on the right, as many as fit;
+      // a day with no work is the lowest block, dimmed.
+      const days = Object.values(hv.dayWork).slice(-Math.max(7, width - LW - 2))
+      const top = Math.max(...days, 1e-9)
+      const BL = '▁▂▃▄▅▆▇█'
+      const strip = (
+        <Text size="footnote" color={darkOf(ME)}>
+          {days.map((u, i) => <Text key={i} dimColor={u <= 0}>{BL[u <= 0 ? 0 : Math.min(7, Math.floor((u / top) * 7.99))]}</Text>)}
+        </Text>
+      )
+      const rows = hv.text.map(r => {
+        const body = r.label === 'Daily' && days.length + 2 + r.rest.length > width - LW
+          // Too long for one row: the strip, then the last 7 days under it.
+          ? <Box flexDirection="column">{strip}<Text size="footnote" dimColor wrap="truncate">{r.rest}</Text></Box>
+          : (
+            <Text size="footnote" wrap="truncate">
+              {r.label === 'Daily' ? <Text>{strip}<Text>  </Text></Text> : null}
+              <Text>{r.lead}</Text>
+              <Text color={r.bad ? 'error' : undefined} dimColor={!r.bad}>{r.rest}</Text>
+            </Text>
+          )
+        return [
+          Row(r.label, body),
+          r.label === 'Daily' ? <Box key="dayRow" marginLeft={LW}>{pickers.day}</Box> : null,
+          r.label === 'Projects' ? <Box key="projRow" marginLeft={LW}>{pickers.project}</Box> : null,
+        ]
+      })
       return (
         <Box flexDirection="column">
-          <Text weight="semibold">History · {range}D</Text>
-          {hv.text.map((l, i) => <Text key={i} size="footnote">{l}</Text>)}
-          {hv.ok ? pickers.day : null}
-          {hv.projOrder.length ? pickers.project : null}
+          {header}
+          <Box marginTop={1} flexDirection="column">
+            {/* With no daily history yet, the rows that need none (7D used,
+                5H and 7D pace) still show, as the desktop's tiles and paces do. */}
+            {rows}
+            {!hv.ok ? <Text size="footnote" dimColor>No history yet.</Text> : null}
+          </Box>
+          <Box marginTop={1}>
+            <Text size="footnote" dimColor>{hv.full ? 'Estimates.' : 'Filling in older days…'}  Claude Code on this computer only.</Text>
+          </Box>
         </Box>
       )
     }
     if (drillView) return drillView
     return (
       <Box flexDirection="column">
-        <Box justifyContent="space-between" alignItems="center">
-          <Text weight="semibold">History</Text>
-          <Box columnGap={2} alignItems="center" flexWrap="wrap" justifyContent="flex-end">
-            <Box columnGap={1} alignItems="center">
-              {lookPick}
-              {syncButton}
-              {namesButton}
-            </Box>
-            <Box columnGap={1}>{([7, 30, 90] as HistRange[]).map(pick)}</Box>
-          </Box>
-        </Box>
+        {header}
         {hv.tiles ? <Box marginTop={1}><Svg source={hv.tiles.svg} alt={hv.tiles.alt} {...dims(hv.tiles.svg)} /></Box> : null}
         {!hv.ok ? <Text size="footnote" dimColor>No history yet.</Text> : null}
         {section('Daily', hv.daily, pickers.day)}
