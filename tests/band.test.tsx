@@ -1081,6 +1081,34 @@ test('/manapool names hide and show set Hide Names', async ($, on) => {
   expect(String(r?.text)).toMatch(/^No option "maybe"/)
 })
 
+// The app refuses the whole pane over a Select with more than 64 options.  At
+// 90D with work every day (and 80 projects) the menus keep 64, and an old day
+// or small project already picked stays in them.
+const busy90 = () => {
+  const days: Record<string, unknown> = {}, rows: any[] = []
+  for (let d = 0; d < 90; d++) {
+    const k = dayKeyOf(NOW - d * 86400e3), p = `proj-${d % 80}`
+    days[k] = { m: { opus: 1000 - d * 10 }, p: { [p]: 1000 - d * 10 }, h: Array(24).fill(0), r: 0, n: 1 }
+    rows.push([`s-${d}`, k, p, t0 - d * 86400, t0 - d * 86400 + 60, 1, 1, { opus: 1000 - d * 10 }, 0])
+  }
+  return { view: { ...drillView(), history: { full: true, days } }, rows }
+}
+const oldDay = dayKeyOf(NOW - 85 * 86400e3)
+for (const drill of [null, { day: oldDay, project: 'proj-79' }]) {
+  test(`Drill-down at 90D${drill ? ', an old day picked' : ''}: every menu stays within 64 options`, async ($, on) => {
+    const { view, rows } = busy90()
+    const ui = await openHistory($, on, view, 90, [], { ...(drill ? { drill: ['drill-1', drill] } : {}), sess: ['sess-1', sessOf(rows, 90)] })
+    const sels = (await ui.findAll({ type: 'Select' })) as any[]
+    for (const s of sels) expect((s.props?.options ?? s.options).length).toBeLessThanOrEqual(64)
+    if (drill) {
+      const vals = sels.map(s => (s.props?.options ?? s.options).map((o: any) => o.value))
+      expect(vals.some(v => v.includes(oldDay))).toBe(true)
+      expect(vals.some(v => v.includes('proj-79'))).toBe(true)
+    }
+    await ui.unmount()
+  })
+}
+
 test('Drill-down: a picked project the range no longer holds shows all projects', async ($, on) => {
   const ui = await openHistory($, on, drillView(), 7, [], {
     drill: ['drill-1', { day: '', project: 'gone-at-7d' }], sess: ['sess-1', sessOf(drillRows())], hideNames: ['names-1', true] })

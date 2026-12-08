@@ -1443,20 +1443,6 @@ export const register: Register = on => {
         ))}
       </Box>
     ) : null
-    // The app refuses the whole pane (draws nothing) once all its charts
-    // together pass 262,144 characters (256 KiB), or one passes 131,072.
-    // Charts are counted top to bottom; one that would pass either limit is
-    // left out with a note, so the rest still draw (0.7.19).  A margin is kept
-    // for the text around the charts: 255,000 is the most seen to draw
-    // (0.7.14 at 30D drew at 254,712; 0.7.17 at 262,729 drew nothing).
-    const PANE_MAX = 255000, SVG_MAX = 131072
-    let used = 0
-    const fits = new Set<{ svg: string }>()
-    for (const c of [hv.tiles, hv.daily, hv.pace, hv.pace7, hv.windows, hv.byTime, hv.projects, hv.hours, hv.reread]) {
-      // A chart's legend keys are SVGs too (about 200 characters each), so they count.
-      const keys = (c as Chart | null)?.legend?.reduce((n, it) => n + swatchSvg(it.col, it.glyph).length, 0) ?? 0
-      if (c && c.svg.length < SVG_MAX && used + c.svg.length + keys < PANE_MAX) { fits.add(c); used += c.svg.length + keys }
-    }
     // A chart's card, with its title and unit above it and, for Daily and
     // Projects, the drill-down's picker under it.
     const section = (title: string, c: Chart | null, below: any = null) => c ? (
@@ -1485,25 +1471,53 @@ export const register: Register = on => {
     const projAll = [...hv.projOrder, ...[...new Set(rows.filter(r => keys.includes(r[1])).map(r => r[2]))].filter(p => !hv.projOrder.includes(p)).sort()]
     const name = (p: string) => (hide ? `Project ${projAll.indexOf(p) + 1}` : p)
     const scale: DrillScale = { keys, per7: hv.per7, weight: m => hv.weights[m] ?? 1, dayWork: hv.dayWork, name }
-    const dayOpts = (all: string) => [
+    // The app refuses the whole pane over a Select with more than 64 options
+    // (90D has up to 90 days), so each menu keeps its first entry and the 63
+    // newest days or biggest projects.  The current pick always stays in.
+    // shortcut: older days at 90D are only in the "All 90 days" list and the
+    // export; group them by week or month if picking them matters.
+    const MENU_MAX = 63
+    const capped = (list: string[], keep: string) =>
+      list.length <= MENU_MAX ? list
+        : keep && list.indexOf(keep) >= MENU_MAX ? [...list.slice(0, MENU_MAX - 1), keep] : list.slice(0, MENU_MAX)
+    const dayOpts = (all: string, keep = '') => [
       all,
-      ...keys.filter(k => (hv.dayWork[k] ?? 0) > 0 || rows.some(r => r[1] === k)).reverse(),
+      ...capped(keys.filter(k => (hv.dayWork[k] ?? 0) > 0 || rows.some(r => r[1] === k)).reverse(), keep),
     ]
+    const projOpts = (keep = '') => capped(projAll, keep)
+    const dayMenu = dayOpts('-').map(k => ({ value: k, label: k === '-' ? 'Choose a Day' : dayKey(k) }))
+    const projMenu = [{ value: '-', label: 'Choose a Project' }, ...projOpts().map(p => ({ value: p, label: name(p) }))]
     const pickers = {
       day: (
         <Box key="dayPick" marginTop={1}>
           <Select key="dayPick" label="Sessions" value="-"
-            options={dayOpts('-').map(k => ({ value: k, label: k === '-' ? 'Choose a Day' : dayKey(k) }))}
+            options={dayMenu}
             onSelect={(val: string) => (val === '-' ? undefined : openDrill($, { day: val, project: '' }))} />
         </Box>
       ),
       project: (
         <Box key="projPick" marginTop={1}>
           <Select key="projPick" label="Sessions" value="-"
-            options={[{ value: '-', label: 'Choose a Project' }, ...projAll.map(p => ({ value: p, label: name(p) }))]}
+            options={projMenu}
             onSelect={(val: string) => (val === '-' ? undefined : openDrill($, { day: '', project: val }))} />
         </Box>
       ),
+    }
+    // The app refuses the whole pane (draws nothing) once all its charts
+    // together pass 262,144 characters (256 KiB), or one passes 131,072.
+    // Charts are counted top to bottom; one that would pass either limit is
+    // left out with a note, so the rest still draw (0.7.19).  A margin is kept
+    // for the text around the charts: 255,000 is the most seen to draw
+    // (0.7.14 at 30D drew at 254,712; 0.7.17 at 262,729 drew nothing).
+    // The Sessions menus (up to 64 entries each) and the header switches came
+    // after that margin was set, so they count against it too.
+    const PANE_MAX = 255000, SVG_MAX = 131072
+    let used = JSON.stringify([dayMenu, projMenu]).length + 2 * switchSvg(true, SWITCH_ON[theme.look]).length
+    const fits = new Set<{ svg: string }>()
+    for (const c of [hv.tiles, hv.daily, hv.pace, hv.pace7, hv.windows, hv.byTime, hv.projects, hv.hours, hv.reread]) {
+      // A chart's legend keys are SVGs too (about 200 characters each), so they count.
+      const keys = (c as Chart | null)?.legend?.reduce((n, it) => n + swatchSvg(it.col, it.glyph).length, 0) ?? 0
+      if (c && c.svg.length < SVG_MAX && used + c.svg.length + keys < PANE_MAX) { fits.add(c); used += c.svg.length + keys }
     }
     const drillView = (() => {
       if (!drill) return null
@@ -1574,10 +1588,10 @@ export const register: Register = on => {
           </Box>
           <Box marginTop={1} columnGap={1} flexWrap="wrap" alignItems="center">
             <Select key="drillDay" label="Day" value={drill.day || '*'}
-              options={dayOpts('*').map(k => ({ value: k, label: k === '*' ? `All ${range} days` : dayKey(k) }))}
+              options={dayOpts('*', drill.day).map(k => ({ value: k, label: k === '*' ? `All ${range} days` : dayKey(k) }))}
               onSelect={(val: string) => openDrill($, { day: val === '*' ? '' : val, project: proj })} />
             <Select key="drillProject" label="Project" value={proj || '*'}
-              options={[{ value: '*', label: 'All' }, ...projAll.map(p => ({ value: p, label: name(p) }))]}
+              options={[{ value: '*', label: 'All' }, ...projOpts(proj).map(p => ({ value: p, label: name(p) }))]}
               onSelect={(val: string) => openDrill($, { day: drill.day, project: val === '*' ? '' : val })} />
             {n ? <Button key="export" label="Export CSV" onPress={exportIt} /> : null}
           </Box>
