@@ -583,7 +583,8 @@ export const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last
   //     local and placed with the local calendar (a 23- or 25-hour day lands
   //     right; the repeated fall-back hour is one bucket, at most an hour off).
   //   - Left out: a week before the second history day (the first may be
-  //     partly covered), one with a measured week's place, one older than a
+  //     partly covered), one with a measured week's place (any week with
+  //     readings, however late they start: see the gap fill in 7D pace), one older than a
   //     7D reset off this week's 7-day grid (the reset time moved), and one
   //     ending under EST_FLOOR% (idle, or spent in claude.ai: history only sees
   //     elsewhere once meter readings exist) or over EST_CAP% (a bigger plan
@@ -591,9 +592,13 @@ export const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last
   // Old work is shown at today's limit and weights: how far that week's work
   // would push today's meter.
   const EST_UNTIL = 4, EST_MIN = 10, EST_FLOOR = 5, EST_CAP = 110
-  const estWeeks = (ra7: string, full: [string, Sample[]][], startOf: (ra: string) => number, DAY: number): ((dd: number) => number)[] => {
-    const need = EST_UNTIL - full.length, keys = Object.keys(D).sort()
-    if (need <= 0 || !keys.length) return []
+  // The daily history as work per hour: work(a, b) is the work of the hours
+  // whose middle falls in (a, b], in epoch seconds.  covered: the first
+  // moment the history fully covers (the day after its first day, which may
+  // be partly covered).  Shared by estimated weeks and the gap fill in 7D pace.
+  const hourly = (() => {
+    const keys = Object.keys(D).sort()
+    if (!keys.length) return null
     // every history hour as [its middle, work], in time order, with a running total
     const hrs: [number, number][] = []
     for (const k of keys) {
@@ -613,15 +618,19 @@ export const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last
       while (lo < hi) { const m = (lo + hi) >> 1; if (hrs[m]![0] <= t) lo = m + 1; else hi = m }
       return lo ? run[lo - 1]! : 0
     }
-    const work = (a: number, b: number) => upTo(b) - upTo(a)
     const [y0, m0, d0] = keys[0]!.split('-').map(Number) as [number, number, number]
-    const covered = new Date(y0, m0 - 1, d0 + 1).getTime() / 1000
+    return { work: (a: number, b: number) => upTo(b) - upTo(a), covered: new Date(y0, m0 - 1, d0 + 1).getTime() / 1000 }
+  })()
+  const estWeeks = (ra7: string, seen: [string, Sample[]][], startOf: (ra: string) => number, DAY: number): ((dd: number) => number)[] => {
+    const need = EST_UNTIL - seen.length
+    if (need <= 0 || !hourly) return []
+    const { work, covered } = hourly
     // work per 1%: the top reading of a week counts its work from the week's start
     const rateOf = (wst: number, ss: Sample[]) => {
       const tp = ss.reduce((m, s) => (s.pct > m.pct ? s : m), ss[0]!)
       return tp.pct >= EST_MIN && wst >= covered ? work(wst, tp.at) / tp.pct : 0
     }
-    const rates = full.map(([ra, ss]) => rateOf(startOf(ra), ss)).filter(r => r > 0)
+    const rates = seen.map(([ra, ss]) => rateOf(startOf(ra), ss)).filter(r => r > 0)
     const cur = byWindow('seven_day').get(ra7) ?? []
     const per1 = rates.length ? median(rates) : cur.length ? rateOf(startOf(ra7), cur) : 0
     if (!(per1 > 0)) return []
@@ -630,7 +639,7 @@ export const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last
     const off = v.samples.filter(s => s.kind === 'seven_day' && s.resetsAt).map(s => Date.parse(s.resetsAt!) / 1000)
       .filter(t => { const r = (((end0 - t) % WK) + WK) % WK; return Math.min(r, WK - r) > 3600 })
     const since = Math.max(covered, ...off)
-    const taken = new Set(full.map(([ra]) => Math.round(Date.parse(ra) / 1000 / 3600)))
+    const taken = new Set(seen.map(([ra]) => Math.round(Date.parse(ra) / 1000 / 3600)))
     const out: ((dd: number) => number)[] = []
     for (let k = 1; k <= 14 && out.length < need; k++) {
       const end = end0 - k * WK, wst = end - WK
@@ -657,11 +666,21 @@ export const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last
     const byWin = byWindow('seven_day')
     const startOf = (ra: string) => Date.parse(ra) / 1000 - SPAN.seven_day
     const at = (ss: Sample[], st: number, dd: number) => ss.reduce((p, s) => (s.at <= st + dd * DAY ? Math.max(p, s.pct) : p), 0)
-    // a past week counts only if its readings start within its first 12 hours:
-    // one picked up mid-week would read 0% for the days before
     const past = [...byWin.entries()].filter(([ra, ss]) => ra !== w7.resetsAt && Date.parse(ra) <= now && ss.length >= 2)
       .sort((a, b) => Date.parse(a[0]) - Date.parse(b[0])).slice(-12)
-    const full = past.filter(([ra, ss]) => Math.min(...ss.map(s => s.at)) - startOf(ra) <= DAY / 2)
+    // Every past week with readings counts as measured, however late its
+    // first reading (until 2026-12 only those read in their first 12 hours
+    // did).  Before the first reading nothing was seen, so the days before it
+    // are filled: shaped like the history's work in that stretch and scaled to
+    // land on the first reading, or a straight line from 0% when the history
+    // has no work there (use elsewhere) or doesn't cover it.  A first reading
+    // of 0% leaves nothing to fill; from it on, the readings rule.
+    const measured = ([ra, ss]: [string, Sample[]]) => {
+      const wst = startOf(ra), first = ss.reduce((m, s) => (s.at < m.at ? s : m), ss[0]!)
+      const gap = (first.at - wst) / DAY, gw = hourly && wst >= hourly.covered ? hourly.work(wst, first.at) : 0
+      return (dd: number) => dd >= gap || first.pct <= 0 ? at(ss, wst, dd)
+        : first.pct * (gw > 0 ? hourly!.work(wst, wst + dd * DAY) / gw : dd / gap)
+    }
     const grid = Array.from({ length: 29 }, (_, i) => i / 4) // every 6 hours
     let out = pctGrid(x0, sy)
     const st = startOf(w7.resetsAt)
@@ -669,8 +688,8 @@ export const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last
     const pctNow = d.est(w7)
     // Each past week as its % at a given day into it: measured weeks from
     // their readings, then estimated ones, newest first.
-    const est = estWeeks(w7.resetsAt, full, startOf, DAY)
-    const weeks: ((dd: number) => number)[] = [...full.map(([ra, ss]) => (dd: number) => at(ss, startOf(ra), dd)), ...est]
+    const est = estWeeks(w7.resetsAt, past, startOf, DAY)
+    const weeks: ((dd: number) => number)[] = [...past.map(measured), ...est]
     const nEst = est.length, tl = nEst ? '~' : ''
     const band7 = weeks.length >= 3 ? usualBand(grid, grid.map(dd => weeks.map(f => f(dd))), sx, sy) : null
     const usual7 = band7?.u ?? NO_USUAL

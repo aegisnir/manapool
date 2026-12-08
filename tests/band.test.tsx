@@ -249,7 +249,8 @@ test('History: a Fable day shows at its weighed share of 7D', async ($, on) => {
 // started 4 days ago and reads 20%; every day did 1,000,000 units at noon.
 // So 1% of 7D holds 200,000 units (4 noons / 20) and every past week comes to
 // 35%.  ds: how many days of history; work(i): the work i days ago.
-const est7 = (ds: number, opts: { pct?: number; measured?: number; work?: (i: number) => number } = {}) => {
+// late: the measured weeks' first reading comes this many days in, at 15%.
+const est7 = (ds: number, opts: { pct?: number; measured?: number; work?: (i: number) => number; late?: number } = {}) => {
   const ra7 = iso(NOW + 3 * 86400e3), pct = opts.pct ?? 20, pad = (n: number) => String(n).padStart(2, '0')
   const days: Record<string, unknown> = {}
   for (let i = 0; i <= ds; i++) {
@@ -261,7 +262,8 @@ const est7 = (ds: number, opts: { pct?: number; measured?: number; work?: (i: nu
   const samples: any[] = [{ at: NOW / 1000 - 1, kind: 'seven_day', pct, resetsAt: ra7 }]
   for (let k = 1; k <= (opts.measured ?? 0); k++) {
     const end = (NOW + 3 * 86400e3 - k * 7 * 86400e3) / 1000, ra = iso(end * 1000)
-    samples.push({ at: end - 7 * 86400 + 3600, kind: 'seven_day', pct: 1, resetsAt: ra }, { at: end - 3600, kind: 'seven_day', pct: 35, resetsAt: ra })
+    const first = opts.late ? { at: end - 7 * 86400 + opts.late * 86400, pct: 15 } : { at: end - 7 * 86400 + 3600, pct: 1 }
+    samples.push({ ...first, kind: 'seven_day', resetsAt: ra }, { at: end - 3600, kind: 'seven_day', pct: 35, resetsAt: ra })
   }
   return viewOf(12, pct, { wins: [{ kind: 'seven_day', pct, resetsAt: ra7, tokens: tok }], samples, history: { full: true, days } })
 }
@@ -299,6 +301,26 @@ test('7D pace: no estimates while this week is under 10% and none has finished',
   expect(all).not.toContain('Usual range')
   await ui.unmount()
 })
+
+// A week first read late (day 5, already at 15%) still counts as measured.
+// The days before its first reading are filled: shaped like the history's
+// work and scaled to land on 15% (4 of 5 noons by now: 12%), or a straight
+// line when there is no history (4/5 of 15%: also 12%).  Before 2026-12 such
+// weeks were dropped, so there was no usual range at all.
+const LATE_CASES: [string, () => any][] = [
+  ['late first readings: the gap is filled from history', () => est7(40, { measured: 4, late: 5 })],
+  ['late first readings, no history: a straight line', () => est7(-1, { measured: 4, late: 5 })],
+]
+for (const [name, view] of LATE_CASES) {
+  test(`7D pace, ${name}`, async ($, on) => {
+    const ui = await openHistory($, on, view())
+    const all = await histText(ui)
+    expect(all).toContain('Usual range: middle half of 4 weeks')
+    expect(all).not.toContain('estimated')
+    expect(all).toContain('Usual 12% by now')
+    await ui.unmount()
+  })
+}
 
 // Estimates need whole weeks of history (the first day may be partly
 // covered), and skip a week that did almost nothing.
