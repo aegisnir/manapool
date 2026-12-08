@@ -53,6 +53,9 @@ export const TREE: Word[] = [
     ...LOOK_NAMES.map(n => ({ word: n, desc: LOOKS[n][0] })),
     { word: 'sync', desc: 'Sync with Runenir', next: [{ words: [{ word: 'on', desc: 'Sync on' }, { word: 'off', desc: 'Sync off' }] }] },
   ] }] },
+  { word: 'names', desc: 'Project names in History', next: [{ words: [
+    { word: 'hide', desc: 'Project 1, 2…' }, { word: 'show', desc: 'Real names' },
+  ] }] },
   { word: 'mini', desc: 'Band size: Mini' },
   { word: 'full', desc: 'Band size: Full' },
   { word: 'export', desc: 'Ledger as CSV' },

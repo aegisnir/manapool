@@ -25,6 +25,10 @@ Called by the mod (hooks/register.tsx) with:
   scan.py --export=<csv path>   with the same stdin: writes the ledger as CSV
   scan.py --share=<json path>   stdin {"ledger": [...], "meta": {...}}: writes the
          file /manapool share makes, built field by field from an allowlist
+  scan.py --sessions            stdin {"from": "YYYY-MM-DD", "to": "YYYY-MM-DD"}: one row
+         per session per local day in that span (the History drill-down)
+  scan.py --csv=<csv path>      stdin {"header": [...], "rows": [[...], ...]}: writes
+         those rows as CSV (the drill-down's export)
 
 Prints one JSON object (see the bottom of this file for its fields).
 
@@ -96,6 +100,8 @@ starts, session_id, since5h, now, busy, export = [], "", 0.0, 0.0, False, ""
 backfill = False  # --backfill: build the daily history from every transcript once (slow; run in the background)
 claim = ""  # --claim=<name>|<value>: claim a once-only alert across sessions (see below)
 share = ""  # --share=<path>: write the file /manapool share makes (see below)
+sessions_mode = False  # --sessions: list sessions by day for the History drill-down (see below)
+csv_out = ""  # --csv=<path>: write the rows the mod hands in as a CSV (the drill-down's export)
 cur_model, data_dir, readings = "", "", []
 # Claude Code's own folder: ~/.claude, or wherever CLAUDE_CONFIG_DIR points.
 CONFIG = os.path.expanduser(os.environ.get("CLAUDE_CONFIG_DIR") or "~/.claude")
@@ -128,6 +134,10 @@ for a in sys.argv[1:]:
         export = os.path.normpath(os.path.expanduser(a.split("=", 1)[1]))
     elif a.startswith("--share="):
         share = os.path.normpath(os.path.expanduser(a.split("=", 1)[1]))
+    elif a == "--sessions":
+        sessions_mode = True
+    elif a.startswith("--csv="):
+        csv_out = os.path.normpath(os.path.expanduser(a.split("=", 1)[1]))
     else:
         starts.append(float(a))
 if not now:
@@ -389,6 +399,35 @@ if export:
                 r.get("weights", "list"), et(r.get("at", 0)) if r.get("at") else "",
             ])
     print(json.dumps({"exported": export, "rows": len(ledger)}))
+    sys.exit(0)
+
+
+# ---------------------------------------------------------------------------
+# Rows to CSV (the History drill-down's Export).  The mod builds the rows (it
+# knows the weights, the range and whether project names are hidden); this
+# only writes them.  A cell that starts with = + - @ (or a tab or carriage
+# return) gets a ' in front: a spreadsheet would otherwise run it as a
+# formula, and a project folder can be named anything.
+# ---------------------------------------------------------------------------
+def safe_cell(v):
+    if isinstance(v, bool) or v is None:
+        return "" if v is None else str(v)
+    if isinstance(v, (int, float)):
+        return v
+    v = str(v)
+    return "'" + v if v[:1] in ("=", "+", "-", "@", "\t", "\r") else v
+
+
+if csv_out:
+    head = given.get("header") if isinstance(given.get("header"), list) else []
+    body = [r for r in (given.get("rows") or []) if isinstance(r, list)]
+    os.makedirs(os.path.dirname(csv_out), exist_ok=True)
+    with open(csv_out, "w", newline="", encoding="utf-8") as f:
+        wr = csv.writer(f)
+        wr.writerow([safe_cell(h) for h in head])
+        for r in body:
+            wr.writerow([safe_cell(x) for x in r])
+    print(json.dumps({"exported": csv_out, "rows": len(body)}))
     sys.exit(0)
 
 
@@ -864,6 +903,126 @@ if backfill:
         except OSError:
             pass
     print(json.dumps({"backfill": len(seen), "days": len(days)}))
+    sys.exit(0)
+
+
+# ---------------------------------------------------------------------------
+# Sessions (the History pane's drill-down).  Run when the pane asks, never
+# kept: one row per session per local day between "from" and "to" (stdin),
+# read from the transcripts that are still there.  Claude Code deletes old
+# transcripts, so days before that have totals in history.json but no rows.
+# The rows use history.json's own rules, so a day's rows add up to its day:
+#   - list prices (the mod weighs them as it weighs the days)
+#   - a reply logged more than once counts once, with its newest copy's
+#     tokens.  A forked or resumed session's transcript repeats its parent's
+#     replies; each goes to the session that started first (ties: the lower
+#     id), so it is never counted in both.
+#   - a subagent's log (<session>/subagents/*.jsonl) counts in its session
+#   - a session that runs past midnight is split: one row per day
+# A row: [session id, day, project, first call, last call (epoch s), calls,
+#         turns (your own messages that day), {model: list units}, re-reading]
+# Numbers, times, ids and folder names, never conversation text.
+# ---------------------------------------------------------------------------
+DAY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def sid_of(path):
+    """A transcript's session id: its file name, or for a subagent's log the
+    session folder it sits in."""
+    parts = os.path.normpath(path).split(os.sep)
+    if len(parts) >= 3 and parts[-2] == "subagents":
+        return parts[-3]
+    return os.path.splitext(parts[-1])[0]
+
+
+if sessions_mode:
+    d_from, d_to = str(given.get("from") or ""), str(given.get("to") or "")
+    if not (DAY_RE.match(d_from) and DAY_RE.match(d_to)) or d_from > d_to:
+        print(json.dumps({"error": "from and to must be days, YYYY-MM-DD, from first"}))
+        sys.exit(0)
+    # Local midnights (naive datetimes are local time; a day with a
+    # daylight-saving change is 23 or 25 hours long, so step the date).
+    t_from = datetime.strptime(d_from, "%Y-%m-%d").timestamp()
+    t_to = (datetime.strptime(d_to, "%Y-%m-%d") + timedelta(days=1)).timestamp()
+    # The normal scan's cache, read only: a file it has read in full is not
+    # opened again.  Anything else is read here, start to end.
+    cache_ = {}
+    if CACHE_FILE:
+        try:
+            with open(CACHE_FILE) as f:
+                got_ = json.load(f)
+            if got_.get("v") == CACHE_V:
+                cache_ = got_.get("files") or {}
+        except Exception:
+            cache_ = {}
+    logs = []  # (session id, is a subagent's log, its records)
+    for path in glob.glob(os.path.join(ROOT, "**", "*.jsonl"), recursive=True):
+        try:
+            st_ = os.stat(path)
+        except OSError:
+            continue
+        if st_.st_mtime < t_from:
+            continue  # untouched since before the span: none of its replies are in it
+        e = cache_.get(path)
+        if not (e and e.get("size") == st_.st_size and e.get("mtime") == st_.st_mtime and e.get("off") == st_.st_size):
+            try:
+                with open(path, "rb") as fh:
+                    e = parse(fh.read().decode("utf-8", errors="ignore").splitlines())
+            except OSError:
+                continue
+        logs.append((sid_of(path), os.sep + "subagents" + os.sep in path, e))
+    # When each session started: its earliest reply or message, any log.
+    began = {}
+    for sid, _sub, e in logs:
+        times = [c[0] for c in e.get("calls", []) if c[0]] + [t for t in e.get("prompts", []) if t]
+        if times:
+            began[sid] = min(began.get(sid, math.inf), min(times))
+    first_of = lambda a, b: min((began.get(a, math.inf), a), (began.get(b, math.inf), b))[1]
+    # The session's project: the folder its own log ran in (a subagent's if
+    # that is all there is).
+    proj_s = {}
+    for sid, sub, e in sorted(logs, key=lambda x: x[1]):  # own logs first
+        if sid not in proj_s and e.get("cwd"):
+            proj_s[sid] = proj_of(e["cwd"])
+    seen_c = {}
+    for sid, _sub, e in logs:
+        for t, model, i, o, w_, w5, r, side, stop, key, fast in e.get("calls", []):
+            if not t or t < t_from or t >= t_to or not key_of(model):
+                continue  # outside the span, or unpriced (left out everywhere)
+            prev = seen_c.get(key)
+            owner = sid if prev is None else first_of(sid, prev["sid"])
+            if prev is None or t >= prev["t"]:
+                seen_c[key] = {"t": t, "k": key_of(model), "v": ver_of(model), "model": model, "i": i, "o": o, "w": w_,
+                               "w5": min(w5, w_), "r": r, "p": i + w_ + r, "fast": bool(fast), "sid": owner}
+            else:
+                prev["sid"] = owner
+    rows_ = {}
+    for c in seen_c.values():
+        k, _hr = day_of(c["t"])
+        row = rows_.setdefault((c["sid"], k), {"t0": c["t"], "t1": c["t"], "n": 0, "turns": 0, "m": {}, "r": 0.0})
+        pr = price(c["k"], c["v"], c["p"], c["fast"])
+        name = show_of(c["model"])
+        row["m"][name] = row["m"].get(name, 0.0) + cost(c, pr)
+        row["r"] += c["r"] * pr[3]
+        row["n"] += 1
+        row["t0"], row["t1"] = min(row["t0"], c["t"]), max(row["t1"], c["t"])
+    # Turns: your own messages, from the sessions' own logs.  A forked log
+    # repeats its parent's messages with their times; each counts once.
+    seen_p = {}
+    for sid, sub, e in logs:
+        if sub:
+            continue
+        for t in e.get("prompts", []):
+            if t and t_from <= t < t_to:
+                seen_p[t] = sid if t not in seen_p else first_of(sid, seen_p[t])
+    for t, sid in seen_p.items():
+        row = rows_.get((sid, day_of(t)[0]))
+        if row:
+            row["turns"] += 1  # a message with no reply that day has no row to count in
+    out_ = [[sid, k, proj_s.get(sid, "?"), round(b["t0"]), round(b["t1"]), b["n"], b["turns"],
+             {m: round(u, 1) for m, u in b["m"].items()}, round(b["r"], 1)]
+            for (sid, k), b in sorted(rows_.items(), key=lambda x: (x[0][1], x[1]["t0"]))]
+    print(json.dumps({"sessions": out_, "from": d_from, "to": d_to}, separators=(",", ":")))
     sys.exit(0)
 
 cache = {}

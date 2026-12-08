@@ -148,6 +148,8 @@ export const manualText = (v: View | null, last: number | null, now: number, led
   L.push('- **Projects:** work by the folder a session ran in (a worktree counts as its repository).  Over 30 or 90 days a project can pass 100%: more than one week\'s limit.')
   L.push('- **Hours:** work by weekday and hour, in local time.')
   L.push('- **Re-reading:** per day, the share of work spent re-reading.', '')
+  L.push('**Sessions:** the **Sessions** menu under Daily or Projects lists the sessions behind a day or a project: start, length, model, turns and share of 7D, biggest first (the 25 biggest; **Export CSV** saves them all to `~/Documents/Mana Pool/`).  Pick a day and a project together to narrow it; **‹ History** goes back.  At 90D the menu lists the last 30 days, then each older month, and the list gets a **Month** menu with that month\'s days under **Day**.  A session is one transcript with its subagents; one that runs past midnight counts on each day.  Sessions are read from the logs when asked and never kept, so a day whose logs Claude Code has deleted keeps its totals but lists none.', '')
+  L.push(`**Hide Names:** shows projects as Project 1, 2... (by work in the range) in the charts, the session list and its export, for screenshots.  The switch in the History pane, or \`/${CMD} names hide\` and \`/${CMD} names show\`.`, '')
 
   if (v) L.push(...dataStatus(v, now))
 
@@ -217,6 +219,7 @@ export const manualText = (v: View | null, last: number | null, now: number, led
   L.push('## Commands', '')
   L.push(`- \`/${CMD}\`: opens this manual and prints a short summary (runway and pills first, for a phone).`)
   L.push(`- \`/${CMD} history\`: opens the History pane (also ▤).`)
+  L.push(`- \`/${CMD} names hide\` or \`/${CMD} names show\`: Hide Names in History (also its switch).`)
   L.push(`- \`/${CMD} export\`: saves the ledger as a CSV.`)
   L.push(`- \`/${CMD} share\`: saves \`~/Documents/Mana Pool/manapool-share.json\` (tokens per model and meter points per 5-hour window, by week; no times of day, projects, paths or conversation text).  Nothing is sent.  Post it yourself with the repo's Share usage data form, to help tune weights for everyone.  Anything posted there is public.`)
   L.push(`- \`/${CMD} resets\`: lists the limit resets you typed in.  \`add full 2026-12-10 5:00pm 2\` adds two Full resets; \`used full\` counts one down by hand; \`remove 1\` deletes a line.`)

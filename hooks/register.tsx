@@ -1,14 +1,16 @@
 import { atom, read, update } from 'claude-code'
 import type { Register } from 'claude-code'
 
-import type { Check, LedgerRow, Sample, Session, View, Win } from '../types'
+import type { Check, Drill, LedgerRow, Sample, Sess, SessRow, Session, View, Win } from '../types'
 import { CMD, KEEP_SESSION_MS, MAX_LEDGER, MAX_SESSIONS, NO_TOKENS, SPAN, TTL_MS, WALL_MS, cap, clock, derive, dur, esc, fmt, historyReply, pctTxt, sinceReset, summaryText } from './numbers.js'
 import type { Pill } from './numbers.js'
-import { DEFAULT_LOOK, HIST, INK, LOOKS, LOOK_NAMES, LVL, LVL_KEY, ME, SEP, SPIN_SVG, SURFACE, SWITCH_ON, darkOf, switchSvg, hexOk, lookFromScene, lookOf, mix, palette, setLook, shiftEnd, shiftStart, swatchSvg, tipOk, toLook, toneKey } from './look.js'
+import { DEFAULT_LOOK, HIST, INK, LOOKS, LOOK_NAMES, LVL, LVL_KEY, ME, MODEL_COL, SEP, SPIN_SVG, SURFACE, SWITCH_ON, darkOf, switchSvg, hexOk, lookFromScene, lookOf, mix, palette, setLook, shiftEnd, shiftStart, swatchSvg, tipOk, toLook, toneKey } from './look.js'
 import type { LookName } from './look.js'
 import { historyView } from './history.js'
 import type { Chart, HistRange } from './history.js'
 import { manualText } from './manual.js'
+import { DRILL_ROWS, drillCsv, drillFile, drillList, lengthTxt, startTxt, workTxt } from './drill.js'
+import type { DrillScale } from './drill.js'
 import { TREE, rowsFor } from './typeahead.js'
 import { applyUse, bandRow, creditsCommand, dueReminders, loadExtras, pruneExtras, resetsCommand, seenUse, useText } from './extras.js'
 
@@ -48,6 +50,14 @@ const runenirOffAtom = atom({ plugin: 'manapool', key: 'runenirOff' } as const, 
 // older days finish loading), so the pane redraws almost only when pressed.
 const histAtom = atom({ plugin: 'manapool', key: 'hist' } as const, null, { shape: 'hist-1' })
 const HIST_EVERY_MS = 5 * 60 * 1000
+// The History drill-down (drill.ts): which day and project are open (null:
+// the charts), and the sessions read for the range.  Session-only: the
+// sessions are read from the transcripts when asked, never kept.
+const drillAtom = atom({ plugin: 'manapool', key: 'drill' } as const, null, { shape: 'drill-1' })
+const sessAtom = atom({ plugin: 'manapool', key: 'sess' } as const, null, { shape: 'sess-1' })
+// Hide Names: projects show as Project 1, 2... in the History pane and its
+// export, for screenshots.  The store keeps it for later sessions.
+const namesAtom = atom({ plugin: 'manapool', key: 'hideNames' } as const, false, { shape: 'names-1' })
 // The History pane's id.
 const HPANE = `${PANE}-history`
 // /manapool share: where the file goes (next to the CSV export), and the
@@ -167,6 +177,53 @@ async function setSync($: any, turnOn: boolean, showing: LookName) {
   await update($, syncAtom, () => turnOn)
   await $.store.set('sync', turnOn).catch(() => undefined)
 }
+// Hide Names, the same way: the knob's last change (see syncSlide), and the
+// saved value.
+let namesSlide = { from: false, at: 0 }
+async function setNames($: any, hide: boolean) {
+  namesSlide = { from: !hide, at: Date.now() }
+  await update($, namesAtom, () => hide)
+  await $.store.set('hideNames', hide).catch(() => undefined)
+}
+// The drill-down's sessions: read from the transcripts by scan.py
+// --sessions for the range's days (a few seconds at 90D), then kept in
+// sessAtom for this session only.  Asked for from the pane's handlers (a
+// pick, a range press), never while it draws.  A read under a minute old
+// for the same days is reused; a newer read wins over an older one.
+// drillScan: the session's scan.py runner (set at session.start).
+let drillScan: ((args: string[], stdin: string, timeoutMs?: number) => Promise<{ exitCode: number; stdout: string }>) | undefined
+let sessAsk = 0
+async function loadSessions($: any, range: HistRange, force = false) {
+  const p = (n: number) => String(n).padStart(2, '0')
+  const dayKey = (d: Date) => `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`
+  const t = new Date()
+  const to = dayKey(t), from = dayKey(new Date(t.getFullYear(), t.getMonth(), t.getDate() - (range - 1)))
+  const have = (await read($, sessAtom)) as Sess | null
+  // A loading mark older than the read's own time limit was cut off (a reload): read again.
+  if (!force && have && have.from === from && have.to === to && !have.error && Date.now() - have.at < (have.loading ? 130000 : 60000)) return
+  const ask = ++sessAsk
+  await update($, sessAtom, () => ({ from, to, at: Date.now(), rows: have?.from === from && have.to === to ? have.rows : [], loading: true }) as any)
+  let next: Sess
+  if (!drillScan) next = { from, to, at: Date.now(), rows: [], error: 'Not ready yet.  Send a message first.' }
+  else {
+    try {
+      const r = await drillScan(['--sessions'], JSON.stringify({ from, to }), 120000)
+      const got = JSON.parse(r.stdout) as { sessions?: SessRow[]; error?: string }
+      next = r.exitCode === 0 && Array.isArray(got.sessions)
+        ? { from, to, at: Date.now(), rows: got.sessions }
+        : { from, to, at: Date.now(), rows: [], error: got.error ?? 'Sessions could not be read.' }
+    } catch {
+      next = { from, to, at: Date.now(), rows: [], error: 'Sessions could not be read.' }
+    }
+  }
+  if (ask === sessAsk) await update($, sessAtom, () => next as any)
+}
+// Opens the drill-down (or changes it) and reads the sessions it needs.
+async function openDrill($: any, d: Drill) {
+  await update($, drillAtom, () => d as any)
+  await loadSessions($, ((await read($, rangeAtom)) ?? 30) as HistRange)
+}
+
 // The band's ▤ and ⓘ: each opens or closes its own pane, and opening one
 // closes the other, so only one Mana Pool pane is open at a time.
 // The app gives no sign that ⌘. hid the side panel: a hidden pane still reads
@@ -574,11 +631,14 @@ export const register: Register = on => {
     return result
   })
 
-  // The Sync switch's click (switch.tsx posts { sync }).  Saves it; the pane
-  // then redraws and hands the switch the saved value.  Kept inline.
+  // A switch's click (switch.tsx posts { on }, keyed by its Client: 'sync'
+  // or 'names').  Saves it; the pane then redraws and hands the switch the
+  // saved value.  Kept inline.
   on('ui.message', async ($, e, next) => {
-    if (e.element !== 'sync' || typeof (e.data as { sync?: unknown })?.sync !== 'boolean') return next(e)
-    await setSync($, (e.data as { sync: boolean }).sync, (await themeNow($)).look)
+    const on_ = (e.data as { on?: unknown })?.on
+    if (typeof on_ !== 'boolean' || (e.element !== 'sync' && e.element !== 'names')) return next(e)
+    if (e.element === 'sync') await setSync($, on_, (await themeNow($)).look)
+    else await setNames($, on_)
     return {}
   })
 
@@ -599,6 +659,7 @@ export const register: Register = on => {
     if (savedSeen) await update($, runenirAtom, () => savedSeen).catch(() => undefined)
     if ((await $.store.get('sync').catch(() => undefined)) === false) await update($, syncAtom, () => false).catch(() => undefined)
     if ((await $.store.get('runenirOff').catch(() => undefined)) === true) await update($, runenirOffAtom, () => true).catch(() => undefined)
+    if ((await $.store.get('hideNames').catch(() => undefined)) === true) await update($, namesAtom, () => true).catch(() => undefined)
     // Is Runenir here?  Its /runenir command says so even when Runenir set its
     // theme before this hook ran, or this is a Mana Pool reload.  If Runenir
     // starts after this, its theme.set marks it here instead.
@@ -636,6 +697,7 @@ export const register: Register = on => {
       lastReply: () => read($, lastReply),
     }
     ioRef = io
+    drillScan = io.scan
 
     // One timer drives it all: events only raise `dirty`; every 30 s it does a
     // full refresh (when dirty or 2 minutes old) or just redraws the clocks.
@@ -774,6 +836,15 @@ export const register: Register = on => {
       if (t.synced) return { text: `Sync with Runenir is on: /runenir ${want} changes both.` }
       await pickLook($, want, false)
       return { text: `Mana Pool theme: ${LOOKS[want][0]}` }
+    }
+    // /manapool names hide|show: Hide Names in the History pane (projects
+    // as Project 1, 2...), the switch's keyboard route.
+    if (/^names\b/.test(arg)) {
+      const typed = arg.replace(/^names\s*/, '')
+      if (typed === 'hide' || typed === 'show') await setNames($, typed === 'hide')
+      else if (typed) return { text: `No option "${typed}".  Options: names hide, names show` }
+      const hidden = !!(await read($, namesAtom))
+      return { text: `Project names in History: ${hidden ? 'Hidden (Project 1, 2...)' : 'Shown'}` }
     }
     // /manapool resets and /manapool credits: the free extras claude.ai lists
     // in Settings > Usage, typed in by hand (see extras.ts).  The raw words
@@ -1397,7 +1468,10 @@ export const register: Register = on => {
     // The pane's width: its columns over the code font's advance (8.8 px, the
     // same figure the band sizes its boxes by), less a little slack.
     const cols = Number(e.props?.bodyColumns) || 0
-    const hv = historyView(v, ledger, range, last, Date.now(), cols > 0 ? cols * 8.8 - 12 : 424)
+    const hide = !!(await read($, namesAtom))
+    const drill = (await read($, drillAtom)) as Drill | null
+    const sess = (await read($, sessAtom)) as Sess | null
+    const hv = historyView(v, ledger, range, last, Date.now(), cols > 0 ? cols * 8.8 - 12 : 424, hide)
     // Each chart is given its exact size, so none is centred or rescaled.
     const dims = (svg: string) => {
       const m = /viewBox="0 0 ([\d.]+) ([\d.]+)"/.exec(svg)
@@ -1411,28 +1485,42 @@ export const register: Register = on => {
         options={LOOK_NAMES.map(n => ({ value: n, label: LOOKS[n][0] }))}
         onSelect={(val: string) => pickLook($, toLook(val) ?? DEFAULT_LOOK, theme.synced)} />
     )
-    // Sync with Runenir.  Only when Runenir is here and on: without it there
-    // is nothing to sync.  On the desktop, Runenir's switch: drawn here as an SVG
-    // (switchSvg), with an invisible region over it that takes the click
-    // (switch.tsx, which posts a ui.message).  Elsewhere (a terminal draws no
-    // SVG), a button, highlighted when on, like the range buttons.
-    const sliding = Date.now() - syncSlide.at < 600
-    const syncButton = !theme.here || theme.off ? null : e.surface === 'desktop' ? (
-      <Box key="syncwrap" position="relative" columnGap={1} alignItems="center">
-        <Svg source={switchSvg(theme.sync, SWITCH_ON[theme.look], sliding ? syncSlide.from : undefined)}
-          alt={`Sync with Runenir: ${theme.sync ? 'On' : 'Off'}`} width={42} height={24} />
-        <Text>Sync</Text>
-        <Box position="absolute" top={0} left={0} right={0} bottom={0}>
-          <Client key="sync" module="./switch.tsx" props={{ on: theme.sync }} width="100%" height="100%" />
+    // A switch (Sync with Runenir, Hide Names).  On the desktop, Runenir's
+    // switch: drawn here as an SVG (switchSvg), with an invisible region over
+    // it that takes the click (switch.tsx, which posts a ui.message keyed by
+    // `key`).  Elsewhere (a terminal draws no SVG), a button, highlighted when
+    // on, like the range buttons.
+    const toggle = (key: string, label: string, alt: string, on_: boolean, slide: { from: boolean; at: number }, press: () => unknown) =>
+      e.surface === 'desktop' ? (
+        <Box key={`${key}wrap`} position="relative" columnGap={1} alignItems="center">
+          <Svg source={switchSvg(on_, SWITCH_ON[theme.look], Date.now() - slide.at < 600 ? slide.from : undefined)}
+            alt={`${alt}: ${on_ ? 'On' : 'Off'}`} width={42} height={24} />
+          <Text>{label}</Text>
+          <Box position="absolute" top={0} left={0} right={0} bottom={0}>
+            <Client key={key} module="./switch.tsx" props={{ on: on_ }} width="100%" height="100%" />
+          </Box>
         </Box>
-      </Box>
-    ) : (
-      <Button key="sync" label="Sync" {...(theme.sync ? { variant: 'primary' } : { plain: true, dimColor: true })}
-        onPress={() => setSync($, !theme.sync, theme.look)} />
-    )
+      ) : (
+        <Button key={key} label={label} {...(on_ ? { variant: 'primary' } : { plain: true, dimColor: true })} onPress={press} />
+      )
+    // Sync with Runenir: only when Runenir is here and on (without it there is
+    // nothing to sync).
+    const syncButton = !theme.here || theme.off ? null
+      : toggle('sync', 'Sync', 'Sync with Runenir', theme.sync, syncSlide, () => setSync($, !theme.sync, theme.look))
+    const namesButton = toggle('names', 'Hide Names', 'Hide project names', hide, namesSlide, () => setNames($, !hide))
+    // A range press.  With a drill-down open, its sessions are read again for
+    // the new range, and a day the range no longer holds goes back to all days.
     const pick = (r: HistRange) => (
       <Button key={`range${r}`} label={`${r}D`} {...(r === range ? { variant: 'primary' } : { plain: true, dimColor: true })}
-        onPress={() => update($, rangeAtom, () => r)} />
+        onPress={async () => {
+          await update($, rangeAtom, () => r)
+          const d = (await read($, drillAtom)) as Drill | null
+          if (!d) return
+          const t = new Date(), p2 = (n: number) => String(n).padStart(2, '0')
+          const first = new Date(t.getFullYear(), t.getMonth(), t.getDate() - (r - 1))
+          if (d.day && d.day < `${first.getFullYear()}-${p2(first.getMonth() + 1)}-${p2(first.getDate())}`) await update($, drillAtom, () => ({ ...d, day: '' }) as any)
+          await loadSessions($, r)
+        }} />
     )
     // A legend: a coloured key, then the name in text colour (identity never
     // by colour alone).  The key is a tiny SVG (swatchSvg), so it follows
@@ -1447,21 +1535,9 @@ export const register: Register = on => {
         ))}
       </Box>
     ) : null
-    // The app refuses the whole pane (draws nothing) once all its charts
-    // together pass 262,144 characters (256 KiB), or one passes 131,072.
-    // Charts are counted top to bottom; one that would pass either limit is
-    // left out with a note, so the rest still draw (0.7.19).  A margin is kept
-    // for the text around the charts: 255,000 is the most seen to draw
-    // (0.7.14 at 30D drew at 254,712; 0.7.17 at 262,729 drew nothing).
-    const PANE_MAX = 255000, SVG_MAX = 131072
-    let used = 0
-    const fits = new Set<{ svg: string }>()
-    for (const c of [hv.tiles, hv.daily, hv.pace, hv.pace7, hv.windows, hv.byTime, hv.projects, hv.hours, hv.reread]) {
-      // A chart's legend keys are SVGs too (about 200 characters each), so they count.
-      const keys = (c as Chart | null)?.legend?.reduce((n, it) => n + swatchSvg(it.col, it.glyph).length, 0) ?? 0
-      if (c && c.svg.length < SVG_MAX && used + c.svg.length + keys < PANE_MAX) { fits.add(c); used += c.svg.length + keys }
-    }
-    const section = (title: string, c: Chart | null) => c ? (
+    // A chart's card, with its title and unit above it and, for Daily and
+    // Projects, the drill-down's picker under it.
+    const section = (title: string, c: Chart | null, below: any = null) => c ? (
       <Box key={title} flexDirection="column" marginTop={1}>
         <Box justifyContent="space-between">
           <Text size="footnote" weight="semibold">{title}</Text>
@@ -1470,17 +1546,204 @@ export const register: Register = on => {
         {fits.has(c) ? <Svg source={c.svg} alt={c.alt} isInteractive {...dims(c.svg)} />
           : <Text size="footnote" dimColor>Too much to draw at this range</Text>}
         {fits.has(c) ? legend(c.legend) : null}
+        {below}
       </Box>
     ) : null
+
+    // --- The drill-down (drill.ts): the sessions behind a day or a project ---
+    // Charts can't take a click (their frame runs no scripts, and a click
+    // layer over one would block its tooltips), so native pickers open it:
+    // keyboard, terminal and screen readers all reach them.
+    const dayKey = (k: string) => new Date(`${k}T12:00:00`).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })
+    const keys = Object.keys(hv.dayWork)
+    const inSpan = sess && sess.from === keys[0] && sess.to === keys[keys.length - 1] ? sess : null
+    const rows = inSpan?.rows ?? []
+    // Projects in the sessions but not yet in the History copy (it is up to 5
+    // minutes old) are added after the ranked ones, numbered on when hidden.
+    const projAll = [...hv.projOrder, ...[...new Set(rows.filter(r => keys.includes(r[1])).map(r => r[2]))].filter(p => !hv.projOrder.includes(p)).sort()]
+    const name = (p: string) => (hide ? `Project ${projAll.indexOf(p) + 1}` : p)
+    const scale: DrillScale = { keys, per7: hv.per7, weight: m => hv.weights[m] ?? 1, dayWork: hv.dayWork, name }
+    // The app refuses the whole pane over a Select with more than 64 options,
+    // and 90D can hold 90 days with work.  So past 31 days, days go by month:
+    // under Daily, the last 30 days and then one entry per older month; in the
+    // list, a Month menu and then that month's days.  Projects keep the 63
+    // biggest (the current pick always stays in).
+    const MENU_MAX = 63
+    const capped = (list: string[], keep: string) =>
+      list.length <= MENU_MAX ? list
+        : keep && list.indexOf(keep) >= MENU_MAX ? [...list.slice(0, MENU_MAX - 1), keep] : list.slice(0, MENU_MAX)
+    const active = keys.filter(k => (hv.dayWork[k] ?? 0) > 0 || rows.some(r => r[1] === k)).reverse() // newest first
+    const byMonth = active.length > 31
+    const months = [...new Set(active.map(k => k.slice(0, 7)))]                                  // newest first
+    const monthName = (m: string) => new Date(`${m}-15T12:00:00`).toLocaleDateString('en-US', { month: 'long' })
+    const recentFrom = keys[Math.max(0, keys.length - 30)] ?? ''
+    const older = [...new Set(active.filter(k => k < recentFrom).map(k => k.slice(0, 7)))]
+    const projOpts = (keep = '') => capped(projAll, keep)
+    // Days are 'YYYY-MM-DD', months 'YYYY-MM': one menu can hold both.
+    const dayMenu = [
+      { value: '-', label: 'Choose a Day' },
+      ...(byMonth ? active.filter(k => k >= recentFrom) : active).map(k => ({ value: k, label: dayKey(k) })),
+      ...(byMonth ? older.map(m => ({ value: m, label: monthName(m) })) : []),
+    ]
+    const projMenu = [{ value: '-', label: 'Choose a Project' }, ...projOpts().map(p => ({ value: p, label: name(p) }))]
+    const pickers = {
+      day: (
+        <Box key="dayPick" marginTop={1}>
+          <Select key="dayPick" label="Sessions" value="-"
+            options={dayMenu}
+            onSelect={(val: string) => (val === '-' ? undefined
+              : openDrill($, val.length === 7 ? { day: '', month: val, project: '' } : { day: val, project: '' }))} />
+        </Box>
+      ),
+      project: (
+        <Box key="projPick" marginTop={1}>
+          <Select key="projPick" label="Sessions" value="-"
+            options={projMenu}
+            onSelect={(val: string) => (val === '-' ? undefined : openDrill($, { day: '', project: val }))} />
+        </Box>
+      ),
+    }
+    // The app refuses the whole pane (draws nothing) once all its charts
+    // together pass 262,144 characters (256 KiB), or one passes 131,072.
+    // Charts are counted top to bottom; one that would pass either limit is
+    // left out with a note, so the rest still draw (0.7.19).  A margin is kept
+    // for the text around the charts: 255,000 is the most seen to draw
+    // (0.7.14 at 30D drew at 254,712; 0.7.17 at 262,729 drew nothing).
+    // The Sessions menus (up to 64 entries each) and the header switches came
+    // after that margin was set, so they count against it too.
+    const PANE_MAX = 255000, SVG_MAX = 131072
+    let used = JSON.stringify([dayMenu, projMenu]).length + 2 * switchSvg(true, SWITCH_ON[theme.look]).length
+    const fits = new Set<{ svg: string }>()
+    for (const c of [hv.tiles, hv.daily, hv.pace, hv.pace7, hv.windows, hv.byTime, hv.projects, hv.hours, hv.reread]) {
+      // A chart's legend keys are SVGs too (about 200 characters each), so they count.
+      const keys = (c as Chart | null)?.legend?.reduce((n, it) => n + swatchSvg(it.col, it.glyph).length, 0) ?? 0
+      if (c && c.svg.length < SVG_MAX && used + c.svg.length + keys < PANE_MAX) { fits.add(c); used += c.svg.length + keys }
+    }
+    const drillView = (() => {
+      if (!drill) return null
+      // A project picked at a longer range may have no work in this one: all
+      // projects then, as a day the range no longer holds goes back to all days.
+      const proj = projAll.includes(drill.project) ? drill.project : ''
+      // The month: a picked day's own, else the picked one while the range
+      // still holds it, else all.  Only past 31 days (see byMonth).
+      const month = !byMonth ? '' : drill.day ? drill.day.slice(0, 7) : months.includes(drill.month ?? '') ? drill.month! : ''
+      const list = drillList(rows, scale, drill.day, proj, month)
+      const oneDay = !!drill.day
+      const n = list.lines.length
+      const when = drill.day ? dayKey(drill.day) : month ? monthName(month) : ''
+      const title = when && proj ? `${name(proj)} · ${when}` : when || (proj ? name(proj) : `All ${range} days`)
+      const sub = [
+        `${n} ${n === 1 ? 'session' : 'sessions'}`,
+        `${workTxt(list.units, hv.per7)}${hv.per7 > 0 ? ' of 7D' : ' work units'}`,
+        proj ? (when ? '' : `${range} days`) : `${list.projects} ${list.projects === 1 ? 'project' : 'projects'}`,
+      ].filter(Boolean).join(' · ')
+      const exportIt = async () => {
+        if (!ioRef) { await $.ui.toast('Mana Pool · Not ready yet.  Send a message first.'); return }
+        // Shown as ~/Documents/..., not the full path: the pane may end up in a screenshot.
+        const file = drillFile(Date.now())
+        const r = await ioRef.scan([`--csv=${file}`], JSON.stringify(drillCsv(list, scale))).catch(() => null)
+        let ok = false
+        try { ok = !!(r && r.exitCode === 0 && JSON.parse(r.stdout).exported) } catch { /* not written */ }
+        if (!ok) { await $.ui.toast('Mana Pool · Export failed.'); return }
+        await update($, drillAtom, d => (d ? { ...d, saved: file } : d) as any)
+        await $.ui.toast(`Mana Pool · Saved ${n} sessions`)
+      }
+      const head = (
+        <Box key="drillHead" justifyContent="space-between" alignItems="center">
+          <Button key="back" label="‹ History" plain onPress={() => update($, drillAtom, () => null)} />
+          <Box columnGap={2} alignItems="center" flexWrap="wrap" justifyContent="flex-end">
+            {namesButton}
+            <Box columnGap={1}>{([7, 30, 90] as HistRange[]).map(pick)}</Box>
+          </Box>
+        </Box>
+      )
+      // One row: start, length, project (when not picked), model, turns, work.
+      const cell = (k: string, w: number | null, txt: string, right = false, dim = false) => (
+        <Box key={k} {...(w ? { width: w, flexShrink: 0 } : { flexGrow: 1, flexShrink: 1 })} justifyContent={right ? 'flex-end' : 'flex-start'}>
+          <Text size="footnote" tabular wrap="truncate-end" dimColor={dim}>{txt}</Text>
+        </Box>
+      )
+      const line = (k: string, c: { start: string; len: string; proj: string; model: string; col?: string; turns: string; work: string }, dim = false) => (
+        <Box key={k} columnGap={1}>
+          {cell('s', oneDay ? 9 : 15, c.start, false, dim)}
+          {cell('l', 7, c.len, false, true)}
+          {proj ? null : cell('p', null, c.proj, false, dim)}
+          <Box key="m" width={9} flexShrink={0} alignItems="center">
+            {c.col && Svg ? <Svg source={swatchSvg(c.col)} alt="" width={11} height={13} /> : null}
+            <Text size="footnote" dimColor={dim}>{c.col && Svg ? ' ' : ''}{c.model}</Text>
+          </Box>
+          {cell('t', 5, c.turns, true, dim)}
+          {cell('w', 7, c.work, true, dim)}
+        </Box>
+      )
+      const status = inSpan?.error ? inSpan.error
+        : !inSpan || (inSpan.loading && !rows.length) ? 'Reading sessions…'
+        : drill.day && !n ? ((hv.dayWork[drill.day] ?? 0) > 0 && list.gone.length ? 'Claude Code has deleted this day’s logs.  Its totals stay in Daily.' : 'No sessions.')
+        : !n ? 'No sessions.' : ''
+      const shown = list.lines.slice(0, DRILL_ROWS)
+      const more = n - shown.length
+      return (
+        <Box flexDirection="column">
+          {head}
+          <Box marginTop={1} flexDirection="column">
+            <Text weight="semibold">{title}</Text>
+            <Text size="footnote" dimColor>{inSpan && !inSpan.loading ? sub : `${range} days`}</Text>
+          </Box>
+          <Box marginTop={1} columnGap={1} flexWrap="wrap" alignItems="center">
+            {byMonth ? (
+              <Select key="drillMonth" label="Month" value={month || '*'}
+                options={[{ value: '*', label: `All ${range} Days` }, ...months.map(m => ({ value: m, label: monthName(m) }))]}
+                onSelect={(val: string) => openDrill($, { day: '', month: val === '*' ? '' : val, project: proj })} />
+            ) : null}
+            {!byMonth || month ? (
+              <Select key="drillDay" label="Day" value={drill.day || '*'}
+                options={[
+                  { value: '*', label: byMonth ? 'All Days' : `All ${range} Days` },
+                  // The picked day stays in even with no work left in it (a menu
+                  // must hold its own value).
+                  ...[...new Set([...active.filter(k => !month || k.startsWith(`${month}-`)), ...(drill.day ? [drill.day] : [])])]
+                    .sort().reverse().map(k => ({ value: k, label: dayKey(k) })),
+                ]}
+                onSelect={(val: string) => openDrill($, { day: val === '*' ? '' : val, month, project: proj })} />
+            ) : null}
+            <Select key="drillProject" label="Project" value={proj || '*'}
+              options={[{ value: '*', label: 'All' }, ...projOpts(proj).map(p => ({ value: p, label: name(p) }))]}
+              onSelect={(val: string) => openDrill($, { day: drill.day, month, project: val === '*' ? '' : val })} />
+            {n ? <Button key="export" label="Export CSV" onPress={exportIt} /> : null}
+          </Box>
+          {status ? <Box marginTop={1}><Text size="footnote" dimColor>{status}</Text></Box> : (
+            <Box marginTop={1} flexDirection="column">
+              {line('head', { start: 'Start', len: 'Length', proj: 'Project', model: 'Model', turns: 'Turns', work: 'Work' }, true)}
+              {shown.map(l => line(l.sid, {
+                start: startTxt(l.start, oneDay), len: lengthTxt(l), proj: name(l.project),
+                model: cap(l.top), col: MODEL_COL[l.top] ?? MODEL_COL.other, turns: String(l.turns), work: workTxt(l.units, hv.per7),
+              }))}
+              {more > 0 ? <Text size="footnote" dimColor>{more} more, smaller.  All in the export.</Text> : null}
+            </Box>
+          )}
+          {!status && !drill.day && list.gone.length ? (
+            <Text size="footnote" dimColor>{list.gone.length} {list.gone.length === 1 ? 'day has' : 'days have'} no sessions left: Claude Code deleted their logs.</Text>
+          ) : null}
+          {inSpan?.loading && rows.length ? <Text size="footnote" dimColor>Updating…</Text> : null}
+          {drill.saved ? <Box marginTop={1}><Text size="footnote" dimColor>Saved {drill.saved}</Text></Box> : null}
+        </Box>
+      )
+    })()
+
     if (!Svg) {
-      // A surface without vector drawing (the terminal): the key numbers as text.
+      // A surface without vector drawing (the terminal): the key numbers as
+      // text, and the drill-down's pickers and list.
+      if (drillView) return drillView
       return (
         <Box flexDirection="column">
           <Text weight="semibold">History · {range}D</Text>
           {hv.text.map((l, i) => <Text key={i} size="footnote">{l}</Text>)}
+          {hv.ok ? pickers.day : null}
+          {hv.projOrder.length ? pickers.project : null}
         </Box>
       )
     }
+    if (drillView) return drillView
     return (
       <Box flexDirection="column">
         <Box justifyContent="space-between" alignItems="center">
@@ -1489,18 +1752,19 @@ export const register: Register = on => {
             <Box columnGap={1} alignItems="center">
               {lookPick}
               {syncButton}
+              {namesButton}
             </Box>
             <Box columnGap={1}>{([7, 30, 90] as HistRange[]).map(pick)}</Box>
           </Box>
         </Box>
         {hv.tiles ? <Box marginTop={1}><Svg source={hv.tiles.svg} alt={hv.tiles.alt} {...dims(hv.tiles.svg)} /></Box> : null}
         {!hv.ok ? <Text size="footnote" dimColor>No history yet.</Text> : null}
-        {section('Daily', hv.daily)}
+        {section('Daily', hv.daily, pickers.day)}
         {section('5H pace', hv.pace)}
         {section('7D pace', hv.pace7)}
         {section('5H windows', hv.windows)}
         {section('Limit by time', hv.byTime)}
-        {section('Projects', hv.projects)}
+        {section('Projects', hv.projects, pickers.project)}
         {section('Hours', hv.hours)}
         {section('Re-reading', hv.reread)}
         <Box marginTop={1}>
