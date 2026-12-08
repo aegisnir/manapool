@@ -68,7 +68,8 @@ export type SessRow = [string, string, string, number, number, number, number, R
 export type Sess = { from: string; to: string; at: number; rows: SessRow[]; loading?: boolean; error?: string }
 // The drill-down open in the History pane: a day and a project ('' = all).
 // saved: where the last export went.
-export type Drill = { day: string; project: string; saved?: string }
+// month: 'YYYY-MM' picked in the list's Month menu (90D), '' or absent for all.
+export type Drill = { day: string; project: string; month?: string; saved?: string }
 // Limit by time (scan.py by_time): work per 1% of 5H by local weekday (Monday
 // first) and `block`-hour slot, from kept meter ticks, model-adjusted.  A cell:
 // pooled work per 1%, ticks, % moved, and the half-width of its 90% range.

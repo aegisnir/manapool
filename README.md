@@ -66,7 +66,7 @@ A **History** pane (the ▤ button on the band, or `/manapool history`), over 7,
 | Hours | Work by weekday and hour of day. |
 | Re-reading | Re-reading against new work, per day. |
 
-Pick a day or a project from the **Sessions** menu under Daily or Projects to list the sessions behind it: start, length, model, turns and share of 7D.  **Export CSV** saves the list to `~/Documents/Mana Pool/`.  **Hide Names** shows projects as Project 1, 2... in the charts, the list and the export, for screenshots.
+Pick a day, a month (at 90D) or a project from the **Sessions** menu under Daily or Projects to list the sessions behind it: start, length, model, turns and share of 7D.  **Export CSV** saves the list to `~/Documents/Mana Pool/`.  **Hide Names** shows projects as Project 1, 2... in the charts, the list and the export, for screenshots.
 
 Hover any chart for exact numbers.  Each model keeps one colour everywhere (Opus, Sonnet, Fable, Mythos, Haiku, grey for any other), picked to stay distinct for colour-blind readers.  In the desktop app, the band and charts follow its Light and Dark setting.
 

@@ -35,15 +35,17 @@ export type DrillList = {
   gone: string[]                  // days with work here but no logs left
 }
 
-// The slice: `day` ('' = every day of the range) and `project` ('' = all).
-// A day keeps each session's part of that day; over the whole range a
-// session's days are added together.
-export const drillList = (rows: SessRow[], scale: DrillScale, day: string, project: string): DrillList => {
-  const inRange = new Set(scale.keys)
+// The slice: `day` ('' = every day of the range), `project` ('' = all) and,
+// with no day, `month` ('YYYY-MM': that month's days in the range; '' = all).
+// A day keeps each session's part of that day; over several days a session's
+// days are added together.
+export const drillList = (rows: SessRow[], scale: DrillScale, day: string, project: string, month = ''): DrillList => {
+  const inSlice = (k: string) => (day ? k === day : !month || k.startsWith(`${month}-`))
+  const inRange = new Set(scale.keys.filter(inSlice))
   const by = new Map<string, DrillLine>()
   const seenDays = new Set<string>()
   for (const [sid, k, proj, t0, t1, calls, turns, m, r] of rows) {
-    if (!inRange.has(k) || (day && k !== day)) continue
+    if (!inRange.has(k)) continue
     seenDays.add(k)
     if (project && proj !== project) continue
     let ln = by.get(sid)
@@ -69,7 +71,7 @@ export const drillList = (rows: SessRow[], scale: DrillScale, day: string, proje
   const lines = [...by.values()]
   for (const ln of lines) ln.top = Object.entries(ln.models).sort((a, b) => b[1] - a[1])[0]?.[0] ?? 'other'
   lines.sort((a, b) => b.units - a.units || a.start - b.start)
-  const days = day ? [day] : scale.keys
+  const days = scale.keys.filter(inSlice)
   return {
     lines,
     units: lines.reduce((a, l) => a + l.units, 0),

@@ -1093,21 +1093,85 @@ const busy90 = () => {
   }
   return { view: { ...drillView(), history: { full: true, days } }, rows }
 }
-const oldDay = dayKeyOf(NOW - 85 * 86400e3)
-for (const drill of [null, { day: oldDay, project: 'proj-79' }]) {
-  test(`Drill-down at 90D${drill ? ', an old day picked' : ''}: every menu stays within 64 options`, async ($, on) => {
+const oldDay = dayKeyOf(NOW - 85 * 86400e3), oldMonth = oldDay.slice(0, 7)
+const options = (s: any) => (s.props?.options ?? s.options) as { value: string; label: string }[]
+const menus = async (ui: any) => Object.fromEntries(((await ui.findAll({ type: 'Select' })) as any[]).map(s => [s.props?.label ?? s.label, s]))
+for (const drill of [null, { day: oldDay, project: 'proj-79' }, { day: '', month: oldMonth, project: '' }]) {
+  test(`Drill-down at 90D${drill ? (drill.day ? ', an old day picked' : ', a month picked') : ''}: every menu stays within 64 options`, async ($, on) => {
     const { view, rows } = busy90()
     const ui = await openHistory($, on, view, 90, [], { ...(drill ? { drill: ['drill-1', drill] } : {}), sess: ['sess-1', sessOf(rows, 90)] })
     const sels = (await ui.findAll({ type: 'Select' })) as any[]
-    for (const s of sels) expect((s.props?.options ?? s.options).length).toBeLessThanOrEqual(64)
+    for (const s of sels) expect(options(s).length).toBeLessThanOrEqual(64)
     if (drill) {
-      const vals = sels.map(s => (s.props?.options ?? s.options).map((o: any) => o.value))
-      expect(vals.some(v => v.includes(oldDay))).toBe(true)
-      expect(vals.some(v => v.includes('proj-79'))).toBe(true)
+      const vals = sels.map(s => options(s).map(o => o.value))
+      expect(vals.some(v => v.includes(oldMonth))).toBe(true)
+      if (drill.day) expect(vals.some(v => v.includes(oldDay))).toBe(true)
+      if (drill.project) expect(vals.some(v => v.includes('proj-79'))).toBe(true)
     }
     await ui.unmount()
   })
 }
+
+// Month, then Day (90D): under Daily, the last 30 days then each older month;
+// in the list, a Month menu, then that month's days.
+test('Drill-down at 90D: Choose a Day lists the last 30 days, then older months', async ($, on) => {
+  const { view, rows } = busy90()
+  const ui = await openHistory($, on, view, 90, [], { sess: ['sess-1', sessOf(rows, 90)] })
+  const day = options((await ui.findAll({ type: 'Select' }) as any[]).find(s => options(s)[0]?.label === 'Choose a Day'))
+  const days = day.filter(o => o.value.length === 10), months = day.filter(o => o.value.length === 7)
+  expect(days.length).toBe(30)
+  expect(days[0]!.value).toBe(TODAY)
+  expect(months.map(o => o.value)).toContain(oldMonth)
+  expect(months[0]!.label).toMatch(/^[A-Z][a-z]+$/) // "October", a month's name
+  // no month listed whose days are all in the last 30
+  expect(months.map(o => o.value)).not.toContain(TODAY.slice(0, 7))
+  await ui.unmount()
+})
+
+test('Drill-down at 90D: a month lists its sessions, with Month and Day menus', async ($, on) => {
+  const { view, rows } = busy90()
+  const ui = await openHistory($, on, view, 90, [], { drill: ['drill-1', { day: '', month: oldMonth, project: '' }], sess: ['sess-1', sessOf(rows, 90)] })
+  const m = await menus(ui)
+  expect(m.Month.props?.value ?? m.Month.value).toBe(oldMonth)
+  expect(options(m.Month)[0]!.label).toBe('All 90 Days')
+  const dayVals = options(m.Day).map(o => o.value)
+  expect(dayVals[0]).toBe('*')
+  expect(dayVals.slice(1).every(v => v.startsWith(`${oldMonth}-`))).toBe(true)
+  // one session a day: the month's sessions are its days in the range
+  const inMonth = rows.filter(r => r[1].startsWith(`${oldMonth}-`)).length
+  expect(dayVals.length - 1).toBe(inMonth)
+  expect(await words(ui)).toContain(`${inMonth} sessions`)
+  await ui.unmount()
+})
+
+test('Drill-down at 90D: All 90 Days hides the Day menu', async ($, on) => {
+  const { view, rows } = busy90()
+  const ui = await openHistory($, on, view, 90, [], { drill: ['drill-1', { day: '', project: '' }], sess: ['sess-1', sessOf(rows, 90)] })
+  const m = await menus(ui)
+  expect(m.Month).toBeTruthy()
+  expect(m.Day).toBeUndefined()
+  await ui.unmount()
+})
+
+test('Drill-down at 7D: no Month menu, the Day menu lists the days', async ($, on) => {
+  const ui = await openHistory($, on, drillView(), 7, [], { drill: ['drill-1', { day: TODAY, project: '' }], sess: ['sess-1', sessOf(drillRows())] })
+  const m = await menus(ui)
+  expect(m.Month).toBeUndefined()
+  expect(options(m.Day).map(o => o.value)).toContain(TODAY)
+  await ui.unmount()
+})
+
+test('drillList: a month keeps only its days, and adds up to them', () => {
+  const k = (d: number) => dayKeyOf(NOW - d * 86400e3)
+  const keys = Array.from({ length: 90 }, (_, i) => k(89 - i))
+  const rows: any[] = keys.map((day, i) => [`s${i}`, day, 'p', 0, 60, 1, 1, { opus: 100 }, 0])
+  const scale = { keys, per7: 0, weight: () => 1, dayWork: {}, name: (p: string) => p }
+  const m = k(60).slice(0, 7)
+  const list = drillList(rows, scale, '', '', m)
+  expect(list.lines.length).toBe(keys.filter(d => d.startsWith(`${m}-`)).length)
+  expect(list.units).toBe(100 * list.lines.length)
+  expect(drillList(rows, scale, '', '').lines.length).toBe(90)
+})
 
 test('Drill-down: a picked project the range no longer holds shows all projects', async ($, on) => {
   const ui = await openHistory($, on, drillView(), 7, [], {

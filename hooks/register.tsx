@@ -1471,28 +1471,36 @@ export const register: Register = on => {
     const projAll = [...hv.projOrder, ...[...new Set(rows.filter(r => keys.includes(r[1])).map(r => r[2]))].filter(p => !hv.projOrder.includes(p)).sort()]
     const name = (p: string) => (hide ? `Project ${projAll.indexOf(p) + 1}` : p)
     const scale: DrillScale = { keys, per7: hv.per7, weight: m => hv.weights[m] ?? 1, dayWork: hv.dayWork, name }
-    // The app refuses the whole pane over a Select with more than 64 options
-    // (90D has up to 90 days), so each menu keeps its first entry and the 63
-    // newest days or biggest projects.  The current pick always stays in.
-    // shortcut: older days at 90D are only in the "All 90 days" list and the
-    // export; group them by week or month if picking them matters.
+    // The app refuses the whole pane over a Select with more than 64 options,
+    // and 90D can hold 90 days with work.  So past 31 days, days go by month:
+    // under Daily, the last 30 days and then one entry per older month; in the
+    // list, a Month menu and then that month's days.  Projects keep the 63
+    // biggest (the current pick always stays in).
     const MENU_MAX = 63
     const capped = (list: string[], keep: string) =>
       list.length <= MENU_MAX ? list
         : keep && list.indexOf(keep) >= MENU_MAX ? [...list.slice(0, MENU_MAX - 1), keep] : list.slice(0, MENU_MAX)
-    const dayOpts = (all: string, keep = '') => [
-      all,
-      ...capped(keys.filter(k => (hv.dayWork[k] ?? 0) > 0 || rows.some(r => r[1] === k)).reverse(), keep),
-    ]
+    const active = keys.filter(k => (hv.dayWork[k] ?? 0) > 0 || rows.some(r => r[1] === k)).reverse() // newest first
+    const byMonth = active.length > 31
+    const months = [...new Set(active.map(k => k.slice(0, 7)))]                                  // newest first
+    const monthName = (m: string) => new Date(`${m}-15T12:00:00`).toLocaleDateString('en-US', { month: 'long' })
+    const recentFrom = keys[Math.max(0, keys.length - 30)] ?? ''
+    const older = [...new Set(active.filter(k => k < recentFrom).map(k => k.slice(0, 7)))]
     const projOpts = (keep = '') => capped(projAll, keep)
-    const dayMenu = dayOpts('-').map(k => ({ value: k, label: k === '-' ? 'Choose a Day' : dayKey(k) }))
+    // Days are 'YYYY-MM-DD', months 'YYYY-MM': one menu can hold both.
+    const dayMenu = [
+      { value: '-', label: 'Choose a Day' },
+      ...(byMonth ? active.filter(k => k >= recentFrom) : active).map(k => ({ value: k, label: dayKey(k) })),
+      ...(byMonth ? older.map(m => ({ value: m, label: monthName(m) })) : []),
+    ]
     const projMenu = [{ value: '-', label: 'Choose a Project' }, ...projOpts().map(p => ({ value: p, label: name(p) }))]
     const pickers = {
       day: (
         <Box key="dayPick" marginTop={1}>
           <Select key="dayPick" label="Sessions" value="-"
             options={dayMenu}
-            onSelect={(val: string) => (val === '-' ? undefined : openDrill($, { day: val, project: '' }))} />
+            onSelect={(val: string) => (val === '-' ? undefined
+              : openDrill($, val.length === 7 ? { day: '', month: val, project: '' } : { day: val, project: '' }))} />
         </Box>
       ),
       project: (
@@ -1524,15 +1532,18 @@ export const register: Register = on => {
       // A project picked at a longer range may have no work in this one: all
       // projects then, as a day the range no longer holds goes back to all days.
       const proj = projAll.includes(drill.project) ? drill.project : ''
-      const list = drillList(rows, scale, drill.day, proj)
+      // The month: a picked day's own, else the picked one while the range
+      // still holds it, else all.  Only past 31 days (see byMonth).
+      const month = !byMonth ? '' : drill.day ? drill.day.slice(0, 7) : months.includes(drill.month ?? '') ? drill.month! : ''
+      const list = drillList(rows, scale, drill.day, proj, month)
       const oneDay = !!drill.day
       const n = list.lines.length
-      const title = drill.day && proj ? `${name(proj)} · ${dayKey(drill.day)}`
-        : drill.day ? dayKey(drill.day) : proj ? name(proj) : `All ${range} days`
+      const when = drill.day ? dayKey(drill.day) : month ? monthName(month) : ''
+      const title = when && proj ? `${name(proj)} · ${when}` : when || (proj ? name(proj) : `All ${range} days`)
       const sub = [
         `${n} ${n === 1 ? 'session' : 'sessions'}`,
         `${workTxt(list.units, hv.per7)}${hv.per7 > 0 ? ' of 7D' : ' work units'}`,
-        proj ? (drill.day ? '' : `${range} days`) : `${list.projects} ${list.projects === 1 ? 'project' : 'projects'}`,
+        proj ? (when ? '' : `${range} days`) : `${list.projects} ${list.projects === 1 ? 'project' : 'projects'}`,
       ].filter(Boolean).join(' · ')
       const exportIt = async () => {
         if (!ioRef) { await $.ui.toast('Mana Pool · Not ready yet.  Send a message first.'); return }
@@ -1587,12 +1598,25 @@ export const register: Register = on => {
             <Text size="footnote" dimColor>{inSpan && !inSpan.loading ? sub : `${range} days`}</Text>
           </Box>
           <Box marginTop={1} columnGap={1} flexWrap="wrap" alignItems="center">
-            <Select key="drillDay" label="Day" value={drill.day || '*'}
-              options={dayOpts('*', drill.day).map(k => ({ value: k, label: k === '*' ? `All ${range} days` : dayKey(k) }))}
-              onSelect={(val: string) => openDrill($, { day: val === '*' ? '' : val, project: proj })} />
+            {byMonth ? (
+              <Select key="drillMonth" label="Month" value={month || '*'}
+                options={[{ value: '*', label: `All ${range} Days` }, ...months.map(m => ({ value: m, label: monthName(m) }))]}
+                onSelect={(val: string) => openDrill($, { day: '', month: val === '*' ? '' : val, project: proj })} />
+            ) : null}
+            {!byMonth || month ? (
+              <Select key="drillDay" label="Day" value={drill.day || '*'}
+                options={[
+                  { value: '*', label: byMonth ? 'All Days' : `All ${range} Days` },
+                  // The picked day stays in even with no work left in it (a menu
+                  // must hold its own value).
+                  ...[...new Set([...active.filter(k => !month || k.startsWith(`${month}-`)), ...(drill.day ? [drill.day] : [])])]
+                    .sort().reverse().map(k => ({ value: k, label: dayKey(k) })),
+                ]}
+                onSelect={(val: string) => openDrill($, { day: val === '*' ? '' : val, month, project: proj })} />
+            ) : null}
             <Select key="drillProject" label="Project" value={proj || '*'}
               options={[{ value: '*', label: 'All' }, ...projOpts(proj).map(p => ({ value: p, label: name(p) }))]}
-              onSelect={(val: string) => openDrill($, { day: drill.day, project: val === '*' ? '' : val })} />
+              onSelect={(val: string) => openDrill($, { day: drill.day, month, project: val === '*' ? '' : val })} />
             {n ? <Button key="export" label="Export CSV" onPress={exportIt} /> : null}
           </Box>
           {status ? <Box marginTop={1}><Text size="footnote" dimColor>{status}</Text></Box> : (
