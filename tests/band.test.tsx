@@ -6,6 +6,8 @@ import { expect, test } from 'claude-code/testing'
 import type { Mounted } from 'claude-code/testing'
 import { lookFromScene, lookOf, mixV, paint, setLook, swatchSvg } from '../hooks/look.js'
 import { historyReply, sinceReset } from '../hooks/numbers.js'
+import { DRILL_ROWS, drillCsv, drillList } from '../hooks/drill.js'
+import { historyView } from '../hooks/history.js'
 import { rowsFor } from '../hooks/typeahead.js'
 import { applyUse, bandRow, creditsCommand, dueReminders, loadExtras, parseWhen, resetsCommand, seenUse, useOne } from '../hooks/extras.js'
 import { dataStatus } from '../hooks/manual.js'
@@ -246,6 +248,103 @@ test('History: a Fable day shows at its weighed share of 7D', async ($, on) => {
   expect(src).not.toMatch(/>10\.0%</)
   await ui.unmount()
 })
+
+// Estimated weeks: until 4 weeks are measured, 7D pace fills its usual range
+// with past weeks rebuilt from the daily history.  The set-up: this week
+// started 4 days ago and reads 20%; every day did 1,000,000 units at noon.
+// So 1% of 7D holds 200,000 units (4 noons / 20) and every past week comes to
+// 35%.  ds: how many days of history; work(i): the work i days ago.
+// late: the measured weeks' first reading comes this many days in, at 15%.
+const est7 = (ds: number, opts: { pct?: number; measured?: number; work?: (i: number) => number; late?: number } = {}) => {
+  const ra7 = iso(NOW + 3 * 86400e3), pct = opts.pct ?? 20, pad = (n: number) => String(n).padStart(2, '0')
+  const days: Record<string, unknown> = {}
+  for (let i = 0; i <= ds; i++) {
+    const d = new Date(NOW - i * 86400e3), u = (opts.work ?? (() => 1e6))(i), h = Array(24).fill(0)
+    h[12] = u
+    days[`${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`] = { m: { opus: u }, p: { x: u }, h, r: 0, n: 1 }
+  }
+  // measured past weeks: a reading an hour in, and 35% an hour before the end
+  const samples: any[] = [{ at: NOW / 1000 - 1, kind: 'seven_day', pct, resetsAt: ra7 }]
+  for (let k = 1; k <= (opts.measured ?? 0); k++) {
+    const end = (NOW + 3 * 86400e3 - k * 7 * 86400e3) / 1000, ra = iso(end * 1000)
+    const first = opts.late ? { at: end - 7 * 86400 + opts.late * 86400, pct: 15 } : { at: end - 7 * 86400 + 3600, pct: 1 }
+    samples.push({ ...first, kind: 'seven_day', resetsAt: ra }, { at: end - 3600, kind: 'seven_day', pct: 35, resetsAt: ra })
+  }
+  return viewOf(12, pct, { wins: [{ kind: 'seven_day', pct, resetsAt: ra7, tokens: tok }], samples, history: { full: true, days } })
+}
+const histText = async (ui: any) => JSON.stringify(await ui.findAll({} as any))
+
+test('7D pace: a new install gets a usual range from estimated weeks', async ($, on) => {
+  const ui = await openHistory($, on, est7(40))
+  const all = await histText(ui)
+  expect(all).toContain('Usual range: middle half of 4 weeks, 4 estimated')
+  // every past week is 35%; the figures carry the estimate sign
+  expect(all).toMatch(/Usual ~\d+% by now/)
+  expect(all).toContain('Usual range ~35 to 35%')
+  await ui.unmount()
+})
+
+// One pane per test (the harness seeds state once), so each case is its own test.
+const EST_CASES: [string, () => any, string[], string[]][] = [
+  ['2 measured: estimates fill in up to 4 weeks', () => est7(40, { measured: 2 }), ['Usual range: middle half of 4 weeks, 2 estimated'], []],
+  ['4 measured: no estimates', () => est7(40, { measured: 4 }), ['Usual range: middle half of 4 weeks'], ['estimated', 'Usual ~']],
+]
+for (const [name, view, has, hasNot] of EST_CASES) {
+  test(`7D pace, ${name}`, async ($, on) => {
+    const ui = await openHistory($, on, view())
+    const all = await histText(ui)
+    for (const x of has) expect(all).toContain(x)
+    for (const x of hasNot) expect(all).not.toContain(x)
+    await ui.unmount()
+  })
+}
+
+test('7D pace: no estimates while this week is under 10% and none has finished', async ($, on) => {
+  const ui = await openHistory($, on, est7(40, { pct: 6 }))
+  const all = await histText(ui)
+  expect(all).not.toContain('estimated')
+  expect(all).not.toContain('Usual range')
+  await ui.unmount()
+})
+
+// A week first read late (day 5, already at 15%) still counts as measured.
+// The days before its first reading are filled: shaped like the history's
+// work and scaled to land on 15% (4 of 5 noons by now: 12%), or a straight
+// line when there is no history (4/5 of 15%: also 12%).  Before 2026-12 such
+// weeks were dropped, so there was no usual range at all.
+const LATE_CASES: [string, () => any][] = [
+  ['late first readings: the gap is filled from history', () => est7(40, { measured: 4, late: 5 })],
+  ['late first readings, no history: a straight line', () => est7(-1, { measured: 4, late: 5 })],
+]
+for (const [name, view] of LATE_CASES) {
+  test(`7D pace, ${name}`, async ($, on) => {
+    const ui = await openHistory($, on, view())
+    const all = await histText(ui)
+    expect(all).toContain('Usual range: middle half of 4 weeks')
+    expect(all).not.toContain('estimated')
+    expect(all).toContain('Usual 12% by now')
+    await ui.unmount()
+  })
+}
+
+// Estimates need whole weeks of history (the first day may be partly
+// covered), and skip a week that did almost nothing.
+const COVER_CASES: [string, () => any, string | null][] = [
+  ['32 days of history: 3 whole weeks', () => est7(32), 'middle half of 3 weeks, 3 estimated'],
+  ['24 days: only 2 weeks, too few for a range', () => est7(24), null],
+  // the week before last did under 5%: without the skip this would be 4 weeks
+  ['33 days, an idle week: left out', () => est7(33, { work: i => (i >= 11 && i <= 18 ? 1e3 : 1e6) }), 'middle half of 3 weeks, 3 estimated'],
+  ['40 days, an idle week: an older one fills in', () => est7(40, { work: i => (i >= 11 && i <= 18 ? 1e3 : 1e6) }), 'middle half of 4 weeks, 4 estimated'],
+]
+for (const [name, view, legend] of COVER_CASES) {
+  test(`7D pace, ${name}`, async ($, on) => {
+    const ui = await openHistory($, on, view())
+    const all = await histText(ui)
+    if (legend) expect(all).toContain(legend)
+    else expect(all).not.toContain('Usual range')
+    await ui.unmount()
+  })
+}
 
 // 0.7.8: 5H windows replaces Limit size.  85 days of busy 5H windows (three a
 // day, a reading every 2 minutes) must stay inside the pane's limits at every
@@ -1004,7 +1103,7 @@ test('/manapool lists its options as the hint', async ($, on) => {
   on('session.start', (_: unknown, e: any) => ({ cwd: e.cwd }))
   await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true } as any)
   expect(spec?.name).toBe('manapool')
-  expect(spec?.argumentHint).toBe('history | resets | credits | theme | mini | full | export | share | close | test-notify')
+  expect(spec?.argumentHint).toBe('history | resets | credits | theme | names | mini | full | export | share | close | test-notify')
 })
 
 test('/manapool answers with the plain-text summary', async ($, on) => {
@@ -1158,6 +1257,270 @@ test('API key: detection, pairing and the switch back to the meter', async ($, o
   expect(scans.at(-1)).not.toContain('--list')
   expect(since(mark).some(v => v.wins?.length === 1)).toBe(true)
   expect(since(mark).some(v => v.money)).toBe(false)
+})
+
+// ---------------- History drill-down and Hide Names ----------------
+const dayKeyOf = (ms: number) => { const d = new Date(ms); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}` }
+const TODAY = dayKeyOf(NOW)
+const YESTERDAY = dayKeyOf(NOW - 86400e3)
+const R7 = iso(NOW + 3 * 86400e3)
+// A 7D reading: 100,000 list units bought 10%, so 10,000 units per 1%.  Fable
+// weighs 2x.  Today: three projects; yesterday: work, but its logs are gone.
+const drillView = () => viewOf(12, 10, {
+  wins: [{ kind: 'seven_day', pct: 10, resetsAt: R7, tokens: { ...tok, units: 100000, listUnits: 100000 } }],
+  samples: [{ at: NOW / 1000 - 600, kind: 'seven_day', pct: 10, lu: 100000, resetsAt: R7 }],
+  fit: { source: 'fit-windows', ticks: 0, K: [1, 1, 1, 1], MM: { fable: 2, opus: 1 }, model_windows: {} },
+  history: { full: true, days: {
+    [TODAY]: { m: { opus: 30000, fable: 5000 }, p: { 'secret-client': 30000, 'acme-internal': 5000 }, h: Array(24).fill(0), r: 0, n: 3 },
+    [YESTERDAY]: { m: { opus: 8000 }, p: { 'secret-client': 8000 }, h: Array(24).fill(0), r: 0, n: 1 },
+  } },
+})
+const t0 = Math.floor(NOW / 1000) - 3600
+// scan.py --sessions rows: [id, day, project, first, last, calls, turns, {model: list units}, re-reading]
+const drillRows = (): any[] => [
+  ['s-big', TODAY, 'secret-client', t0, t0 + 1800, 40, 12, { opus: 20000 }, 9000],
+  ['s-fab', TODAY, 'acme-internal', t0 + 60, t0 + 600, 5, 2, { fable: 5000 }, 0],
+  ['s-small', TODAY, 'secret-client', t0 + 120, t0 + 125, 1, 1, { opus: 10000 }, 0],
+]
+const sessOf = (rows: any[], range = 7) => ({ from: dayKeyOf(NOW - (range - 1) * 86400e3), to: TODAY, at: NOW, rows })
+const svgText = async (ui: any) => ((await ui.findAll({ type: 'Svg' })) as any[]).map(x => String(x.props?.source ?? x.source ?? '') + ' ' + String(x.props?.alt ?? '')).join('\n')
+
+test('Hide Names: Projects shows Project 1, 2 by work, never the names', async ($, on) => {
+  const ui = await openHistory($, on, drillView(), 7, [], { hideNames: ['names-1', true] })
+  const all = (await svgText(ui)) + (await words(ui))
+  expect(all).toContain('Project 1')
+  expect(all).toContain('Project 2')
+  expect(all).not.toContain('secret-client')
+  expect(all).not.toContain('acme-internal')
+  // the switch says it is on
+  expect(all).toContain('Hide project names: On')
+  await ui.unmount()
+})
+
+test('Hide Names off: the real names, and the drill-down pickers under Daily and Projects', async ($, on) => {
+  const ui = await openHistory($, on, drillView(), 7)
+  expect(await svgText(ui)).toContain('secret-client')
+  const sels = (await ui.findAll({ type: 'Select' })) as any[]
+  const labels = sels.map(x => (x.props?.options ?? x.options ?? []).map((o: any) => o.label).join(','))
+  expect(labels.some(l => l.startsWith('Choose a Day'))).toBe(true)
+  expect(labels.some(l => l.startsWith('Choose a Project') && l.includes('secret-client'))).toBe(true)
+  await ui.unmount()
+})
+
+test('Drill-down: a day lists its sessions biggest first, in % of 7D, with Back and Export', async ($, on) => {
+  const ui = await openHistory($, on, drillView(), 7, [], { drill: ['drill-1', { day: TODAY, project: '' }], sess: ['sess-1', sessOf(drillRows())] })
+  const w = await words(ui)
+  expect(w).toMatch(/3 sessions · ~4\.0% of 7D · 2 projects/)
+  // s-big 20,000 units = 2.0%; s-fab 5,000 Fable at 2x = 1.0%; s-small 1.0%
+  expect(w.indexOf('~2.0%')).toBeLessThan(w.indexOf('~1.0%'))
+  expect(w).toContain('secret-client')
+  expect(w).toContain('<1m')  // s-small: one reply
+  expect(w).not.toContain('Daily')  // the charts gave way to the list
+  const buttons = ((await ui.findAll({ type: 'Button' })) as any[]).map(b => String(b.props?.label ?? b.label ?? ''))
+  expect(buttons).toContain('‹ History')
+  expect(buttons).toContain('Export CSV')
+  await ui.unmount()
+})
+
+test('Drill-down with Hide Names: the list and its pickers use the same numbers as Projects', async ($, on) => {
+  const ui = await openHistory($, on, drillView(), 7, [], {
+    drill: ['drill-1', { day: TODAY, project: '' }], sess: ['sess-1', sessOf(drillRows())], hideNames: ['names-1', true] })
+  const w = await words(ui)
+  const opts = ((await ui.findAll({ type: 'Select' })) as any[]).flatMap(x => (x.props?.options ?? x.options ?? []).map((o: any) => o.label)).join(',')
+  expect(w + opts).not.toContain('secret-client')
+  expect(w).toContain('Project 1')  // secret-client: the most work in the range
+  expect(opts).toContain('Project 2')
+  await ui.unmount()
+})
+
+test('Drill-down: a day with work but no logs left says so', async ($, on) => {
+  const ui = await openHistory($, on, drillView(), 7, [], { drill: ['drill-1', { day: YESTERDAY, project: '' }], sess: ['sess-1', sessOf(drillRows())] })
+  expect(await words(ui)).toMatch(/deleted this day.s logs/)
+  await ui.unmount()
+})
+
+test('Drill-down: a quiet day says No sessions', async ($, on) => {
+  const ui = await openHistory($, on, drillView(), 7, [], { drill: ['drill-1', { day: dayKeyOf(NOW - 3 * 86400e3), project: '' }], sess: ['sess-1', sessOf(drillRows())] })
+  expect(await words(ui)).toMatch(/No sessions\./)
+  await ui.unmount()
+})
+
+test('Drill-down: a busy day draws 25 rows and counts the rest', async ($, on) => {
+  const many = Array.from({ length: 160 }, (_, i) => [`s${i}`, TODAY, `p${i % 7}`, t0 + i, t0 + i + 300, 2, 1, { opus: 100 + i }, 0])
+  const ui = await openHistory($, on, drillView(), 7, [], { drill: ['drill-1', { day: TODAY, project: '' }], sess: ['sess-1', sessOf(many)] })
+  const w = await words(ui)
+  expect(w).toContain(`${160 - DRILL_ROWS} more, smaller.  All in the export.`)
+  expect(w).toMatch(/160 sessions/)
+  await ui.unmount()
+})
+
+test('Drill-down: a project over the range adds up each session across days', async ($, on) => {
+  const rows = [...drillRows(), ['s-big', YESTERDAY, 'secret-client', t0 - 86400, t0 - 86000, 3, 1, { opus: 8000 }, 0]]
+  const ui = await openHistory($, on, drillView(), 7, [], { drill: ['drill-1', { day: '', project: 'secret-client' }], sess: ['sess-1', sessOf(rows)] })
+  const w = await words(ui)
+  expect(w).toMatch(/2 sessions · ~3\.8% of 7D · 7 days/)  // 20,000 + 8,000 + 10,000 units
+  expect(w).toContain('~2.8%')  // s-big over both days
+  expect(w).toContain('13')     // its turns: 12 + 1
+  await ui.unmount()
+})
+
+// The list's rows are measured as the Daily bars are: a day's sessions add
+// up to its bar, at the same weights.  The export holds every row and
+// follows Hide Names.
+test('Drill-down rows add up to the Daily bar, and the export follows Hide Names', () => {
+  const v: any = drillView()
+  const hv = historyView(v, [], 7, null, NOW, 424, true)
+  const scale = { keys: Object.keys(hv.dayWork), per7: hv.per7, weight: (m: string) => hv.weights[m] ?? 1, dayWork: hv.dayWork, name: (p: string) => hv.alias[p] ?? p }
+  const list = drillList(drillRows() as any, scale, TODAY, '')
+  expect(Math.abs(list.units - hv.dayWork[TODAY]!)).toBeLessThan(1e-6)
+  expect(list.gone).toEqual([])
+  const all = drillList(drillRows() as any, scale, '', '')
+  expect(all.gone).toEqual([YESTERDAY])
+  const csv = drillCsv(all, scale)
+  expect(csv.rows.length).toBe(3)
+  expect(JSON.stringify(csv)).not.toContain('secret-client')
+  expect(csv.rows[0]![1]).toBe('Project 1')
+  expect(csv.header[0]).toBe('session')
+})
+
+test('/manapool names hide and show set Hide Names', async ($, on) => {
+  on('clock.now', () => ({ value: Date.now() }))
+  let saved: unknown
+  on('store.set', (_: unknown, e: any) => { if (e?.key === 'hideNames') saved = e.value; return { value: undefined } })
+  let r: any = await ($ as any).command.run({ command: 'manapool', args: 'names hide' })
+  expect(String(r?.text)).toBe('Project names in History: Hidden (Project 1, 2...)')
+  expect(saved).toBe(true)
+  r = await ($ as any).command.run({ command: 'manapool', args: 'names show' })
+  expect(String(r?.text)).toBe('Project names in History: Shown')
+  expect(saved).toBe(false)
+  r = await ($ as any).command.run({ command: 'manapool', args: 'names maybe' })
+  expect(String(r?.text)).toMatch(/^No option "maybe"/)
+})
+
+// The app refuses the whole pane over a Select with more than 64 options.  At
+// 90D with work every day (and 80 projects) the menus keep 64, and an old day
+// or small project already picked stays in them.
+const busy90 = () => {
+  const days: Record<string, unknown> = {}, rows: any[] = []
+  for (let d = 0; d < 90; d++) {
+    const k = dayKeyOf(NOW - d * 86400e3), p = `proj-${d % 80}`
+    days[k] = { m: { opus: 1000 - d * 10 }, p: { [p]: 1000 - d * 10 }, h: Array(24).fill(0), r: 0, n: 1 }
+    rows.push([`s-${d}`, k, p, t0 - d * 86400, t0 - d * 86400 + 60, 1, 1, { opus: 1000 - d * 10 }, 0])
+  }
+  return { view: { ...drillView(), history: { full: true, days } }, rows }
+}
+const oldDay = dayKeyOf(NOW - 85 * 86400e3), oldMonth = oldDay.slice(0, 7)
+const options = (s: any) => (s.props?.options ?? s.options) as { value: string; label: string }[]
+const menus = async (ui: any) => Object.fromEntries(((await ui.findAll({ type: 'Select' })) as any[]).map(s => [s.props?.label ?? s.label, s]))
+for (const drill of [null, { day: oldDay, project: 'proj-79' }, { day: '', month: oldMonth, project: '' }]) {
+  test(`Drill-down at 90D${drill ? (drill.day ? ', an old day picked' : ', a month picked') : ''}: every menu stays within 64 options`, async ($, on) => {
+    const { view, rows } = busy90()
+    const ui = await openHistory($, on, view, 90, [], { ...(drill ? { drill: ['drill-1', drill] } : {}), sess: ['sess-1', sessOf(rows, 90)] })
+    const sels = (await ui.findAll({ type: 'Select' })) as any[]
+    for (const s of sels) expect(options(s).length).toBeLessThanOrEqual(64)
+    if (drill) {
+      const vals = sels.map(s => options(s).map(o => o.value))
+      expect(vals.some(v => v.includes(oldMonth))).toBe(true)
+      if (drill.day) expect(vals.some(v => v.includes(oldDay))).toBe(true)
+      if (drill.project) expect(vals.some(v => v.includes('proj-79'))).toBe(true)
+    }
+    await ui.unmount()
+  })
+}
+
+// Month, then Day (90D): under Daily, the last 30 days then each older month;
+// in the list, a Month menu, then that month's days.
+test('Drill-down at 90D: Choose a Day lists the last 30 days, then older months', async ($, on) => {
+  const { view, rows } = busy90()
+  const ui = await openHistory($, on, view, 90, [], { sess: ['sess-1', sessOf(rows, 90)] })
+  const day = options((await ui.findAll({ type: 'Select' }) as any[]).find(s => options(s)[0]?.label === 'Choose a Day'))
+  const days = day.filter(o => o.value.length === 10), months = day.filter(o => o.value.length === 7)
+  expect(days.length).toBe(30)
+  expect(days[0]!.value).toBe(TODAY)
+  expect(months.map(o => o.value)).toContain(oldMonth)
+  expect(months[0]!.label).toMatch(/^[A-Z][a-z]+$/) // "October", a month's name
+  // no month listed whose days are all in the last 30
+  expect(months.map(o => o.value)).not.toContain(TODAY.slice(0, 7))
+  await ui.unmount()
+})
+
+test('Drill-down at 90D: a month lists its sessions, with Month and Day menus', async ($, on) => {
+  const { view, rows } = busy90()
+  const ui = await openHistory($, on, view, 90, [], { drill: ['drill-1', { day: '', month: oldMonth, project: '' }], sess: ['sess-1', sessOf(rows, 90)] })
+  const m = await menus(ui)
+  expect(m.Month.props?.value ?? m.Month.value).toBe(oldMonth)
+  expect(options(m.Month)[0]!.label).toBe('All 90 Days')
+  const dayVals = options(m.Day).map(o => o.value)
+  expect(dayVals[0]).toBe('*')
+  expect(dayVals.slice(1).every(v => v.startsWith(`${oldMonth}-`))).toBe(true)
+  // one session a day: the month's sessions are its days in the range
+  const inMonth = rows.filter(r => r[1].startsWith(`${oldMonth}-`)).length
+  expect(dayVals.length - 1).toBe(inMonth)
+  expect(await words(ui)).toContain(`${inMonth} sessions`)
+  await ui.unmount()
+})
+
+test('Drill-down at 90D: All 90 Days hides the Day menu', async ($, on) => {
+  const { view, rows } = busy90()
+  const ui = await openHistory($, on, view, 90, [], { drill: ['drill-1', { day: '', project: '' }], sess: ['sess-1', sessOf(rows, 90)] })
+  const m = await menus(ui)
+  expect(m.Month).toBeTruthy()
+  expect(m.Day).toBeUndefined()
+  await ui.unmount()
+})
+
+test('Drill-down at 7D: no Month menu, the Day menu lists the days', async ($, on) => {
+  const ui = await openHistory($, on, drillView(), 7, [], { drill: ['drill-1', { day: TODAY, project: '' }], sess: ['sess-1', sessOf(drillRows())] })
+  const m = await menus(ui)
+  expect(m.Month).toBeUndefined()
+  expect(options(m.Day).map(o => o.value)).toContain(TODAY)
+  await ui.unmount()
+})
+
+test('drillList: a month keeps only its days, and adds up to them', () => {
+  const k = (d: number) => dayKeyOf(NOW - d * 86400e3)
+  const keys = Array.from({ length: 90 }, (_, i) => k(89 - i))
+  const rows: any[] = keys.map((day, i) => [`s${i}`, day, 'p', 0, 60, 1, 1, { opus: 100 }, 0])
+  const scale = { keys, per7: 0, weight: () => 1, dayWork: {}, name: (p: string) => p }
+  const m = k(60).slice(0, 7)
+  const list = drillList(rows, scale, '', '', m)
+  expect(list.lines.length).toBe(keys.filter(d => d.startsWith(`${m}-`)).length)
+  expect(list.units).toBe(100 * list.lines.length)
+  expect(drillList(rows, scale, '', '').lines.length).toBe(90)
+})
+
+test('Drill-down: a picked project the range no longer holds shows all projects', async ($, on) => {
+  const ui = await openHistory($, on, drillView(), 7, [], {
+    drill: ['drill-1', { day: '', project: 'gone-at-7d' }], sess: ['sess-1', sessOf(drillRows())], hideNames: ['names-1', true] })
+  const w = await words(ui)
+  expect(w).toContain('All 7 days')
+  expect(w).not.toContain('Project 0')
+  expect(w).toMatch(/3 sessions/)
+  await ui.unmount()
+})
+
+// The terminal: the pickers and the list draw there too.
+const openTerminal = ($: any, on: any, view: unknown, more: Record<string, [string, unknown]> = {}) => {
+  seedState(on, { hist: ['hist-1', view], range: ['range-1', 7], ...more })
+  on('store.get', () => ({ value: [] }))
+  return $.ui.mount({ plugin: 'manapool', component: 'Pane', requestId: 'manapool-history', surface: 'terminal',
+    props: { title: 'Mana Pool History', isFocused: false, bodyColumns: 60, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} } } as any)
+}
+test('terminal: the Sessions pickers, names hidden', async ($, on) => {
+  const ui = await openTerminal($, on, drillView(), { hideNames: ['names-1', true] })
+  const sels = ((await ui.findAll({ type: 'Select' })) as any[]).filter(x => (x.props?.label ?? x.label) === 'Sessions')
+  expect(sels.length).toBe(2)
+  const opts = sels.flatMap(x => (x.props?.options ?? x.options ?? []).map((o: any) => o.label)).join(',')
+  expect(opts).toContain('Project 1')
+  expect(opts + (await words(ui))).not.toContain('secret-client')
+  await ui.unmount()
+})
+test('terminal: the drill-down list draws', async ($, on) => {
+  const ui = await openTerminal($, on, drillView(), { drill: ['drill-1', { day: TODAY, project: '' }], sess: ['sess-1', sessOf(drillRows())] })
+  const w = await words(ui)
+  expect(w).toMatch(/3 sessions/)
+  expect(w).toContain('secret-client')
+  await ui.unmount()
 })
 
 // Limit resets.  A used reset drops a window's percent with the same resetsAt;

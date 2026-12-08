@@ -75,6 +75,18 @@ export type HistDay = { m: Record<string, number>; p: Record<string, number>; h:
 // full = older days were filled in from every transcript (the one-time backfill).
 // from: the oldest day kept (YYYY-MM-DD; up to 400 days back, though only 92 are sent).
 export type History = { full: boolean; days: Record<string, HistDay>; from?: string }
+// One session's part of one local day (scan.py --sessions, read when the
+// History drill-down asks, never kept): session id, day, project folder, first
+// and last reply (epoch seconds), replies, your own messages, list units per
+// model, and the part of them spent re-reading.
+export type SessRow = [string, string, string, number, number, number, number, Record<string, number>, number]
+// The rows read for a span of days (from..to), and when.  loading: a read is
+// on its way; error: what went wrong.
+export type Sess = { from: string; to: string; at: number; rows: SessRow[]; loading?: boolean; error?: string }
+// The drill-down open in the History pane: a day and a project ('' = all).
+// saved: where the last export went.
+// month: 'YYYY-MM' picked in the list's Month menu (90D), '' or absent for all.
+export type Drill = { day: string; project: string; month?: string; saved?: string }
 // Limit by time (scan.py by_time): work per 1% of 5H by local weekday (Monday
 // first) and `block`-hour slot, from kept meter ticks, model-adjusted.  A cell:
 // pooled work per 1%, ticks, % moved, and the half-width of its 90% range.
@@ -162,6 +174,12 @@ declare module 'claude-code' {
       runenirHere: Shaped<boolean>
       // Runenir is turned off (/runenir off): its colours were cleared.
       runenirOff: Shaped<boolean>
+      // The History drill-down that is open (null: the charts).
+      drill: Shaped<Drill | null>
+      // The sessions it lists, as last read (null: none read yet).
+      sess: Shaped<Sess | null>
+      // Project names shown as Project 1, 2... in the History pane (for screenshots).
+      hideNames: Shaped<boolean>
     }
   }
 }

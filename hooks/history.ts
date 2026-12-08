@@ -161,9 +161,16 @@ type HistView = {
   daily: Chart | null; pace: Chart | null; pace7: Chart | null; windows: Chart | null; byTime: Chart | null
   projects: Chart | null; hours: Chart | null; reread: Chart | null
   text: string[]  // the same, as plain lines, for a surface without Svg
+  // For the drill-down (drill.ts), so its rows are measured as the charts are:
+  per7: number                       // weighted work units per 1% of 7D (0: unknown)
+  weights: Record<string, number>    // each model's measured weight
+  dayWork: Record<string, number>    // each day's weighted work here
+  projOrder: string[]                // every project of the range, most work first
+  alias: Record<string, string>      // project -> "Project 1"... (empty unless hidden)
 }
 
-export const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last: number | null, now: number, width = 424): HistView => {
+// hide: show projects as Project 1, 2... (by work in the range), for screenshots.
+export const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last: number | null, now: number, width = 424, hide = false): HistView => {
   HW = Math.max(300, Math.min(1100, Math.floor(width))) - 16 // the card adds 8 px each side
   const hist = v.history
   const w7 = v.wins.find(w => w.kind === 'seven_day')
@@ -474,8 +481,13 @@ export const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last
       `<path d="M${grid.map((t, i) => `${sx(t)},${sy(u.p50[i]!)}`).join(' L')}" fill="none" stroke="${HIST}" stroke-width="2"/>`
     return { u, svg }
   }
-  const usualTips = (u: Usual, i: number): TipLine[] => u.p50.length
-    ? [{ s: `Usual ${Math.round(u.p50[i]!)}%`, key: { col: HIST } }, { s: `Usual range ${Math.round(u.p25[i]!)} to ${Math.round(u.p75[i]!)}%`, key: { col: HIST, kind: 'band' } }] : []
+  // est: some of the past windows are estimates (7D pace), so the figures
+  // carry `~`, the sign the band uses for an estimate.
+  const usualTips = (u: Usual, i: number, est = false): TipLine[] => {
+    const t = est ? '~' : ''
+    return u.p50.length
+      ? [{ s: `Usual ${t}${Math.round(u.p50[i]!)}%`, key: { col: HIST } }, { s: `Usual range ${t}${Math.round(u.p25[i]!)} to ${Math.round(u.p75[i]!)}%`, key: { col: HIST, kind: 'band' } }] : []
+  }
   // Each reading holds until the next one: a step line through the points.
   const stepPath = (pts: [number, number][], sx: (t: number) => number, sy: (p: number) => number) => {
     let path = `M${sx(pts[0]![0])},${sy(pts[0]![1])}`
@@ -573,10 +585,101 @@ export const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last
     text.push(`5H ${Math.round(pctNow)}% · ${pace.right}`)
   }
 
+  // --- Estimated weeks: past 7D weeks rebuilt from the daily history ---
+  // A new install has no past 7D readings, so 7D pace had no usual range for
+  // its first weeks.  The daily history reaches further back (the backfill
+  // reads every transcript still on disk), so a past week is rebuilt from
+  // it: each day's work (D: at the measured model weights, elsewhere
+  // included) spread over its 24 hours, added up from the week's start, over
+  // the work 1% of 7D holds.
+  //   - Only while fewer than EST_UNTIL weeks are measured, and only enough
+  //     to make EST_UNTIL in all, newest first.  Estimates reach back to
+  //     before the install, often lighter weeks (on the author's data, filling
+  //     12 weeks halved the usual), so measured weeks replace them one by one.
+  //   - Work per 1% of 7D: measured on the same history, over finished
+  //     measured weeks that reached EST_MIN% (their median), else this week's
+  //     highest reading if it reached EST_MIN%.  Under that the meter's whole
+  //     percents are too coarse to scale from (at 3%, ends were off by 24
+  //     points typically).  None of those: no estimates.
+  //   - Week edges step back from this week's reset in exact 7-day steps: a
+  //     UTC instant, so daylight saving can't move them.  History hours are
+  //     local and placed with the local calendar (a 23- or 25-hour day lands
+  //     right; the repeated fall-back hour is one bucket, at most an hour off).
+  //   - Left out: a week before the second history day (the first may be
+  //     partly covered), one with a measured week's place (any week with
+  //     readings, however late they start: see the gap fill in 7D pace), one older than a
+  //     7D reset off this week's 7-day grid (the reset time moved), and one
+  //     ending under EST_FLOOR% (idle, or spent in claude.ai: history only sees
+  //     elsewhere once meter readings exist) or over EST_CAP% (a bigger plan
+  //     back then, or a bad scale).
+  // Old work is shown at today's limit and weights: how far that week's work
+  // would push today's meter.
+  const EST_UNTIL = 4, EST_MIN = 10, EST_FLOOR = 5, EST_CAP = 110
+  // The daily history as work per hour: work(a, b) is the work of the hours
+  // whose middle falls in (a, b], in epoch seconds.  covered: the first
+  // moment the history fully covers (the day after its first day, which may
+  // be partly covered).  Shared by estimated weeks and the gap fill in 7D pace.
+  const hourly = (() => {
+    const keys = Object.keys(D).sort()
+    if (!keys.length) return null
+    // every history hour as [its middle, work], in time order, with a running total
+    const hrs: [number, number][] = []
+    for (const k of keys) {
+      const b = D[k]!, [y, mo, dy] = k.split('-').map(Number) as [number, number, number]
+      const tot = b.h.reduce((a, x) => a + x, 0), e = b.e ?? 0
+      b.h.forEach((u, hr) => {
+        const w = u + e * (tot > 0 ? u / tot : 1 / 24)
+        if (w > 0) hrs.push([new Date(y, mo - 1, dy, hr).getTime() / 1000 + 1800, w])
+      })
+    }
+    hrs.sort((a, b) => a[0] - b[0])
+    const run: number[] = []
+    hrs.reduce((a, [, w], i) => (run[i] = a + w), 0)
+    // work of the hours whose middle is at or before t
+    const upTo = (t: number) => {
+      let lo = 0, hi = hrs.length
+      while (lo < hi) { const m = (lo + hi) >> 1; if (hrs[m]![0] <= t) lo = m + 1; else hi = m }
+      return lo ? run[lo - 1]! : 0
+    }
+    const [y0, m0, d0] = keys[0]!.split('-').map(Number) as [number, number, number]
+    return { work: (a: number, b: number) => upTo(b) - upTo(a), covered: new Date(y0, m0 - 1, d0 + 1).getTime() / 1000 }
+  })()
+  const estWeeks = (ra7: string, seen: [string, Sample[]][], startOf: (ra: string) => number, DAY: number): ((dd: number) => number)[] => {
+    const need = EST_UNTIL - seen.length
+    if (need <= 0 || !hourly) return []
+    const { work, covered } = hourly
+    // work per 1%: the top reading of a week counts its work from the week's start
+    const rateOf = (wst: number, ss: Sample[]) => {
+      const tp = ss.reduce((m, s) => (s.pct > m.pct ? s : m), ss[0]!)
+      return tp.pct >= EST_MIN && wst >= covered ? work(wst, tp.at) / tp.pct : 0
+    }
+    const rates = seen.map(([ra, ss]) => rateOf(startOf(ra), ss)).filter(r => r > 0)
+    const cur = byWindow('seven_day').get(ra7) ?? []
+    const per1 = rates.length ? median(rates) : cur.length ? rateOf(startOf(ra7), cur) : 0
+    if (!(per1 > 0)) return []
+    // the reset time moved: weeks before the newest off-grid reset are not estimated
+    const WK = 7 * DAY, end0 = Date.parse(ra7) / 1000
+    const off = v.samples.filter(s => s.kind === 'seven_day' && s.resetsAt).map(s => Date.parse(s.resetsAt!) / 1000)
+      .filter(t => { const r = (((end0 - t) % WK) + WK) % WK; return Math.min(r, WK - r) > 3600 })
+    const since = Math.max(covered, ...off)
+    const taken = new Set(seen.map(([ra]) => Math.round(Date.parse(ra) / 1000 / 3600)))
+    const out: ((dd: number) => number)[] = []
+    for (let k = 1; k <= 14 && out.length < need; k++) {
+      const end = end0 - k * WK, wst = end - WK
+      if (wst < since) break
+      if (taken.has(Math.round(end / 3600))) continue
+      const total = work(wst, end) / per1
+      if (total < EST_FLOOR || total > EST_CAP) continue
+      out.push(dd => work(wst, wst + Math.min(7, dd) * DAY) / per1)
+    }
+    return out
+  }
+
   // --- 7D pace: this week against even pace and past weeks ---
   // Drawn like 5H pace.  With 3+ past weeks it shows their middle half as a
   // band; until then last week as a grey line.  The even-pace line (100% at
   // reset) is always there: it is what "Per day left" in the tiles spreads out.
+  // Until 4 weeks have been measured, estimated weeks fill in (below).
   let pace7: Chart | null = null
   if (w7?.resetsAt) {
     const H = 124 + AXIS2, x0 = 34, top = 8, base = H - 16 - AXIS2, DAY = 86400
@@ -586,17 +689,32 @@ export const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last
     const byWin = byWindow('seven_day')
     const startOf = (ra: string) => Date.parse(ra) / 1000 - SPAN.seven_day
     const at = (ss: Sample[], st: number, dd: number) => ss.reduce((p, s) => (s.at <= st + dd * DAY ? Math.max(p, s.pct) : p), 0)
-    // a past week counts only if its readings start within its first 12 hours:
-    // one picked up mid-week would read 0% for the days before
     const past = [...byWin.entries()].filter(([ra, ss]) => ra !== w7.resetsAt && Date.parse(ra) <= now && ss.length >= 2)
       .sort((a, b) => Date.parse(a[0]) - Date.parse(b[0])).slice(-12)
-    const full = past.filter(([ra, ss]) => Math.min(...ss.map(s => s.at)) - startOf(ra) <= DAY / 2)
+    // Every past week with readings counts as measured, however late its
+    // first reading (until 2026-12 only those read in their first 12 hours
+    // did).  Before the first reading nothing was seen, so the days before it
+    // are filled: shaped like the history's work in that stretch and scaled to
+    // land on the first reading, or a straight line from 0% when the history
+    // has no work there (use elsewhere) or doesn't cover it.  A first reading
+    // of 0% leaves nothing to fill; from it on, the readings rule.
+    const measured = ([ra, ss]: [string, Sample[]]) => {
+      const wst = startOf(ra), first = ss.reduce((m, s) => (s.at < m.at ? s : m), ss[0]!)
+      const gap = (first.at - wst) / DAY, gw = hourly && wst >= hourly.covered ? hourly.work(wst, first.at) : 0
+      return (dd: number) => dd >= gap || first.pct <= 0 ? at(ss, wst, dd)
+        : first.pct * (gw > 0 ? hourly!.work(wst, wst + dd * DAY) / gw : dd / gap)
+    }
     const grid = Array.from({ length: 29 }, (_, i) => i / 4) // every 6 hours
     let out = pctGrid(x0, sy)
     const st = startOf(w7.resetsAt)
     const nowD = Math.max(0, Math.min(7, (now / 1000 - st) / DAY))
     const pctNow = d.est(w7)
-    const band7 = full.length >= 3 ? usualBand(grid, grid.map(dd => full.map(([ra, ss]) => at(ss, startOf(ra), dd))), sx, sy) : null
+    // Each past week as its % at a given day into it: measured weeks from
+    // their readings, then estimated ones, newest first.
+    const est = estWeeks(w7.resetsAt, past, startOf, DAY)
+    const weeks: ((dd: number) => number)[] = [...past.map(measured), ...est]
+    const nEst = est.length, tl = nEst ? '~' : ''
+    const band7 = weeks.length >= 3 ? usualBand(grid, grid.map(dd => weeks.map(f => f(dd))), sx, sy) : null
     const usual7 = band7?.u ?? NO_USUAL
     if (band7) out += band7.svg
     out += `<line x1="${sx(0)}" y1="${sy(0)}" x2="${sx(7)}" y2="${sy(100)}" stroke="${DIM}" stroke-dasharray="4 4"/>`
@@ -633,7 +751,7 @@ export const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last
         mk += ring(x, sy(p), C7)
       } else if (rw.r > 0) lines.push({ s: `Projected ${Math.round(Math.min(100, pctNow + rw.r * (dd - nowD) * 24))}%`, key: { col: pc7, kind: 'dash' } })
       lines.push({ s: `Even pace ${Math.round((dd / 7) * 100)}%`, key: { col: DIM, kind: 'dash' } })
-      if (usual7.p50.length) lines.push(...usualTips(usual7, i))
+      if (usual7.p50.length) lines.push(...usualTips(usual7, i, nEst > 0))
       else if (showLast) {
         const lp = lastPts.filter(q => q[0] <= dd)
         lines.push({ s: lp.length ? `Last week ${Math.round(lp[lp.length - 1]![1])}%` : 'Last week: no reading yet', key: { col: HIST } })
@@ -641,13 +759,13 @@ export const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last
       out += hover(hitRect(x - cw / 2, top, cw, base - top), mk, tipBox(x, top, H, lines))
     })
     const even = (nowD / 7) * 100
-    const usual = usual7.p50.length ? quant(full.map(([ra, ss]) => at(ss, startOf(ra), nowD)), 0.5) : null
+    const usual = usual7.p50.length ? quant(weeks.map(f => f(nowD)), 0.5) : null
     pace7 = {
-      svg: svgDoc(H, out), alt: `7D window at ${Math.round(pctNow)}%, even pace ${Math.round(even)}% by now${usual !== null ? `, usual ${Math.round(usual)}%` : ''}`,
-      right: runwayRight(rw, usual !== null ? `Usual ${Math.round(usual)}% by now` : `Even pace ${Math.round(even)}% by now`),
+      svg: svgDoc(H, out), alt: `7D window at ${Math.round(pctNow)}%, even pace ${Math.round(even)}% by now${usual !== null ? `, usual ${tl}${Math.round(usual)}%` : ''}`,
+      right: runwayRight(rw, usual !== null ? `Usual ${tl}${Math.round(usual)}% by now` : `Even pace ${Math.round(even)}% by now`),
       rightBad: rw.bad,
       legend: [...(mx7 ? legendOf(mx7) : [{ name: 'This week', col: C7 }]),
-        ...(usual7.p50.length ? [{ name: 'Usual', col: HIST }, { name: `Usual range: middle half of ${full.length} weeks`, col: mixV(CARD, HIST, 0.45) }] : showLast ? [{ name: 'Last week', col: HIST }] : []),
+        ...(usual7.p50.length ? [{ name: 'Usual', col: HIST }, { name: `Usual range: middle half of ${weeks.length} weeks${nEst ? `, ${nEst} estimated` : ''}`, col: mixV(CARD, HIST, 0.45) }] : showLast ? [{ name: 'Last week', col: HIST }] : []),
         { name: 'Dashed: even pace', col: DIM }],
     }
     text.push(`7D ${Math.round(pctNow)}% · ${pace7.right}`)
@@ -1041,11 +1159,16 @@ export const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last
   }
 
   // --- Projects: where the work went ---
+  // Hidden names (for screenshots): Project 1 is the range's biggest, and the
+  // same number is used in the drill-down, its pickers and its export.
+  const PW: Record<string, number> = {}
+  for (const k of keys) for (const [p, u] of Object.entries(D[k]?.p ?? {})) PW[p] = (PW[p] ?? 0) + u
+  const projOrder = Object.entries(PW).sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).map(e => e[0])
+  const alias: Record<string, string> = hide ? Object.fromEntries(projOrder.map((p, i) => [p, `Project ${i + 1}`])) : {}
+  const shown = (p: string) => alias[p] ?? p
   let projects: Chart | null = null
   {
-    const P: Record<string, number> = {}
-    for (const k of keys) for (const [p, u] of Object.entries(D[k]?.p ?? {})) P[p] = (P[p] ?? 0) + u
-    const all = Object.entries(P).sort((a, b) => b[1] - a[1])
+    const all = projOrder.map(p => [p, PW[p]!] as [string, number])
     if (all.length) {
       const topN = all.slice(0, 5), rest = all.slice(5).reduce((a, b) => a + b[1], 0)
       const rows = rest > 0 ? [...topN, ['Other', rest] as [string, number]] : topN
@@ -1053,19 +1176,21 @@ export const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last
       const max = Math.max(...rows.map(r => r[1]))
       let out = `<defs>${gradDef('pj', ME, false)}${gradDef('po', MODEL_COL.other!, false)}</defs>`, hv = ''
       const sum = all.reduce((a, b) => a + b[1], 0)
-      rows.forEach(([name, u], i) => {
+      rows.forEach(([raw, u], i) => {
+        const isRest = raw === 'Other' && i === rows.length - 1 && rest > 0
+        const name = isRest ? raw : shown(raw)
         const y = i * rowH + 4, w = Math.max(2, (u / max) * (HW - lx - 52))
         const nm = name.length > 20 ? name.slice(0, 19) + '…' : name
         out += `<text x="0" y="${y + 11}" fill="${INK}" font-size="11">${esc(nm)}</text>` +
-          rightBar(lx, y, w, 14, name === 'Other' && i === rows.length - 1 && rest > 0 ? 'url(#po)' : 'url(#pj)') +
+          rightBar(lx, y, w, 14, isRest ? 'url(#po)' : 'url(#pj)') +
           `<text x="${lx + w + 6}" y="${y + 11}" fill="${DIM}" font-size="11">${esc(valTxt(u))}</text>`
-        const isRest = name === 'Other' && i === rows.length - 1 && rest > 0
         hv += hover(hitRect(-4, y - 3, HW + 4, rowH), `<rect x="-4" y="${y - 3}" width="${HW + 4}" height="${rowH}" rx="4" fill="${INK}" fill-opacity=".07"/>`,
           tipBox(lx + w + 40, y - 3, Math.max(H, 48), [isRest ? `Other (${all.length - 5} folders)` : name, `${valTxt(u)} · ${Math.round((u / sum) * 100)}% of work`, `${fmt(u)} work units`]))
       })
       out += hv
-      projects = { svg: svgDoc(Math.max(H, 48), out), alt: `Top projects: ${rows.map(r => `${r[0]} ${valTxt(r[1])}`).join(', ')}`, right: `${unit}, ${range} days` }
-      text.push(`Projects: ${rows.slice(0, 3).map(r => `${r[0]} ${valTxt(r[1])}`).join(' · ')}`)
+      const label_ = (r: [string, number], i: number) => (rest > 0 && i === rows.length - 1 ? r[0] : shown(r[0]))
+      projects = { svg: svgDoc(Math.max(H, 48), out), alt: `Top projects: ${rows.map((r, i) => `${label_(r, i)} ${valTxt(r[1])}`).join(', ')}`, right: `${unit}, ${range} days` }
+      text.push(`Projects: ${rows.slice(0, 3).map((r, i) => `${label_(r, i)} ${valTxt(r[1])}`).join(' · ')}`)
     }
   }
 
@@ -1141,5 +1266,10 @@ export const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last
 
   // API-key mode: the meter's charts (pace, windows, limit by time) don't apply.
   if (money) pace = pace7 = windows = byTime = null
-  return { ok: Object.keys(D).length > 0, full: !!hist?.full, unit, tiles, daily, pace, pace7, windows, byTime, projects, hours, reread, text }
+  const dayWork: Record<string, number> = {}
+  for (const k of keys) dayWork[k] = dayTotal(D[k])
+  const weights: Record<string, number> = {}
+  for (const m of [...MODEL_ORDER, ...Object.keys(MMw)]) weights[m] = wOf(m)
+  return { ok: Object.keys(D).length > 0, full: !!hist?.full, unit, tiles, daily, pace, pace7, windows, byTime, projects, hours, reread, text,
+    per7, weights, dayWork, projOrder, alias }
 }
