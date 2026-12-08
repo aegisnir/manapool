@@ -158,7 +158,7 @@ export const manualText = (v: View | null, last: number | null, now: number, led
   L.push(`- \`/${CMD} resets\`: lists the limit resets you typed in.  \`add full 2026-12-10 5:00pm 2\` adds two Full resets; \`used full\` counts one down by hand; \`remove 1\` deletes a line.`)
   L.push(`- \`/${CMD} credits\`: the same for credits.  \`add 500 weekly 2027-01-08 Claude Duet\`; \`remove 1\`.`)
   L.push(`- \`/${CMD} test-notify\`: sends a test notification.`)
-  L.push(`- While a word after \`/${CMD}\` is typed, the rows under the prompt box list the words that fit and what each does (dates and times show their format).`)
+  L.push(`- While a word after \`/${CMD}\` is typed, the rows under the prompt box list the words that fit and what each does (dates and times show their format).  Terminal only for now; the desktop app shows the dim hint instead.`)
   L.push(`- \`/${CMD} close\`: closes this manual and History.`)
   L.push(`- \`/${CMD} mini\` or \`/${CMD} full\`: sets the band's size (also ⊖ and ⊕).`)
   L.push(`- \`/${CMD} theme\`: lists the nine colours; \`/${CMD} theme ruby\` picks one (also the Theme menu in the History pane).`, '')

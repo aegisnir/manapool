@@ -683,6 +683,9 @@ export const register: Register = on => {
   // Typeahead rows for /manapool's words (typeahead.ts), added under the
   // engine's own rows.  Any failure keeps the engine's rows as they were:
   // a hint must never get in the way of typing.
+  // As of 2026-12-08 only the terminal asks for these rows; the desktop app's
+  // prompt box doesn't send the request yet (argumentHint is its fallback).
+  // Kept so the rows appear there once the app starts asking.
   on('prompt.autocomplete', async ($, e, next) => {
     const prev = await next(e)
     try {

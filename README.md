@@ -77,7 +77,7 @@ Plus:
 - Both files are saved on the computer the session runs on, also when the command is sent from the phone app.
 - `/manapool resets` and `/manapool credits` keep the free limit resets and credits claude.ai lists under Settings → Usage, typed in by hand (Claude Code doesn't pass them to mods).  A notification 3 days and 1 day before each expires, and a used reset is counted down when the meter drops.
 - `/manapool test-notify` sends a test notification.
-- While you type a word after `/manapool`, the rows under the prompt box list the words that fit there and what each does.
+- While you type a word after `/manapool`, the rows under the prompt box list the words that fit there and what each does.  Terminal only for now: the desktop app doesn't ask mods for these rows yet, so there the dim hint after `/manapool` shows the options.
 - `/manapool close` closes the manual and History panes.  `/manapool mini` or `/manapool full` sets the band's size.
 - `/manapool theme` lists the nine colours; `/manapool theme ruby` picks one, as does the Theme menu in the History pane.
 - A pop-up when a warning gets worse, and a system notification when the 5-hour limit will run out within about 30 minutes (once per window).
