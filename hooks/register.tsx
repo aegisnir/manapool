@@ -224,7 +224,7 @@ async function openDrill($: any, d: Drill) {
   await loadSessions($, ((await read($, rangeAtom)) ?? 30) as HistRange)
 }
 
-// The band's ▤ and ⓘ: each opens or closes its own pane, and opening one
+// The band's ⊞ (▤ in a terminal) and ⓘ: each opens or closes its own pane, and opening one
 // closes the other, so only one Mana Pool pane is open at a time.
 // The app gives no sign that ⌘. hid the side panel: a hidden pane still reads
 // as open and shown, and opening an open pane does nothing.  So:
@@ -917,7 +917,7 @@ export const register: Register = on => {
         ].join('\n'),
       }
     }
-    // The panes' close and the band's ⊖/⊕ (▾/▴ in a terminal) as commands, for when a click does
+    // The panes' close and the band's ∨/∧ (▾/▴ in a terminal) as commands, for when a click does
     // nothing: some terminals drop mouse input, and a desktop side pane's own
     // close mark has been seen to do nothing.  (From aueibu's fork.)
     // /manapool theme lists the colours; /manapool theme ruby picks one (while
@@ -1104,13 +1104,35 @@ export const register: Register = on => {
     const tag = (w: Win) => (w.kind === 'five_hour' ? '5H' : '7D')
     const lab = { size: 'footnote', dimColor: true } as any // grey footnote text: labels and notes
     const spin = (key = 'spin') => (v.refreshing ? <Box flexShrink={0}><Text {...lab}>  </Text>{spinner(key)}</Box> : null)
-    const icon = (glyph: string, name: string, onPress: () => void) => <Button key={name} label={glyph} plain dimColor onPress={onPress} />
-    // Mini and Full.  In a terminal Claude Code draws its own [-] right beside
-    // the band (it hides the whole band), and ⊖ next to it read as a second
-    // minus.  There they are triangles, pointing the way the band moves: it
+    // The band's three buttons: History, Manual, and Mini or Full.
+    // Terminal: ▤ ⓘ, then triangles for Mini and Full.  Claude Code draws its own
+    // [-] right beside a terminal band (it hides the whole band), and ⊖ next to it
+    // read as a second minus.  The triangles point the way the band moves: it
     // sits on the prompt, so Full grows up (▴) and Mini folds down (▾).
+    // Desktop: ⊞ ⓘ ∨ ∧.  A button holds text only, and these characters come from
+    // different fonts, so at one size they drew at three heights and three
+    // weights.  Each gets the size step that brings it to ⓘ's height, and a
+    // little padding under it to lift its drawn shape onto ⓘ's centre line (the
+    // row centres each button, so the glyph rises by half the padding).
+    // shortcut: sizes and lifts were measured in a browser at estimated step
+    // sizes (band-icons mockup); tune ICONS here if the app draws them off-line.
     const tty = e.surface === 'terminal'
-    const toMini = tty ? '▾' : '⊖', toFull = tty ? '▴' : '⊕'
+    type IconName = 'History' | 'Manual' | 'Collapse' | 'Expand'
+    const ICONS: Record<IconName, { tty: string; glyph: string; size: 'body' | 'title'; lift: number }> = {
+      History: { tty: '▤', glyph: '⊞', size: 'title', lift: 0.2 },
+      Manual: { tty: 'ⓘ', glyph: 'ⓘ', size: 'body', lift: 0.06 },
+      Collapse: { tty: '▾', glyph: '∨', size: 'title', lift: 0.28 },
+      Expand: { tty: '▴', glyph: '∧', size: 'title', lift: 0.28 },
+    }
+    const icon = (name: IconName, onPress: () => void) => {
+      const ic = ICONS[name]
+      if (tty) return <Button key={name} label={ic.tty} plain dimColor onPress={onPress} />
+      return (
+        <Box key={name} paddingBottom={ic.lift}>
+          <Button key={name} label={name} plain dimColor onPress={onPress}><Text size={ic.size}>{ic.glyph}</Text></Button>
+        </Box>
+      )
+    }
     const openManual = () => togglePane($, PANE)
     const openHistory = () => togglePane($, HPANE)
     // A cost in the band's unit: % of 5H, or dollars in API-key mode.
@@ -1123,7 +1145,10 @@ export const register: Register = on => {
     // would otherwise push the buttons off the right edge or wrap a row.
     const cols = (e.props.bodyColumns as number) || 90
     const tw = (s: string) => s.length * (Svg ? 0.72 : 1) // measured: 6.3 px a character at footnote size on the desktop
-    const ICONS_W = 11 // the three icon buttons and the 1-cell gaps between them (about 100 px on the desktop)
+    // The three buttons and the 1-cell gaps between them: 11 cells in a
+    // terminal (generous, as before); 9 on the desktop (⊞ ⓘ ∨ draw about 35 px
+    // wide, plus the gaps and some slack for the buttons' own padding).
+    const ICONS_W = e.surface === 'terminal' ? 11 : 9
 
     // A meter's colours: the gradient's two ends and the empty track, by how full it is.
     // SVGs draw the track as the tip colour at 24% (TRACK), see-through, so
@@ -1238,7 +1263,18 @@ export const register: Register = on => {
       // if the line would still push the buttons off the right edge, groups
       // drop in order of least use: Cache, then Last turn, then the 7D bar,
       // and last "runs out in" shortens to "out in".  The 5H meter always stays.
-      const barCells = Svg ? MINI_W / 8.8 : Math.ceil(MINI_W / 8.8)
+      // Desktop: the bars and the Last turn pill first shrink to their least
+      // (MIN_BAR, and the pill to its words), so a narrow band keeps Cache.
+      // Widths are whole cells, so the gaps the row spreads come out even.
+      const cellsOf = (px: number) => Math.ceil(px / 8.8)
+      // The least a meter takes: a 16 px ring and "23.3%" beside it (or a bar
+      // that holds just "23.3%"), so a narrow band shrinks meters before it
+      // drops Cache.
+      const MIN_BAR = 6 * 8.8
+      const lastLabel = d.lt ? `${d.amt(d.ltCost)} · ${d.ratio.toFixed(1)}x` : ''
+      const pillMin = Math.max(cellsOf(lastLabel.length * 6.9 + 22), cellsOf(72))
+      const barCells = Svg ? cellsOf(MIN_BAR) : Math.ceil(MINI_W / 8.8)
+      let pillCells = Svg ? pillMin : Math.ceil(MINI_W / 8.8)
       const ringMode = !!Svg && !!rw5?.bad
       const runTxt = (short: boolean) => (!rw5?.bad ? '' : rw5.leftMs <= 0 ? ' limit reached' : `${short ? ' out in' : ' runs out in'} ${dur(rw5.leftMs)}`)
       const ringTxt = (w: Win) => `${d.est(w).toFixed(1)}%`
@@ -1255,64 +1291,132 @@ export const register: Register = on => {
         tw('Mana Pool') + (v.refreshing ? 3 : 0) + (v.money ? 2 + tw(`Session ${sesTxt}`) : 0) +
         wins.reduce((n, w) => n + (w.kind === 'seven_day' && !fit.w7 ? 0 : winCells(w, fit.short)), 0) +
         (fit.away ? 2 + tw(`Elsewhere ${elseTxt}`) : 0) +
-        (fit.last ? 2 + tw('Last turn ') + barCells : 0) +
+        (fit.last ? 2 + tw('Last turn ') + pillCells : 0) +
         (fit.cache ? 2 + tw(`Cache ${cacheTxt}`) : 0)
-      const room = cols - 2 - ICONS_W - 1 // one cell spare: the estimate is close, not exact
+      // One cell spare: the estimate is close, not exact.  The desktop's even
+      // row also keeps its least gap (2 cells) before the buttons.
+      const room = cols - 2 - ICONS_W - 1 - (Svg ? 2 : 0)
       for (const k of ['cache', 'away', 'last', 'w7'] as const) if (need() > room) fit[k] = false
       if (need() > room) fit.short = true
+
+      // Desktop: share the room left over.  The pill goes back to its usual
+      // width if it can; then the bars (7D and 5H, one width for both) grow
+      // until their longest words fit: the reset time, then the pace.  Past
+      // that the rest is spread as even gaps between the groups and the
+      // buttons, so the line reaches the right edge without leaning left.
+      // When a bar is too short to show its reset time, the bars become rings
+      // with the words beside them (a ring is 16 px, a bar at least 64), so
+      // the room a bar took carries the reset time instead.
+      const barWins = wins.filter(w => (w.kind !== 'seven_day' || fit.w7) && !(w.kind === 'five_hour' && ringMode))
+      const barText = (w: Win) => {
+        const pct = `${d.est(w).toFixed(1)}%`, rw = d.runway(w)
+        const reset = w.resetsAt ? dur(Date.parse(w.resetsAt) - now) : ''
+        const mid = rw.bad ? rw.text : rw.r > 0 ? (w.kind === 'five_hour' ? `~${rw.r.toFixed(1)}%/h` : `~${(rw.r * 24).toFixed(1)}%/day`) : ''
+        const opts = [
+          mid && reset ? `${pct} · ${mid} · resets in ${reset}` : '',
+          rw.bad ? `${pct} · ${mid}` : reset ? `${pct} · resets in ${reset}` : '',
+          reset && !rw.bad ? `${pct} · resets ${reset}` : '',
+          pct,
+        ]
+        return opts.filter(Boolean)
+      }
+      const inBar = (t: string) => t.length * 6.6 + 16 // px a label needs inside a bar (12 px medium type)
+      let barPx = MINI_W, shareCells = barCells, rings = false
+      if (Svg) {
+        if (fit.last && need() + cellsOf(MINI_W) - pillCells <= room) pillCells = Math.max(pillCells, cellsOf(MINI_W))
+        const spare = Math.max(0, Math.floor(room - need()))
+        shareCells = barCells + (barWins.length ? Math.floor(spare / barWins.length) : 0)
+        const fullCells = Math.max(barCells, ...barWins.map(w => cellsOf(inBar(barText(w)[0]!))))
+        barPx = Math.round(Math.min(shareCells, fullCells) * 8.8)
+        // Rings once the bar can't hold "resets" (the second choice) for every bar.
+        rings = barWins.length > 0 && barWins.some(w => barText(w).length > 1 && inBar(barText(w)[1]!) > barPx)
+      }
+      const ringWords = (w: Win) => barText(w).find(t => t.length * 6.3 + 22 <= shareCells * 8.8) ?? `${d.est(w).toFixed(1)}%`
+      // Desktop spreads the groups evenly (one flat row, columnGap the least
+      // gap); the terminal keeps its groups packed left, as before.
+      const spread = !!Svg
+      const ml = spread ? undefined : 2
+
+      const name = <Box key="name" flexShrink={0}><Text size="footnote" weight="semibold" wrap="truncate">Mana Pool</Text>{spin()}</Box>
+      const groups = [
+        // API-key mode: the session's cost stands where the meters would.
+        v.money ? (
+          <Box key="ses" marginLeft={ml} flexShrink={0} alignItems="center">
+            <Text {...lab} wrap="truncate">Session </Text>
+            <Text {...ft}>{sesTxt}</Text>
+          </Box>
+        ) : null,
+        ...wins.filter(w => w.kind !== 'seven_day' || fit.w7).map(w => (
+          <Box key={w.kind} marginLeft={ml} flexShrink={0} alignItems="center">
+            <Text {...lab} wrap="truncate">{tag(w)} </Text>
+            {w.kind === 'five_hour' && ringMode
+              ? <Box alignItems="center" flexShrink={0}>
+                  {ring(d.est(w) / 100, `r${w.kind}`)}
+                  <Text {...ft} weight="medium" color={toneKey(d.est(w))}> {ringTxt(w)}</Text>
+                  <Text {...ft} color="error"> ·{runTxt(true)}</Text>
+                </Box>
+              : rings
+                ? (() => {
+                    const t = ringWords(w), cut = t.indexOf(' ')
+                    return (
+                      <Box alignItems="center" flexShrink={0}>
+                        {ring(d.est(w) / 100, `r${w.kind}`)}
+                        <Text {...ft} weight="medium" color={toneKey(d.est(w))}> {cut < 0 ? t : t.slice(0, cut)}</Text>
+                        {cut < 0 ? null : <Text {...lab}>{t.slice(cut)}</Text>}
+                      </Box>
+                    )
+                  })()
+                : barIn(d.est(w) / 100, Svg ? (barText(w).find(t => inBar(t) <= barPx) ?? `${d.est(w).toFixed(1)}%`) : `${d.est(w).toFixed(1)}%`, barPx, 16, `m${w.kind}`)}
+            {w.kind === 'five_hour' && rw5?.bad && !ringMode ? <Text {...ft} color="error">{runTxt(fit.short)}</Text> : null}
+          </Box>
+        )),
+        // Elsewhere: points of 5H moved with no work on this computer.
+        fit.away ? (
+          <Box key="away" marginLeft={ml} flexShrink={0} alignItems="center">
+            <Text {...lab} wrap="truncate">Elsewhere </Text>
+            <Text {...ft} color="error">{elseTxt}</Text>
+          </Box>
+        ) : null,
+        // The last turn: grey label, then a pill coloured by the worse of
+        // Cost and Context; a dotted (amber) or dashed (red) border marks a warning.
+        d.lt && fit.last ? (
+          <Box key="last" marginLeft={ml} flexShrink={0} alignItems="center">
+            <Text {...lab} wrap="truncate">Last turn </Text>
+            {pill({ ...d.worst, label: lastLabel }, 'mini', true, 16, Svg ? Math.round(pillCells * 8.8) : MINI_W)}
+          </Box>
+        ) : null,
+        // Prompt cache clock: minutes until it expires (after that the next
+        // message pays a one-time cache write), or Expired.
+        d.idle !== null && fit.cache ? (
+          <Box key="cache" marginLeft={ml} flexShrink={0} alignItems="center">
+            <Text {...lab} wrap="truncate">Cache </Text>
+            <Text {...ft} color={d.warm ? 'warning' : 'suggestion'}>{cacheTxt}</Text>
+          </Box>
+        ) : null,
+      ]
+      const buttons = (
+        <Box key="buttons" alignItems="center" flexShrink={0} columnGap={1}>
+          {icon('History', openHistory)}
+          {icon('Manual', openManual)}
+          <Box>{icon('Expand', () => update($, mode, () => 'full'))}</Box>
+        </Box>
+      )
+      if (spread) {
+        return (
+          <Box paddingX={1} justifyContent="space-between" alignItems="center" columnGap={2}>
+            {name}
+            {groups}
+            {buttons}
+          </Box>
+        )
+      }
       return (
         <Box paddingX={1} justifyContent="space-between" alignItems="center">
           <Box alignItems="center" flexShrink={1} minWidth={0} overflow="hidden">
-            <Box flexShrink={0}><Text size="footnote" weight="semibold" wrap="truncate">Mana Pool</Text>{spin()}</Box>
-            {/* API-key mode: the session's cost stands where the meters would. */}
-            {v.money ? (
-              <Box marginLeft={2} flexShrink={0} alignItems="center">
-                <Text {...lab} wrap="truncate">Session </Text>
-                <Text {...ft}>{sesTxt}</Text>
-              </Box>
-            ) : null}
-            {wins.filter(w => w.kind !== 'seven_day' || fit.w7).map(w => (
-              <Box key={w.kind} marginLeft={2} flexShrink={0} alignItems="center">
-                <Text {...lab} wrap="truncate">{tag(w)} </Text>
-                {w.kind === 'five_hour' && ringMode
-                  ? <Box alignItems="center" flexShrink={0}>
-                      {ring(d.est(w) / 100, `r${w.kind}`)}
-                      <Text {...ft} weight="medium" color={toneKey(d.est(w))}> {ringTxt(w)}</Text>
-                      <Text {...ft} color="error"> ·{runTxt(true)}</Text>
-                    </Box>
-                  : barIn(d.est(w) / 100, `${d.est(w).toFixed(1)}%`, MINI_W, 16, `m${w.kind}`)}
-                {w.kind === 'five_hour' && rw5?.bad && !ringMode ? <Text {...ft} color="error">{runTxt(fit.short)}</Text> : null}
-              </Box>
-            ))}
-            {/* Elsewhere: points of 5H moved with no work on this computer. */}
-            {fit.away ? (
-              <Box marginLeft={2} flexShrink={0} alignItems="center">
-                <Text {...lab} wrap="truncate">Elsewhere </Text>
-                <Text {...ft} color="error">{elseTxt}</Text>
-              </Box>
-            ) : null}
-            {/* The last turn: grey label, then a pill coloured by the worse of
-                Cost and Context; a dotted (amber) or dashed (red) border marks a warning. */}
-            {d.lt && fit.last ? (
-              <Box marginLeft={2} flexShrink={0} alignItems="center">
-                <Text {...lab} wrap="truncate">Last turn </Text>
-                {pill({ ...d.worst, label: `${d.amt(d.ltCost)} · ${d.ratio.toFixed(1)}x` }, 'mini', true, 16, MINI_W)}
-              </Box>
-            ) : null}
-            {/* Prompt cache clock: minutes until it expires (after that the next
-                message pays a one-time cache write), or Expired. */}
-            {d.idle !== null && fit.cache ? (
-              <Box marginLeft={2} flexShrink={0} alignItems="center">
-                <Text {...lab} wrap="truncate">Cache </Text>
-                <Text {...ft} color={d.warm ? 'warning' : 'suggestion'}>{cacheTxt}</Text>
-              </Box>
-            ) : null}
+            {name}
+            {groups}
           </Box>
-          <Box alignItems="center" flexShrink={0} columnGap={1}>
-            {icon('▤', 'History', openHistory)}
-            {icon('ⓘ', 'Manual', openManual)}
-            <Box>{icon(toFull, 'Expand', () => update($, mode, () => 'full'))}</Box>
-          </Box>
+          {buttons}
         </Box>
       )
     }
@@ -1387,6 +1491,34 @@ export const register: Register = on => {
     // One model column in the Other models table: the columns share what the
     // label column leaves, so the table ends at the meters' right edge.
     const COLW = Math.max(10, Math.floor((CW - LABW) / Math.max(1, d.switchRows.length)))
+    // A long row drops its last parts (the clauses after each " · ") until it
+    // fits, instead of ending in "…": how many of `parts` fit in `room` cells.
+    // The first part always stays.  wrap="truncate" stays on the rows as a
+    // backstop, since the width is an estimate.
+    const fitParts = (parts: string[], room: number) => {
+      let n = parts.length
+      while (n > 1 && tw(parts.slice(0, n).join('')) > room) n--
+      return n
+    }
+    // A Full row's pill, in cells (pill() sizes it to its words), and the room
+    // a row's words have beside the label column and that pill.
+    const pillCells = (p: Pill) => (Svg ? Math.ceil((p.label.length * 6.9 + 22) / 8.8) : p.label.length + 2)
+    const rowRoom = (p?: Pill | null) => CW - LABW - (p ? pillCells(p) + 1 : 0)
+    // Turns: the strip and the legend keep their size; the words drop their
+    // last parts to fit beside them.
+    const turnsWords = (() => {
+      if (!d.ses) return 'no turns yet'
+      const parts = [
+        `${d.ses.turnCount} turn${d.ses.turnCount === 1 ? '' : 's'}`,
+        v.money ? '' : ` · used ${P(d.ses.since5h.units)} of 5H`,
+        share !== null && share !== undefined ? ` · ${Math.round(share * 100)}% of last hour's use` : '',
+      ].filter(Boolean)
+      const shown = Math.min(60, d.turns.length)
+      const stripCells = shown === 0 ? 0 : Svg ? Math.ceil((shown * 8 + 5) / 8.8) + 1 : shown + 1
+      const legendCells = tw(' re-reading   new work') + (Svg ? 3 : 2)
+      return parts.slice(0, fitParts(parts, CW - LABW - stripCells - legendCells - 1)).join('')
+    })()
+
     const sep = (k: string) => {
       // A 9 px strip with a 1 px line through its middle: the strip is the
       // spacing, so no margins (a full text row per line made Full scroll).
@@ -1405,9 +1537,9 @@ export const register: Register = on => {
         <Box justifyContent="space-between">
           <Box><Text size="footnote" weight="semibold">Mana Pool</Text>{version ? <Text size="footnote" dimColor>  v{version}</Text> : null}{v.money ? <Text size="footnote" dimColor>{version ? ' · ' : '  '}API key</Text> : null}{spin()}</Box>
           <Box columnGap={1}>
-            {icon('▤', 'History', openHistory)}
-            {icon('ⓘ', 'Manual', openManual)}
-            <Box>{icon(toMini, 'Collapse', () => update($, mode, () => 'mini'))}</Box>
+            {icon('History', openHistory)}
+            {icon('Manual', openManual)}
+            <Box>{icon('Collapse', () => update($, mode, () => 'mini'))}</Box>
           </Box>
         </Box>
 
@@ -1489,15 +1621,25 @@ export const register: Register = on => {
         <Box marginTop="sm" justifyContent="space-between">
           <Box flexShrink={1} minWidth={0}>
             {Lab('Last turn')}
-            {d.lt ? (
-              <Text wrap="truncate">
-                <Text size="footnote" tabular>{d.amt(d.ltCost)}</Text>
-                {/* Next turn: what the next turn here should cost (last 3 turns). */}
-                <Text {...lab}>{v.money ? '' : ' of 5H'} · next {d.nextU === null ? 'unpriced' : `~${P(d.nextU)}`} · new session ~{P(d.lt.f)} (</Text>
-                <Text size="footnote" tabular>{d.ratio.toFixed(1)}x</Text>
-                <Text {...lab}>) · hand-off: {d.turnsTxt(d.payback)}</Text>
-              </Text>
-            ) : <Text {...lab}>no finished turn yet</Text>}
+            {d.lt ? (() => {
+              // Drops "hand-off", then "new session", then "next" to fit.
+              const ltParts = [
+                `${d.amt(d.ltCost)}${v.money ? '' : ' of 5H'}`,
+                ` · next ${d.nextU === null ? 'unpriced' : `~${P(d.nextU)}`}`,
+                ` · new session ~${P(d.lt!.f)} (${d.ratio.toFixed(1)}x)`,
+                ` · hand-off: ${d.turnsTxt(d.payback)}`,
+              ]
+              const n = fitParts(ltParts, rowRoom(d.cost))
+              return (
+                <Text wrap="truncate">
+                  <Text size="footnote" tabular>{d.amt(d.ltCost)}</Text>
+                  {/* Next turn: what the next turn here should cost (last 3 turns). */}
+                  <Text {...lab}>{v.money ? '' : ' of 5H'}{n > 1 ? ltParts[1] : ''}{n > 2 ? ` · new session ~${P(d.lt!.f)} (` : ''}</Text>
+                  {n > 2 ? <Text size="footnote" tabular>{d.ratio.toFixed(1)}x</Text> : null}
+                  {n > 2 ? <Text {...lab}>){n > 3 ? ltParts[3] : ''}</Text> : null}
+                </Text>
+              )
+            })() : <Text {...lab}>no finished turn yet</Text>}
           </Box>
           <Box flexShrink={0} marginLeft={1}>{pill(d.cost, 'cost', false, 16, 0, true)}</Box>
         </Box>
@@ -1507,7 +1649,7 @@ export const register: Register = on => {
           <Box flexShrink={1} minWidth={0}>
             {Lab('Turns')}
             {strip()}
-            <Text {...lab} wrap="truncate">{d.ses ? `${d.ses.turnCount} turn${d.ses.turnCount === 1 ? '' : 's'}${v.money ? '' : ` · used ${P(d.ses.since5h.units)} of 5H`}${share !== null && share !== undefined ? ` · ${Math.round(share * 100)}% of last hour's use` : ''}` : 'no turns yet'}</Text>
+            <Text {...lab} wrap="truncate">{turnsWords}</Text>
           </Box>
           {/* The legend keeps its size; the turn count on the left shortens instead. */}
           <Box flexShrink={0} marginLeft={1} alignItems="center">{key(HIST, 'k1')}<Text {...lab}> re-reading  </Text>{key(ME, 'k2')}<Text {...lab}> new work</Text></Box>
@@ -1517,7 +1659,10 @@ export const register: Register = on => {
         <Box justifyContent="space-between">
           <Box flexShrink={1} minWidth={0}>
             {Lab('Context')}
-            <Text {...lab} wrap="truncate">{d.detail.why}</Text>
+            <Text {...lab} wrap="truncate">{(() => {
+              const parts = d.detail.why.split(' · ').map((t, i) => (i ? ` · ${t}` : t))
+              return parts.slice(0, fitParts(parts, rowRoom(d.detail))).join('')
+            })()}</Text>
           </Box>
           <Box flexShrink={0} marginLeft={1}>{pill(d.detail, 'detail', false, 16, 0, true)}</Box>
         </Box>
@@ -1528,9 +1673,15 @@ export const register: Register = on => {
           <Text wrap="truncate">
             <Text size="footnote" color={d.idle === null ? 'subtle' : d.warm ? 'warning' : 'suggestion'}>{d.idle === null ? 'No reply yet' : d.warm ? 'Active' : d.otherModel ? 'Model changed' : 'Expired'}</Text>
             <Text {...lab}>
-              {d.idle === null ? '' : d.warm
-                ? ` · expires in ${dur(d.ttl - d.idle)} · after that, ${d.reloadU === null ? 're-cache unpriced' : `next message costs +${P(d.reloadU)} to re-cache`}`
-                : ` · next message ${d.reloadU === null ? `re-caches ${fmt(d.ctxTok)} (unpriced)` : `costs +${P(d.reloadU)} to re-cache ${fmt(d.ctxTok)}`} · a new session caches ${fmt(d.base + d.ho.extra)}`}
+              {(() => {
+                // The status word, then its clauses, dropped from the end to fit.
+                const status = d.idle === null ? 'No reply yet' : d.warm ? 'Active' : d.otherModel ? 'Model changed' : 'Expired'
+                const rest = d.idle === null ? [] : d.warm
+                  ? [` · expires in ${dur(d.ttl - d.idle)}`, ` · after that, ${d.reloadU === null ? 're-cache unpriced' : `next message costs +${P(d.reloadU)} to re-cache`}`]
+                  : [` · next message ${d.reloadU === null ? `re-caches ${fmt(d.ctxTok)} (unpriced)` : `costs +${P(d.reloadU)} to re-cache ${fmt(d.ctxTok)}`}`, ` · a new session caches ${fmt(d.base + d.ho.extra)}`]
+                const parts = [status, ...rest]
+                return parts.slice(1, fitParts(parts, rowRoom())).join('')
+              })()}
             </Text>
           </Text>
         </Box>
@@ -1556,7 +1707,10 @@ export const register: Register = on => {
           <Box justifyContent="space-between">
             <Box flexShrink={1} minWidth={0}>
               {Lab('Resets')}
-              <Text wrap="truncate"><Text size="footnote">{xRow.lead}</Text><Text {...lab}>{xRow.rest}</Text></Text>
+              <Text wrap="truncate"><Text size="footnote">{xRow.lead}</Text><Text {...lab}>{(() => {
+                const parts = [xRow.lead, ...xRow.rest.split(' · ').filter(Boolean).map(t => ` · ${t}`)]
+                return parts.slice(1, fitParts(parts, rowRoom(xRow.pill))).join('')
+              })()}</Text></Text>
             </Box>
             {xRow.pill ? <Box flexShrink={0} marginLeft={1}>{pill(xRow.pill, 'resets', false, 16, 0, true)}</Box> : null}
           </Box>
@@ -1587,7 +1741,12 @@ export const register: Register = on => {
                 return (
                   <Box key={r.k} width={COLW} flexShrink={0} paddingRight={1}>
                     <Text size="footnote" tabular color={best ? 'success' : undefined} dimColor={!best} wrap="truncate">
-                      {d.ok ? `${once === null ? 'unpriced' : `+${d.amt(once)}`}, then ${d.amt(turn)}/turn` : '—'}
+                      {(() => {
+                        // A narrow column keeps the one-time cost and drops ", then …/turn".
+                        if (!d.ok) return '—'
+                        const parts = [once === null ? 'unpriced' : `+${d.amt(once)}`, `, then ${d.amt(turn)}/turn`]
+                        return parts.slice(0, fitParts(parts, COLW - 1)).join('')
+                      })()}
                     </Text>
                   </Box>
                 )

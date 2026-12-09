@@ -525,7 +525,7 @@ for (const range of [7, 30, 90] as const) {
   })
 }
 
-// /manapool close, mini and full: the panes' close and the band's ⊖/⊕ from the
+// /manapool close, mini and full: the panes' close and the band's ∨/∧ from the
 // prompt, for when a click does nothing.  (From aueibu's fork.)
 test('/manapool close closes both panes', async ($, on) => {
   const closed: string[] = []
@@ -551,8 +551,8 @@ for (const size of ['mini', 'full'] as const) {
   })
 }
 
-// The refresh spinner turns without redrawing the band, so a click on ▤, ⓘ or
-// ⊕/⊖ is never lost to a redraw.  Terminal: its own region on its own clock.
+// The refresh spinner turns without redrawing the band, so a click on ⊞, ⓘ or
+// ∨/∧ is never lost to a redraw.  Terminal: its own region on its own clock.
 test('terminal: the spinner turns in its own region', async ($, on) => {
   seed(on, viewOf(12, 30, { refreshing: true }))
   // Typed as a terminal drawing: `advance` (a Client's clock) exists only on
@@ -2001,15 +2001,24 @@ test('terminal: a pill is its words and brackets in the level colour', async ($,
 })
 
 // Claude Code draws its own [-] (hide the band) beside a terminal band, so
-// Mana Pool's Mini and Full are triangles there; the desktop keeps ⊖ and ⊕.
+// Mana Pool's Mini and Full are triangles there.  The desktop draws ⊞ ⓘ ∨ ∧,
+// each at its own size step so the three read as one set.
 for (const surface of ['terminal', 'desktop'] as const) {
   for (const size of ['full', 'mini'] as const) {
-    test(`${surface} ${size}: the size control`, async ($, on) => {
+    test(`${surface} ${size}: the three buttons`, async ($, on) => {
       seed(on, viewOf(12, 30), size)
       const ui: any = await $.ui.mount(BAND(surface))
-      const key = size === 'full' ? 'Collapse' : 'Expand'
-      const want = surface === 'terminal' ? (size === 'full' ? '▾' : '▴') : (size === 'full' ? '⊖' : '⊕')
-      expect((await ui.find({ type: 'Button', key } as any))?.props?.label).toBe(want)
+      const sizeKey = size === 'full' ? 'Collapse' : 'Expand'
+      const glyph = async (key: string) => {
+        const b = await ui.find({ type: 'Button', key } as any)
+        if (surface === 'terminal') return b?.props?.label
+        const t = ((await ui.findAll({ type: 'Text' } as any)) as any[]).find(x => ['⊞', 'ⓘ', '∨', '∧'].includes(x.text) && b && JSON.stringify(b).includes(x.text))
+        return t?.text
+      }
+      const want = surface === 'terminal'
+        ? ['▤', 'ⓘ', size === 'full' ? '▾' : '▴']
+        : ['⊞', 'ⓘ', size === 'full' ? '∨' : '∧']
+      expect([await glyph('History'), await glyph('Manual'), await glyph(sizeKey)]).toEqual(want)
       await ui.unmount()
     })
   }
@@ -2072,5 +2081,68 @@ test('History pane in a terminal: a picked day lists its sessions', async ($, on
   expect(await ui.findAll({ type: 'Svg' })).toEqual([])
   const buttons = ((await ui.findAll({ type: 'Button' })) as any[]).map(b => String(b.props?.label ?? ''))
   expect(buttons).toContain('Export CSV')
+  await ui.unmount()
+})
+
+// The desktop band at the three chat widths (Settings → Appearance →
+// Transcript width): about 72, 87 and 113 cells.  Mini keeps Cache at every
+// width (its bars and pill shrink first), its bars grow and gain the reset
+// time when there is room, and turn into rings when there is not.  Full drops
+// a row's last parts rather than ending it in "…".
+const TURN = { t: NOW / 1000 - 600, u: 2000, h: 0, f: 2000, n: 1, subs: 0, out: 10, ctx: 1000, k: 'sonnet', on: { sonnet: 1 }, onf: { sonnet: 1 } }
+const WIDE_VIEW = () => viewOf(12, 30, { session: { ...SESSION, compactionsAll: 0, turns: [TURN], turnCount: 1, lastSeen: NOW / 1000 - 60 } })
+const bandAt = (surface: 'terminal' | 'desktop', cols: number) =>
+  ({ plugin: 'manapool', component: 'AbovePrompt', surface, props: { bodyColumns: cols, hasSurvey: false } }) as any
+const svgAlts = async (ui: any) => ((await ui.findAll({ type: 'Svg' } as any)) as any[]).map(x => String(x.props?.alt ?? ''))
+
+for (const cols of [72, 87, 113]) {
+  test(`desktop Mini at ${cols} cells: Last turn and Cache both show`, async ($, on) => {
+    seed(on, WIDE_VIEW(), 'mini')
+    const ui = await $.ui.mount(bandAt('desktop', cols))
+    const w = await words(ui)
+    expect(w).toMatch(/Last turn/)
+    expect(w).toMatch(/Cache/)
+    await ui.unmount()
+  })
+}
+
+test('desktop Mini, wide: the bars grow and carry the reset time', async ($, on) => {
+  seed(on, WIDE_VIEW(), 'mini')
+  const ui = await $.ui.mount(bandAt('desktop', 113))
+  // The words inside each bar: the reset time, or when it runs out first.
+  const bars = ((await ui.findAll({ type: 'Svg' } as any)) as any[]).filter(x => /resets in|runs out in/.test(String(x.props?.alt ?? '')))
+  expect(bars.length).toBe(2)
+  for (const b of bars) expect(Number(b.props?.width)).toBeGreaterThan(92)
+  await ui.unmount()
+})
+
+test('desktop Mini, narrow: bars too short for the reset time become rings', async ($, on) => {
+  seed(on, WIDE_VIEW(), 'mini')
+  const ui = await $.ui.mount(bandAt('desktop', 72))
+  const alts = await svgAlts(ui)
+  // ring() names itself by its percent alone; a bar would carry its label.
+  expect(alts.filter(a => /^\d+%$/.test(a)).length).toBeGreaterThanOrEqual(2)
+  expect(alts.some(a => /resets|runs out/.test(a))).toBe(false)
+  await ui.unmount()
+})
+
+test('terminal Mini: the groups stay packed left, bars as before', async ($, on) => {
+  seed(on, WIDE_VIEW(), 'mini')
+  const ui = await $.ui.mount(bandAt('terminal', 113))
+  const w = await words(ui)
+  expect(w).toMatch(/12\.0%/)
+  expect(w).not.toMatch(/resets in/)
+  await ui.unmount()
+})
+
+test('desktop Full: Last turn drops its last parts when narrow, keeps them when wide', async ($, on) => {
+  seed(on, WIDE_VIEW())
+  let ui = await $.ui.mount(bandAt('desktop', 113))
+  expect(await words(ui)).toMatch(/hand-off/)
+  await ui.unmount()
+  ui = await $.ui.mount(bandAt('desktop', 60))
+  const w = await words(ui)
+  expect(w).toMatch(/Last turn/)
+  expect(w).not.toMatch(/hand-off/)
   await ui.unmount()
 })
