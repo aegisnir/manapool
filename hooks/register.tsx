@@ -16,7 +16,7 @@ import { applyUse, bandRow, creditsCommand, dueReminders, loadExtras, pruneExtra
 
 // The side pane's id.
 const PANE = 'manapool'
-const BUILD = '2026-12-08.1' // bump on each edit: the store's `loaded` key shows which build is running
+const BUILD = '2026-12-08.2' // bump on each edit: the store's `loaded` key shows which build is running
 const view = atom({ plugin: 'manapool', key: 'view' } as const, null, { shape: 'view-3' })
 const mode = atom({ plugin: 'manapool', key: 'mode' } as const, 'full', { shape: 'mode-3' })
 const lastReply = atom({ plugin: 'manapool', key: 'lastReply' } as const, null, { shape: 'last-3' })
@@ -613,8 +613,18 @@ export const register: Register = on => {
       if (limits.length === 0) {
         // No meter and nothing priced yet: nothing to show until a reply
         // comes back.  /cost above 0 counts as priced, so a reload (which
-        // empties `paid`) stays in dollars.
-        const priced = paid.length > 0 || (typeof usage.cost?.usd === 'number' && usage.cost.usd > 0)
+        // empties `paid`) stays in dollars.  But a subscription session
+        // resumed after a restart also has /cost above 0 and no reading until
+        // its first reply, and drew dollars (and handed them to the History
+        // pane) until then.  So /cost alone doesn't count while a 7D window
+        // saved from a subscription reading is still running: that reading is
+        // under a week old.  A turn paid in this process still switches.
+        // shortcut: an API key used within a week of a subscription waits for
+        // its first turn after a reload; upgrade if the sign-in kind becomes
+        // readable ($.session.identity(), see `paid`).
+        const saved = (await io.get('last').catch(() => undefined)) as View | undefined
+        const meterThisWeek = (saved?.wins ?? []).some(w => w.kind === 'seven_day' && !!w.resetsAt && Date.parse(w.resetsAt) > nowMs)
+        const priced = paid.length > 0 || (!meterThisWeek && typeof usage.cost?.usd === 'number' && usage.cost.usd > 0)
         if (!priced) {
           await io.show(v => ({ ...(v ?? { samples: [], updatedAt: now }), wins: [], money: undefined, updatedAt: now, ctx, model, refreshing: false, error: WAITING } as View))
           return

@@ -2,6 +2,10 @@
 
 All notable changes to Mana Pool.  Versions follow `version` in `.claude-plugin/plugin.json`.  To update: `claude plugin update manapool@aegisnir-plugins` from a shell (or `manapool@manapool` if you installed from the older listing); the new version loads in the next session.
 
+## 0.10.1 (2026-12-08)
+
+- **Fix: dollars on a subscription after a restart.**  A session resumed after restarting the app has a cost but no 5H or 7D reading until its first reply, which is what an API key looks like.  So until that reply the band showed dollars, and the History pane drew Limits and Activity in dollars without the pace and window charts for up to 5 minutes.  Now, while a 7D reading from the last week is on file, the session waits for its reply instead.
+
 ## 0.10.0 (2026-12-08)
 
 See why a session costs more than usual, get dollars on an API key, list the sessions behind each day, and track free resets.
