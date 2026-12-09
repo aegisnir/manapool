@@ -47,12 +47,16 @@ In the desktop app, Full looks best with **Settings → Appearance → Transcrip
 | 7D / 5H | How much of each limit is used, your pace, and when it resets.  Says **runs out in** when it would hit 100% first.  In Mini, a limit that would run out turns into a ring with its percent and **out in** beside it. |
 | Last turn | What your last message and its full reply cost (subagents included) in % of 5H, what the next turn should cost, what it would cost in a new session, and after how many turns a hand-off pays for itself. |
 | Turns | One bar per turn: grey for re-reading, violet for new work. |
-| Context | How big the conversation is, how fast it grows per turn, and turns left until Claude Code summarizes it automatically (auto-compact). |
+| Context | How big the conversation is, how fast it grows per turn, and turns left until Claude Code summarizes it automatically (auto-compact).  A bar under it splits the context into **start-up** (what a session sends before any work: tools, system prompt, MCP servers, skills, CLAUDE.md), **conversation** and **tool results**. |
+| Per turn | This session's work per turn against your usual (the middle of your newest 30 sessions from the last 30 days), and what makes the difference: a bigger start-up and the MCP server behind it, a long context, tool results, cache misses, subagents or thinking.  Green within your usual range, amber past it, red past 9 in 10 sessions. |
+| Advisor | Only when the session used the advisor: its calls and tokens, kept out of the work count (in one account's logs it did not move the 5H meter; see the manual).  In API-key mode, its share of the session's cost. |
 | Cache | Whether the conversation is still cached and when that expires, or what re-caching would cost. |
 | Limit check | Whether your 5-hour limit is its usual size right now, and how much of it was used **elsewhere**. |
 | Other models | What switching to each model would cost: once, and per turn after that.  Also what a hand-off to that model would cost. |
 
-A **History** pane (the ⊞ button on the band, ▤ in a terminal, or `/manapool history`), over 7, 30 or 90 days:
+A **History** pane (the ⊞ button on the band, ▤ in a terminal, or `/manapool history`), over 7, 30 or 90 days, in three views: **Limits**, **Activity** and **Cost**.
+
+**Limits**
 
 | Chart | Shows |
 |-------|-------|
@@ -62,11 +66,29 @@ A **History** pane (the ⊞ button on the band, ▤ in a terminal, or `/manapool
 | 7D pace | This week against an even pace to 100% at reset and against last week (your usual weeks, once there are 3), with a projection.  Until 4 weeks are measured, past weeks are estimated from your history, marked `~`. |
 | 5H windows | Every 5-hour window on a timeline: how far it climbed, and below it how big the limit was.  Green above usual, red below.  A run of red is a shrinking limit.  Size is measured as work per 1%, so windows that never reached 100% still count.  The right scale shows it as dollars at Opus API prices. |
 | Limit by time | How big the limit is by weekday and 4-hour block.  Shows whether it's bigger at night or on weekends.  A slot needs 3+ days of data before it's coloured in. |
+
+**Activity**
+
+| Chart | Shows |
+|-------|-------|
 | Projects | Work by the folder each session ran in. |
 | Hours | Work by weekday and hour of day. |
-| Re-reading | Re-reading against new work, per day. |
 
-Pick a day, a month (at 90D) or a project from the **Sessions** menu under Daily or Projects to list the sessions behind it: start, length, model, turns and share of 7D.  **Export CSV** saves the list to `~/Documents/Mana Pool/`.  **Hide Names** shows projects as Project 1, 2... in the charts, the list and the export, for screenshots.
+**Cost**
+
+| Chart | Shows |
+|-------|-------|
+| Re-reading | Re-reading against new work, per day. |
+| Start-up load | Each day's median start-up: built in at the bottom, then each optional part (MCP servers, CLAUDE.md, the skill list) in its own colour.  The six biggest parts get a colour; the rest share grey **Other**.  A table under it lists every part with its latest size, biggest size, first day seen and days present.  Click a part's name to see it alone, on its own scale. |
+| Per turn | Each day's median session against your usual for the range, with your usual range shaded.  Amber past it. |
+| Main causes | Sessions past your usual range by week (by day at 7D) and what made them costly, with a suggestion for the most common cause. |
+| Context and cost | Every session as a dot: its largest context against its work per turn.  On top: how many sessions passed twice your usual context, their share of the work, and how often they ran past your usual per turn against shorter sessions. |
+| Costliest sessions | The eight sessions with the most work in the range: day, turns, largest context, per turn against usual, share of the work and main cause. |
+| Start-up parts | This session's start-up, part by part, with a tick for your usual.  Optional parts (MCP servers, CLAUDE.md, the skill list) in rose: the ones you can trim. |
+
+Each view is drawn on its own: the app draws only so much chart in one pane, and all of them together passed it on a busy account.
+
+Pick a day, a month (at 90D) or a project from the **Sessions** menu under Daily or Projects (Activity has both) to list the sessions behind it: start, length, model, turns and share of 7D.  A session past your usual range of work per turn says how far past, and its main cause.  **Export CSV** saves the list to `~/Documents/Mana Pool/`.  **Hide Names** shows projects as Project 1, 2... in the charts, the list and the export, for screenshots.
 
 Hover any chart for exact numbers.  Each model keeps one colour everywhere (Opus, Sonnet, Fable, Mythos, Haiku, grey for any other), picked to stay distinct for colour-blind readers.  In the desktop app, the band and charts follow its Light and Dark setting.
 

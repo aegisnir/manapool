@@ -1,9 +1,9 @@
 // The History pane's charts.  Each chart is one SVG string.  Pure: no `$`.
 // `HW` (chart width) lives here because historyView changes it while drawing.
 
-import type { ByTimeCell, LedgerRow, Sample, View } from '../types'
-import { LISTW, SPAN, UNITS_PER_USD, cap, current, derive, dollarTxt, dur, esc, fmt, herePer1, herePts, keyOf, median, pctTxt, usd } from './numbers.js'
-import { CARD, DIM, DOWN, EMPTY, GRID, HIST, HOVER_CSS, INK, ME, MODEL_COL, RED, SEVEN, TILE, UP, duoOf, hexOk, mixV, paint, pair, palette, rgb, shiftEnd, shiftStart, tipOk } from './look.js'
+import type { ByTimeCell, LedgerRow, Sample, TrendRow, View } from '../types'
+import { LISTW, SPAN, UNITS_PER_USD, WHY_HIGH, WHY_MIN, cap, causesOf, current, derive, dollarTxt, dur, esc, fmt, herePer1, herePts, keyOf, median, pctTxt, quant, usd } from './numbers.js'
+import { AMBER, AMBER_INK, FONT, PART_COLS, PART_OTHER, CARD, DIM, DOWN, EMPTY, GRID, HIST, HOVER_CSS, INK, ME, MODEL_COL, RED, SEVEN, STARTUP, TILE, TOOLRES, UP, duoOf, hexOk, mixV, paint, pair, palette, rgb, shiftEnd, shiftStart, tipOk } from './look.js'
 import type { Ok } from './look.js'
 
 // ---------------------------------------------------------------------------
@@ -26,19 +26,12 @@ const byStrength = (a: string, b: string) => {
 // Chart width inside its card.  Set by historyView from the pane's width, so
 // every chart is drawn at its real size (crisp labels, aligned edges).
 let HW = 408
-const FONT = `font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif"`
 const pad2 = (n: number) => String(n).padStart(2, '0')
 export const keyOfDay = (d: Date) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`
 const dayOfKey = (k: string) => new Date(`${k}T12:00:00`)
 const shortDay = (k: string) => dayOfKey(k).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
 const WEEK = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
 const hourTxt = (h: number) => (h === 0 ? '12 AM' : h === 12 ? '12 PM' : h > 12 ? `${h - 12} PM` : `${h} AM`)
-const quant = (a: number[], q: number) => {
-  if (a.length === 0) return 0
-  const s = [...a].sort((x, y) => x - y)
-  const i = (s.length - 1) * q, lo = Math.floor(i), hi = Math.ceil(i)
-  return s[lo]! + (s[hi]! - s[lo]!) * (i - lo)
-}
 // A round axis top: 1, 2, 2.5 or 5 times a power of ten.
 const niceMax = (x: number) => {
   if (!(x > 0)) return 1
@@ -122,8 +115,8 @@ const ring = (x: number, y: number, col = INK) =>
 // one per day, or one per week (counted back from today) past 45 days.  At
 // 90 days a bar is about 4 px wide, too thin to aim at, and a tooltip per
 // day doubles the chart's size (see HOVER_CSS).
-const hoverSpans = (n: number) => {
-  const size = n > 45 ? 7 : 1, out: [number, number][] = []
+const hoverSpans = (n: number, size = n > 45 ? 7 : 1) => {
+  const out: [number, number][] = []
   for (let e = n - 1; e >= 0; e -= size) out.unshift([Math.max(0, e - size + 1), e])
   return out
 }
@@ -157,12 +150,25 @@ export type HistRange = 7 | 30 | 90
 // One row of the History pane on a surface without Svg (the terminal): a grey
 // label, the key figure in main text, the rest grey (red when `bad`).
 export type TextRow = { label: string; lead: string; rest: string; bad?: boolean }
-export type Chart = { svg: string; alt: string; right?: string; rightBad?: boolean; legend?: { name: string; col: string; glyph?: string }[]; note?: string }
+export type Chart = { svg: string; alt: string; right?: string; rightBad?: boolean; legend?: { name: string; col: string; glyph?: string }[]; note?: string
+  tip?: [string, string] }  // a suggestion under the chart: its title and why
+// One optional start-up part over the range, for the table under Start-up
+// load.  label: as shown (Hide Names: MCP 1, 2...); latest: its median on the
+// newest day it was there (latestDay); first: the first stored day it shows
+// up, with firstOrEarlier when that is also the first day parts were logged.
+export type SuPart = { name: string; label: string; col: string; latest: number; latestDay: string; biggest: number; first: string; firstOrEarlier: boolean; days: number }
+// One of the range's costliest sessions: the day it first worked, turns,
+// largest context, work per turn as times usual, the main cause past the
+// usual range ('' within it), and its share of the range's work.
+export type Costly = { day: string; turns: number; peak: number; x: number; cause: string; share: number }
 type HistView = {
   ok: boolean; full: boolean; unit: string
   tiles: { svg: string; alt: string } | null
   daily: Chart | null; pace: Chart | null; pace7: Chart | null; windows: Chart | null; byTime: Chart | null
-  projects: Chart | null; hours: Chart | null; reread: Chart | null
+  projects: Chart | null; hours: Chart | null; reread: Chart | null; startup: Chart | null
+  suTrend: Chart | null; perTurn: Chart | null; causes: Chart | null  // trends (0.10.0)
+  suParts: SuPart[]  // every optional start-up part of the range, for the table under Start-up load
+  ctxCost: Chart | null; costly: Costly[]  // Context and cost, Costliest sessions (0.10.0)
   text: TextRow[]  // the same, as rows, for a surface without Svg (the terminal)
   // For the drill-down (drill.ts), so its rows are measured as the charts are:
   per7: number                       // weighted work units per 1% of 7D (0: unknown)
@@ -173,7 +179,7 @@ type HistView = {
 }
 
 // hide: show projects as Project 1, 2... (by work in the range), for screenshots.
-export const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last: number | null, now: number, width = 424, hide = false): HistView => {
+export const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last: number | null, now: number, width = 424, hide = false, pick: string | null = null): HistView => {
   HW = Math.max(300, Math.min(1100, Math.floor(width))) - 16 // the card adds 8 px each side
   const hist = v.history
   const w7 = v.wins.find(w => w.kind === 'seven_day')
@@ -1204,6 +1210,55 @@ export const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last
     }
   }
 
+  // --- Start-up load (0.10.0): this session's, part by part, against the usual ---
+  // What a session sends before any work (scan.py's Why): tool definitions,
+  // the system prompt, MCP servers, the skill list, CLAUDE.md files.  Parts
+  // you choose (MCP servers, CLAUDE.md, skills) are rose, built-in ones grey;
+  // a tick marks each part's usual (the median of recent sessions).  Parts
+  // under 2% of the total share one row.  Hidden names: MCP servers become
+  // MCP 1, 2... by size (a server's name can say what you work on).
+  let startup: Chart | null = null
+  {
+    const w = v.session?.why
+    if (w && w.parts.length && w.startup > 0) {
+      type Row = { name: string; tok: number; opt: boolean; usual: number | null }
+      let mi = 0
+      const nameOf = (id: string, nm: string) => (hide && id.startsWith('mcp:') ? `MCP ${++mi}` : nm)
+      const big = w.parts.filter(p => p[2] >= 0.02 * w.startup)
+      const small = w.parts.filter(p => p[2] < 0.02 * w.startup)
+      const rows: Row[] = big.map(p => ({ name: nameOf(p[0], p[1]), tok: p[2], opt: !!p[3], usual: p[4] }))
+      if (small.length) {
+        rows.push({
+          name: `${small.length} more`, tok: small.reduce((a, p) => a + p[2], 0), opt: small.every(p => p[3]),
+          usual: small.every(p => p[4] !== null) ? small.reduce((a, p) => a + (p[4] ?? 0), 0) : null,
+        })
+      }
+      const rowH = 22, H = rows.length * rowH, lx = 126
+      const max = Math.max(...rows.map(r => Math.max(r.tok, r.usual ?? 0)), 1)
+      const span = HW - lx - 52
+      let out = '', hv = ''
+      rows.forEach((r, i) => {
+        const y = i * rowH + 4, bw = Math.max(2, (r.tok / max) * span)
+        const nm = r.name.length > 20 ? r.name.slice(0, 19) + '…' : r.name
+        out += `<text x="0" y="${y + 11}" fill="${INK}" font-size="11">${esc(nm)}</text>` +
+          rightBar(lx, y, bw, 14, r.opt ? STARTUP : HIST) +
+          (r.usual !== null && r.usual > 0 ? `<line x1="${lx + (r.usual / max) * span}" x2="${lx + (r.usual / max) * span}" y1="${y - 2}" y2="${y + 16}" stroke="${INK}" stroke-width="1.5"/>` : '') +
+          `<text x="${lx + Math.max(bw, r.usual ? (r.usual / max) * span : 0) + 6}" y="${y + 11}" fill="${DIM}" font-size="11">${fmt(r.tok)}</text>`
+        hv += hover(hitRect(-4, y - 3, HW + 4, rowH), `<rect x="-4" y="${y - 3}" width="${HW + 4}" height="${rowH}" rx="4" fill="${INK}" fill-opacity=".07"/>`,
+          tipBox(lx + bw + 40, y - 3, Math.max(H, 48), [r.name, `${fmt(r.tok)} tokens · ${Math.round((r.tok / w.startup) * 100)}% of start-up`,
+            r.usual !== null ? `Usual ${fmt(r.usual)}` : 'No usual yet', r.opt ? 'Optional' : 'Built in']))
+      })
+      out += hv
+      startup = {
+        svg: svgDoc(Math.max(H, 48), out),
+        alt: `Start-up load ${fmt(w.startup)} tokens: ${rows.map(r => `${r.name} ${fmt(r.tok)}`).join(', ')}`,
+        right: `${fmt(w.startup)} this session${w.usualStartup ? ` · usual ${fmt(w.usualStartup)}` : ''}`,
+        legend: [{ name: 'Optional', col: STARTUP }, { name: 'Built in', col: HIST }, { name: 'Usual', col: INK, glyph: '│' }],
+      }
+      text.push({ label: 'Start-up parts', lead: fmt(w.startup), rest: `${w.usualStartup ? ` (usual ${fmt(w.usualStartup)})` : ''} · ${rows.slice(0, 3).map(r => `${r.name} ${fmt(r.tok)}`).join(' · ')}` })
+    }
+  }
+
   // --- Hours: weekday x hour, one hue by strength ---
   let hours: Chart | null = null
   {
@@ -1274,12 +1329,358 @@ export const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last
     }
   }
 
+  // --- Trends (0.10.0): Start-up load, Per turn and Main causes ---
+  // From each day's trend rows (scan.py "Trends"), in list units as kept:
+  // Per turn and causes are ratios, so the model weights don't matter.  The
+  // usual, the usual range and each session's cause are worked out here over
+  // the range on screen, with the band's rule (numbers.ts causesOf), as the
+  // Sessions list under the charts does: a session is counted once over the
+  // range, in the week (day at 7D) it first worked.
+  const rowsOf = (k: string): TrendRow[] => hist?.days?.[k]?.w ?? []
+  type Ses = { u: number; n: number; su: number; pk: number; rc: number; subs: number; tr: number; th: number; first: number }
+  const sess = new Map<string, Ses>()
+  keys.forEach((k, i) => {
+    for (const [id, u, n, su, pk, rc, subs, tr, th] of rowsOf(k)) {
+      const s = sess.get(id) ?? { u: 0, n: 0, su: 0, pk: 0, rc: 0, subs: 0, tr: 0, th: 0, first: i }
+      s.u += u; s.n += n; s.su = Math.max(s.su, su); s.pk = Math.max(s.pk, pk); s.rc += rc
+      s.subs = Math.max(s.subs, subs); s.tr = tr; s.th += th * u
+      sess.set(id, s)
+    }
+  })
+  const all = [...sess.values()].filter(s => s.n > 0 && s.u > 0)
+  const pers = all.map(s => s.u / s.n)
+  const usual = pers.length >= WHY_MIN ? median(pers) : 0
+  const lo = usual > 0 ? quant(pers, 0.25) / usual : 0
+  const high = usual > 0 ? Math.max(WHY_HIGH, quant(pers, 0.75) / usual) : WHY_HIGH
+  // Hover targets: a day at 7D, a week past it.  The pane has one size limit
+  // for every chart together, and these three come after the older ones.
+  const trendSpans = (n: number) => hoverSpans(n, n > 7 ? 7 : 1)
+  const xTxt = (x: number) => `${x < 10 ? x.toFixed(1) : Math.round(x)}x`
+  const sx = (HW - 34) / keys.length, gap = sx > 6 ? 2 : 1, bw = Math.max(1, sx - gap), x0 = 34
+
+  // Start-up load: each day's median start-up, built in under optional, the
+  // optional part by part.  The six biggest parts across all stored days get
+  // a colour each (PART_COLS, so a part keeps its colour when the range
+  // changes); the rest share Other.  A day before parts were logged is one
+  // faded bar.  `pick` (a part from the table under the chart) draws that
+  // part alone, on its own scale, so a 2k part reads as clearly as a 12k one.
+  let suTrend: Chart | null = null
+  const suParts: SuPart[] = []
+  {
+    const H = 120, top = 16, base = H - 16
+    const sus = keys.map(k => hist?.days?.[k]?.su)
+    const allDays = Object.keys(hist?.days ?? {}).sort()
+    // Hide Names numbers servers as Start-up parts does (this session's, by
+    // size), so MCP 1 is the same server in both charts; others follow.
+    const alias = new Map<string, string>()
+    for (const p of v.session?.why?.parts ?? []) {
+      if (p[0].startsWith('mcp:') && p[2] >= 0.02 * (v.session?.why?.startup ?? 0)) alias.set(p[1], `MCP ${alias.size + 1}`)
+    }
+    const nm = (n: string) => (hide && n.endsWith(' MCP') ? (alias.get(n) ?? (alias.set(n, `MCP ${alias.size + 1}`), alias.get(n)!)) : n)
+    // The six coloured parts: biggest day across every stored day, ties by name.
+    const biggest = new Map<string, number>(), firstSeen = new Map<string, string>()
+    for (const k of allDays) for (const [p, t] of Object.entries(hist?.days?.[k]?.sp ?? {})) {
+      biggest.set(p, Math.max(biggest.get(p) ?? 0, t))
+      if (!firstSeen.has(p)) firstSeen.set(p, k)
+    }
+    const slots = [...biggest].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, PART_COLS.length).map(([p]) => p)
+    const colOf = (p: string) => PART_COLS[slots.indexOf(p)] ?? PART_OTHER
+    // The first day any part was logged: a part seen that day may be older.
+    const firstLogged = allDays.find(k => (hist?.days?.[k]?.su?.[1] ?? null) !== null)
+    // One day's optional parts, scaled so they add up to its optional median
+    // (each part's median is its own, so their sum can run a little over).
+    const dayParts = (k: string, opt: number) => {
+      const sp = hist?.days?.[k]?.sp ?? {}
+      const sum = Object.values(sp).reduce((a, b) => a + b, 0)
+      const f = sum > opt && sum > 0 ? opt / sum : 1
+      const named = slots.map(p => (sp[p] ?? 0) * f)
+      return { named, other: Math.max(0, opt - named.reduce((a, b) => a + b, 0)) }
+    }
+    if (sus.some(s => s && s[0] > 0)) {
+      // Every optional part of the range, for the table under the chart.
+      const rows = new Map<string, SuPart>()
+      keys.forEach(k => {
+        for (const [p, t] of Object.entries(hist?.days?.[k]?.sp ?? {})) {
+          const r = rows.get(p) ?? { name: p, label: nm(p), col: colOf(p), latest: 0, latestDay: k, biggest: 0, first: firstSeen.get(p) ?? k, firstOrEarlier: firstSeen.get(p) === firstLogged, days: 0 }
+          r.latest = t; r.latestDay = k; r.biggest = Math.max(r.biggest, t); r.days++
+          rows.set(p, r)
+        }
+      })
+      suParts.push(...[...rows.values()].sort((a, b) => b.latestDay.localeCompare(a.latestDay) || b.latest - a.latest))
+      const picked = pick && rows.has(pick) ? pick : null
+      let out = '', hv = ''
+      // The axis: a closer top than niceMax (start-ups sit near 100k, where
+      // its next step, 200k, halves the bars); a picked part gets its own.
+      const vals = picked ? keys.map(k => hist?.days?.[k]?.sp?.[picked] ?? 0) : sus.map(s => s?.[0] ?? 0)
+      const top0 = Math.max(0, ...vals) * 1.08
+      const p10 = 10 ** Math.floor(Math.log10(Math.max(1, top0)))
+      const max = ([1, 1.2, 1.5, 2, 3, 4, 5, 6, 8, 10].find(m => m * p10 >= top0) ?? 10) * p10
+      const sy = (x: number) => (x / max) * (base - top)
+      out += [0, max / 2, max].map(t => gridLine(x0, base - sy(t), fmt(t))).join('')
+      const drawn = new Set<string>()
+      let anyOther = false
+      keys.forEach((k, i) => {
+        const s = sus[i]
+        const x = x0 + i * sx + gap / 2
+        if (picked) {
+          const t = vals[i]!
+          if (t > 0) out += upBar(x, base - sy(t), bw, sy(t), colOf(picked) === PART_OTHER ? TOOLRES : colOf(picked))
+          return
+        }
+        if (!s || s[0] <= 0) return
+        if (s[1] === null) { out += upBar(x, base - sy(s[0]), bw, sy(s[0]), HIST, 0.4); return }
+        // built in at the base, then the six in slot order, then Other on top;
+        // a hairline of card between segments keeps neighbours apart
+        const segs: [number, string][] = [[s[0] - s[1], HIST]]
+        const { named, other } = dayParts(k, s[1])
+        named.forEach((t, j) => { if (t > 0) { segs.push([t, PART_COLS[j]!]); drawn.add(slots[j]!) } })
+        if (other > 0) { segs.push([other, PART_OTHER]); anyOther = true }
+        let acc = 0
+        segs.forEach(([t, c], j) => {
+          const h = sy(t), y = base - sy(acc) - h
+          out += j === segs.length - 1 ? upBar(x, y, bw, Math.max(0.5, h - 0.8), c) : `<rect x="${x}" y="${y + 0.8}" width="${bw}" height="${Math.max(0.5, h - 0.8)}" fill="${c}"/>`
+          acc += t
+        })
+      })
+      for (const [a, z] of trendSpans(keys.length)) {
+        const cx = x0 + ((a + z + 1) / 2) * sx
+        const ss = sus.slice(a, z + 1).filter((s): s is [number, number | null, number] => !!s && s[0] > 0)
+        const lines: TipLine[] = [spanName(a, z)]
+        if (picked) {
+          const t = vals.slice(a, z + 1).filter(x => x > 0)
+          lines.push(t.length ? `${nm(picked)} ${fmt(median(t))}` : `No ${nm(picked)}`)
+        } else if (ss.length) {
+          const tok = median(ss.map(s => s[0])), n = ss.reduce((p, s) => p + s[2], 0)
+          lines.push(`${fmt(tok)} start-up · ${n} session${n === 1 ? '' : 's'}`)
+          const opt = ss.filter(s => s[1] !== null).map(s => s[1] as number)
+          if (!opt.length) lines.push('Parts not logged')
+          else {
+            lines.push({ s: `Built in ${fmt(tok - median(opt))}`, key: { col: HIST } })
+            // every part of the span, biggest first, with its colour
+            const parts: Record<string, number[]> = {}
+            for (const k of keys.slice(a, z + 1)) for (const [p, t] of Object.entries(hist?.days?.[k]?.sp ?? {})) (parts[p] ??= []).push(t)
+            const list = Object.entries(parts).map(([p, t]) => [p, median(t)] as const).sort((x, y) => y[1] - x[1])
+            list.slice(0, 10).forEach(([p, t]) => lines.push({ s: `${nm(p)} ${fmt(t)}`, key: { col: colOf(p) } }))
+            if (list.length > 10) lines.push(`${list.length - 10} more, under 1k each`)
+          }
+        } else lines.push('No sessions began')
+        hv += hover(hitRect(x0 + a * sx, top, (z - a + 1) * sx, base - top), a === z ? crossX(cx, top, base) : `<rect x="${x0 + a * sx}" y="${top}" width="${(z - a + 1) * sx}" height="${base - top}" fill="${INK}" fill-opacity=".07"/>`,
+          tipBox(cx, top, H, lines))
+      }
+      out += label(x0 + 2, H - 2, shortDay(keys[0]!)) + label(HW, H - 2, 'Today', 'end') + hv
+      const firstS = sus.find(s => s && s[0] > 0)!, lastS = [...sus].reverse().find(s => s && s[0] > 0)!
+      const pr = picked ? rows.get(picked)! : null
+      suTrend = {
+        svg: svgDoc(H, out),
+        alt: pr ? `${pr.label} per day, ${fmt(pr.latest)} on ${shortDay(pr.latestDay)}, at most ${fmt(pr.biggest)}`
+          : `Start-up load per day, ${fmt(firstS[0])} to ${fmt(lastS[0])} tokens over ${range} days`,
+        right: pr ? `${pr.label} alone` : `${fmt(firstS[0])} → ${fmt(lastS[0])}`,
+        // the legend names every coloured part drawn anywhere in the range
+        legend: pr ? [{ name: pr.label, col: colOf(pr.name) === PART_OTHER ? TOOLRES : colOf(pr.name) }]
+          : [...slots.filter(p => drawn.has(p)).map(p => ({ name: nm(p), col: colOf(p) })),
+            ...(anyOther ? [{ name: 'Other', col: PART_OTHER }] : []), { name: 'Built in', col: HIST }],
+        note: pr ? 'Own scale.' : 'Median per session.',
+      }
+      text.push({ label: 'Start-up load', lead: `${fmt(firstS[0])} → ${fmt(lastS[0])}`, rest: ' a session' })
+    }
+  }
+
+  // Per turn: each day's median session against the range's usual, on a
+  // plain scale from 0 (a short bar reads as less, never as negative), with
+  // the usual range shaded and 1x dashed.  Amber past the usual range.
+  let perTurn: Chart | null = null
+  if (usual > 0) {
+    const H = 120, top = 10, base = H - 16, cap4 = 4
+    const sy = (x: number) => (Math.min(cap4, x) / cap4) * (base - top)
+    const dayR = keys.map(k => rowsOf(k).filter(r => r[2] > 0 && r[1] > 0).map(r => r[1] / r[2] / usual).sort((a, b) => a - b))
+    let out = `<rect x="${x0}" y="${base - sy(high)}" width="${HW - x0}" height="${sy(high) - sy(lo)}" fill="${INK}" fill-opacity=".06"/>` +
+      [0, 1, 2, 3, 4].map(t => `<line x1="${x0}" x2="${HW}" y1="${base - sy(t)}" y2="${base - sy(t)}" stroke="${GRID}"/>${label(x0 - 4, base - sy(t) + 3, `${t}x`, 'end')}`).join('')
+    let hv = ''
+    dayR.forEach((r, i) => {
+      if (!r.length) return
+      const med = median(r), x = x0 + i * sx + gap / 2, over = med > high
+      out += upBar(x, base - Math.max(1, sy(med)), bw, Math.max(1, sy(med)), over ? AMBER : HIST) +
+        (med > cap4 ? label(x + bw / 2, top - 1, '▲', 'middle', AMBER_INK) : '')
+    })
+    out += `<line x1="${x0}" x2="${HW}" y1="${base - sy(1)}" y2="${base - sy(1)}" stroke="${INK}" stroke-opacity=".55" stroke-dasharray="3 2"/>`
+    for (const [a, z] of trendSpans(keys.length)) {
+      const cx = x0 + ((a + z + 1) / 2) * sx
+      const r = dayR.slice(a, z + 1).flat().sort((p, q) => p - q)
+      const lines = r.length
+        ? [spanName(a, z), `Median session ${xTxt(median(r))} usual`, `${r.length} session${r.length === 1 ? '' : 's'} · ${r.filter(x => x > high).length} past usual range`, `Highest ${xTxt(r[r.length - 1]!)}`]
+        : [spanName(a, z), 'No turns']
+      hv += hover(hitRect(x0 + a * sx, top, (z - a + 1) * sx, base - top), a === z ? crossX(cx, top, base) : `<rect x="${x0 + a * sx}" y="${top}" width="${(z - a + 1) * sx}" height="${base - top}" fill="${INK}" fill-opacity=".07"/>`,
+        tipBox(cx, top, H, lines))
+    }
+    out += label(x0 + 2, H - 2, shortDay(keys[0]!)) + label(HW, H - 2, 'Today', 'end') + hv
+    const past = all.filter(s => s.u / s.n / usual > high).length
+    perTurn = {
+      svg: svgDoc(H, out), alt: `Work per turn per day against the usual; ${past} of ${all.length} sessions past the usual range`,
+      right: `usual range ${xTxt(lo)} to ${xTxt(high)}`,
+      legend: [{ name: 'Within usual range', col: HIST }, { name: 'Past usual range', col: AMBER }, { name: 'Usual', col: INK, glyph: '┄' }],
+      note: `Each day's median session, against the median of ${all.length} sessions.  ▲ past 4x.`,
+    }
+    text.push({ label: 'Per turn', lead: `${past} of ${all.length}`, rest: ` sessions past the usual range, ${xTxt(lo)} to ${xTxt(high)}` })
+  }
+
+  // Main causes: the sessions past the usual range, by week (day at 7D)
+  // and the first cause the band's rule names, with one suggestion for the
+  // most common.
+  let causes: Chart | null = null, ctxCost: Chart | null = null
+  const costly: Costly[] = []
+  if (usual > 0) {
+    const ORDER = ['long', 'tools', 'recache', 'startup', 'subagents', 'thinking', 'other'] as const
+    type C = typeof ORDER[number]
+    const NAMES: Record<C, string> = { long: 'Long context', tools: 'Tool results', recache: 'Cache misses', startup: 'Start-up', subagents: 'Subagents', thinking: 'Thinking', other: 'No single cause' }
+    const TIPS: Record<C, [string, string]> = {
+      long: ['Hand off sooner, or run /compact.', 'Every turn re-reads the whole conversation, so each turn of a long session costs more than the last.'],
+      tools: ['Read parts of large files, and narrow searches.', 'Tool output stays in the context and is re-read every turn.'],
+      recache: ['Hand off or run /compact before a long break.', 'Once the cache expires, the next message pays for the whole conversation again, even one that asks for a handoff.'],
+      startup: ['Turn off MCP servers this project doesn’t use.', 'Every session and every subagent sends them before any work.'],
+      subagents: ['Save subagents for big searches.', 'Each one sends its own start-up.'],
+      thinking: ['Lower the effort level for routine work.', 'Thinking is output, the most expensive kind of token.'],
+      other: ['No single habit stands out.', 'Open a week’s sessions in the Sessions list below.'],
+    }
+    const sus = all.map(s => s.su).filter(x => x > 0), pks = all.map(s => s.pk).filter(x => x > 0), ths = all.map(s => s.th / s.n)
+    const cols = range === 7 ? 7 : Math.ceil(range / 7)
+    const colOf = (i: number) => (range === 7 ? i : cols - 1 - Math.floor((keys.length - 1 - i) / 7))
+    const M = ORDER.map(() => Array<number>(cols).fill(0))
+    let n = 0
+    for (const s of all) {
+      const per = s.u / s.n
+      if (per / usual <= high) continue
+      const first = causesOf({
+        startup: s.su, usualStartup: sus.length >= WHY_MIN ? median(sus) : null, peak: s.pk, usualPeak: pks.length >= WHY_MIN ? median(pks) : null,
+        trShare: s.tr, recaches: s.rc, subagents: s.subs, think: s.th / s.n, usualThink: median(ths), thinkShare: s.th / s.u,
+      })[0]
+      M[ORDER.indexOf((first ?? 'other') as C)]![colOf(s.first)]! += 1
+      n++
+    }
+    if (n > 0) {
+      const lx = 92, rowH = 19, cw = (HW - lx) / cols, H = ORDER.length * rowH + 16
+      const max = Math.max(1, ...M.flat())
+      // A count's colour by its cell's depth, per mode: white on the deeper
+      // cells, ink on the paler.  Light's ramp is mid-tone, so white starts
+      // sooner there (APCA: Lc 53 or more either side of the switch).
+      const [inkD, inkL] = duoOf(INK)
+      const numCol = (f: number) => pair(f > 0.5 ? '#ffffff' : inkD!, f > 0.25 ? '#ffffff' : inkL!)
+      const colName = (j: number) => {
+        if (range === 7) return longDay(keys[j]!)
+        const z = keys.length - 1 - (cols - 1 - j) * 7, a = Math.max(0, z - 6)
+        return spanName(a, z)
+      }
+      let out = '', hv = ''
+      ORDER.forEach((c, r) => {
+        const y = r * rowH
+        out += `<text x="0" y="${y + 13}" fill="${INK}" font-size="11">${NAMES[c]}</text>`
+        M[r]!.forEach((v, j) => {
+          const x = lx + j * cw
+          out += `<rect x="${x + 1}" y="${y + 1}" width="${cw - 2}" height="${rowH - 2}" rx="3" fill="${v ? TOOLRES : EMPTY}"${v ? ` fill-opacity="${(0.3 + (0.7 * v) / max).toFixed(2)}"` : ''}/>` +
+            (v ? label(x + cw / 2, y + 13, String(v), 'middle', numCol(v / max)) : '')
+          // a tooltip on filled cells only: an empty one has nothing to say,
+          // and 91 of them at 90 days would double the chart's size
+          if (v) hv += hover(hitRect(x, y, cw, rowH), `<rect x="${x + 1}" y="${y + 1}" width="${cw - 2}" height="${rowH - 2}" rx="3" fill="none" stroke="${INK}" stroke-width="1.5"/>`,
+            tipBox(x + cw, y, H, [colName(j), `${NAMES[c]}: ${v} session${v === 1 ? '' : 's'}`]))
+        })
+      })
+      for (let j = range === 7 ? 0 : cols % 4; j < cols; j += range === 7 ? 2 : 4) {
+        const k = range === 7 ? keys[j]! : keys[Math.max(0, keys.length - 1 - (cols - 1 - j) * 7 - 6)]!
+        out += label(lx + j * cw + cw / 2, ORDER.length * rowH + 12, shortDay(k), 'middle')
+      }
+      out += hv
+      const tot = M.map(r => r.reduce((a, b) => a + b, 0))
+      const top = ORDER[tot.indexOf(Math.max(...tot))]!
+      causes = {
+        svg: svgDoc(H, out), alt: `Sessions past the usual range by ${range === 7 ? 'day' : 'week'} and cause; ${n} sessions, most often ${NAMES[top].toLowerCase()}`,
+        right: `${n} session${n === 1 ? '' : 's'} · most often ${NAMES[top].toLowerCase()}`,
+        note: `Sessions past the usual range, by ${range === 7 ? 'day' : 'week'} and cause.`,
+        tip: TIPS[top],
+      }
+      text.push({ label: 'Main causes', lead: '', rest: ORDER.map((c, i) => (tot[i] ? `${NAMES[c]} ${tot[i]}` : '')).filter(Boolean).join(' · ') },
+        { label: 'Suggestion', lead: TIPS[top][0], rest: '' })
+    }
+    let hv_ = ''
+    // Context and cost (0.10.0): every session of the range, by its largest
+    // context and its work per turn against usual, with three numbers on
+    // top: how many passed 2x the usual context (the Per turn row's "long
+    // context" line), their share of the work, and how often they ran past
+    // the usual range against shorter ones.  Dots carry no tooltip each (500
+    // of them would pass one chart's size limit); hover is by context band.
+    const uPeak = pks.length >= WHY_MIN ? median(pks) : 0
+    if (uPeak > 0 && all.length >= WHY_MIN) {
+      const thr = 2 * uPeak, totU = all.reduce((a, s) => a + s.u, 0)
+      const isLong = (s: Ses) => s.pk >= thr, past = (s: Ses) => s.u / s.n / usual > high
+      const longS = all.filter(isLong), shortS = all.filter(s => !isLong(s))
+      const pct = (a: number, b: number) => `${b > 0 ? Math.round((a / b) * 100) : 0}%`
+      const stats: [[string, string], [string, string], [string, string]] = [
+        [pct(longS.length, all.length), `of sessions passed ${fmt(thr)} context`],
+        [pct(longS.reduce((a, s) => a + s.u, 0), totU), 'of the work was in them'],
+        [`${pct(longS.filter(past).length, longS.length)} vs ${pct(shortS.filter(past).length, shortS.length)}`, 'past usual per turn, long vs shorter'],
+      ]
+      const TH = 40, top = TH + 8, H = TH + 8 + 150, base = H - 16, lx = 34
+      const tw = (HW - 16) / 3
+      let out = stats.map(([big, small], i) =>
+        `<rect x="${i * (tw + 8)}" y="0" width="${tw}" height="${TH}" rx="6" fill="${INK}" fill-opacity=".05"/>` +
+        `<text x="${i * (tw + 8) + 10}" y="18" font-size="15" font-weight="600" fill="${INK}">${esc(big)}</text>` + label(i * (tw + 8) + 10, 32, small)).join('')
+      // x: largest context, from 0; y: times usual per turn on a doubling scale
+      const xTop0 = Math.max(...all.map(s => s.pk)) * 1.04
+      const x10 = 10 ** Math.floor(Math.log10(Math.max(1, xTop0)))
+      const xMax = ([1, 1.2, 1.5, 2, 3, 4, 5, 6, 8, 10].find(m => m * x10 >= xTop0) ?? 10) * x10
+      const X = (v: number) => lx + (Math.min(v, xMax) / xMax) * (HW - lx)
+      const L2 = (v: number) => Math.log2(Math.max(0.125, Math.min(32, v)))
+      const Y = (v: number) => base - ((L2(v) + 3) / 8) * (base - top)
+      out += `<rect x="${lx}" y="${Y(high)}" width="${HW - lx}" height="${Y(lo) - Y(high)}" fill="${INK}" fill-opacity=".06"/>`
+      for (const t of [0.125, 0.25, 0.5, 1, 2, 4, 8, 16, 32]) out += `<line x1="${lx}" x2="${HW}" y1="${Y(t)}" y2="${Y(t)}" stroke="${GRID}"/>` + label(lx - 4, Y(t) + 3, `${t}x`, 'end')
+      out += `<line x1="${lx}" x2="${HW}" y1="${Y(1)}" y2="${Y(1)}" stroke="${INK}" stroke-opacity=".55" stroke-dasharray="3 2"/>`
+      for (let t = 0; t <= xMax; t += xMax / 4) out += label(X(t), H - 2, fmt(t), t === 0 ? 'start' : t >= xMax ? 'end' : 'middle')
+      out += `<line x1="${X(thr)}" x2="${X(thr)}" y1="${top}" y2="${base}" stroke="${INK}" stroke-opacity=".5" stroke-dasharray="2 2"/>` +
+        label(X(thr) + 4, top + 9, `2× usual context, ${fmt(thr)}`, 'start', INK)
+      // the dots, in two groups (within, past) so each circle is short
+      const dot = (s: Ses) => `<circle cx="${X(s.pk)}" cy="${Y(s.u / s.n / usual)}" r="3"/>`
+      out += `<g fill="${HIST}" stroke="${CARD}" stroke-width="1">${all.filter(s => !past(s)).map(dot).join('')}</g>` +
+        `<g fill="${AMBER}" stroke="${CARD}" stroke-width="1">${all.filter(past).map(dot).join('')}</g>`
+      const over = all.filter(s => s.u / s.n / usual > 32)
+      if (over.length) out += label(HW, top + 9, `▲ ${over.length} past 32x`, 'end', AMBER_INK)
+      // hover: eight context bands
+      const NB = 8
+      for (let b = 0; b < NB; b++) {
+        const a0 = (b / NB) * xMax, a1 = ((b + 1) / NB) * xMax
+        const inB = all.filter(s => s.pk >= a0 && (s.pk < a1 || (b === NB - 1 && s.pk <= a1)))
+        const lines = [`${fmt(a0)} to ${fmt(a1)} context`, inB.length
+          ? `${inB.length} session${inB.length === 1 ? '' : 's'} · ${inB.filter(past).length} past usual range` : 'No sessions']
+        if (inB.length) lines.push(`${pct(inB.reduce((a, s) => a + s.u, 0), totU)} of the work`)
+        hv_ += hover(hitRect(X(a0), top, X(a1) - X(a0), base - top), `<rect x="${X(a0)}" y="${top}" width="${X(a1) - X(a0)}" height="${base - top}" fill="${INK}" fill-opacity=".07"/>`,
+          tipBox(X(a0) + (X(a1) - X(a0)) / 2, top, H, lines))
+      }
+      ctxCost = {
+        svg: svgDoc(H, out + hv_), alt: `${all.length} sessions by largest context and work per turn; ${stats[0][0]} passed ${fmt(thr)} context and did ${stats[1][0]} of the work`,
+        right: `${all.length} sessions`,
+        legend: [{ name: 'Past usual range', col: AMBER }, { name: 'Within', col: HIST }],
+        note: `Each dot is a session: its largest context, and its work per turn against usual.`,
+      }
+      text.push({ label: 'Context and cost', lead: stats[0][0], rest: ` of sessions passed ${fmt(thr)} context, ${stats[1][0]} of the work` })
+    }
+
+    // Costliest sessions (0.10.0): the eight with the most work in the range,
+    // their share of it, and the Per turn row's main cause when past the
+    // usual range.
+    const totW = all.reduce((a, s) => a + s.u, 0)
+    for (const s of [...all].sort((a, b) => b.u - a.u).slice(0, 8)) {
+      const x = s.u / s.n / usual
+      const first = x > high ? causesOf({
+        startup: s.su, usualStartup: sus.length >= WHY_MIN ? median(sus) : null, peak: s.pk, usualPeak: pks.length >= WHY_MIN ? median(pks) : null,
+        trShare: s.tr, recaches: s.rc, subagents: s.subs, think: s.th / s.n, usualThink: median(ths), thinkShare: s.th / s.u,
+      })[0] ?? 'other' : null
+      costly.push({ day: keys[s.first]!, turns: s.n, peak: s.pk, x, cause: first ? NAMES[first as C] : '', share: totW > 0 ? s.u / totW : 0 })
+    }
+  }
+
   // API-key mode: the meter's charts (pace, windows, limit by time) don't apply.
   if (money) pace = pace7 = windows = byTime = null
   const dayWork: Record<string, number> = {}
   for (const k of keys) dayWork[k] = dayTotal(D[k])
   const weights: Record<string, number> = {}
   for (const m of [...MODEL_ORDER, ...Object.keys(MMw)]) weights[m] = wOf(m)
-  return { ok: Object.keys(D).length > 0, full: !!hist?.full, unit, tiles, daily, pace, pace7, windows, byTime, projects, hours, reread, text,
+  return { ok: Object.keys(D).length > 0, full: !!hist?.full, unit, tiles, daily, pace, pace7, windows, byTime, projects, hours, reread, startup, suTrend, perTurn, causes, suParts, ctxCost, costly, text,
     per7, weights, dayWork, projOrder, alias }
 }

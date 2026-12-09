@@ -1,15 +1,15 @@
 import { atom, read, update } from 'claude-code'
 import type { Register } from 'claude-code'
 
-import type { Check, Drill, LedgerRow, Money, Sample, Sess, SessRow, Session, View, Win } from '../types'
-import { CMD, KEEP_SESSION_MS, MAX_LEDGER, MAX_SESSIONS, NO_TOKENS, SPAN, TTL_MS, UNITS_PER_USD, WALL_MS, cap, clock, derive, dollarTxt, dur, esc, fmt, historyReply, median, pctTxt, priceGap, sinceReset, summaryText } from './numbers.js'
+import type { Check, Drill, LedgerRow, Money, Sample, Sess, SessRow, SessWhy, Session, View, Win } from '../types'
+import { CMD, KEEP_SESSION_MS, MAX_LEDGER, MAX_SESSIONS, NO_TOKENS, SPAN, TTL_MS, UNITS_PER_USD, WALL_MS, advisorText, cap, clock, derive, dollarTxt, dur, esc, fmt, historyReply, median, pctTxt, priceGap, sinceReset, summaryText, whyView } from './numbers.js'
 import type { Pill } from './numbers.js'
-import { CACHE_BLUE, DEFAULT_LOOK, HIST, INK, LOOKS, LOOK_NAMES, LVL, LVL_KEY, ME, MODEL_COL, SEP, SPIN_SVG, SURFACE, SWITCH_ON, darkOf, switchSvg, hexOk, lookFromScene, lookOf, mix, palette, setLook, shiftEnd, shiftStart, swatchSvg, tipOk, toLook, toneKey } from './look.js'
+import { CACHE_BLUE, DEFAULT_LOOK, FONT, HIST, INK, LOOKS, LOOK_NAMES, LVL, LVL_KEY, ME, MODEL_COL, SEP, SPIN_SVG, STARTUP, SURFACE, SWITCH_ON, TOOLRES, darkOf, hexOk, lookFromScene, lookOf, mix, paint, palette, setLook, shiftEnd, shiftStart, swatchSvg, switchSvg, tipOk, toLook, toneKey } from './look.js'
 import type { LookName } from './look.js'
 import { historyView, keyOfDay } from './history.js'
 import type { Chart, HistRange } from './history.js'
 import { manualText } from './manual.js'
-import { DRILL_ROWS, drillCsv, drillFile, drillList, lengthTxt, startTxt, workTxt } from './drill.js'
+import { DRILL_ROWS, drillCsv, drillFile, drillList, drillWhy, lengthTxt, startTxt, workTxt } from './drill.js'
 import type { DrillScale } from './drill.js'
 import { TREE, rowsFor } from './typeahead.js'
 import { applyUse, bandRow, creditsCommand, dueReminders, loadExtras, pruneExtras, resetsCommand, seenUse, useText } from './extras.js'
@@ -58,6 +58,14 @@ const sessAtom = atom({ plugin: 'manapool', key: 'sess' } as const, null, { shap
 // Hide Names: projects show as Project 1, 2... in the History pane and its
 // export, for screenshots.  The store keeps it for later sessions.
 const namesAtom = atom({ plugin: 'manapool', key: 'hideNames' } as const, false, { shape: 'names-1' })
+// History's three views (0.10.0): the app draws at most about 256 KB of
+// charts in one pane, and one pane of every chart passed it on a busy
+// account (Hours dropped at 30D, Re-reading at 90D).  Each view is drawn
+// alone, with its own budget.
+type HView = 'limits' | 'activity' | 'cost'
+const hviewAtom = atom({ plugin: 'manapool', key: 'hview' } as const, 'limits', { shape: 'hview-1' })
+// The start-up part picked in Cost's parts table, drawn alone (null: none).
+const pickAtom = atom({ plugin: 'manapool', key: 'pick' } as const, null, { shape: 'pick-1' })
 // The History pane's id.
 const HPANE = `${PANE}-history`
 // /manapool share: where the file goes (next to the CSV export), and the
@@ -202,15 +210,15 @@ async function loadSessions($: any, range: HistRange, force = false) {
   // A loading mark older than the read's own time limit was cut off (a reload): read again.
   if (!force && have && have.from === from && have.to === to && !have.error && Date.now() - have.at < (have.loading ? 130000 : 60000)) return
   const ask = ++sessAsk
-  await update($, sessAtom, () => ({ from, to, at: Date.now(), rows: have?.from === from && have.to === to ? have.rows : [], loading: true }) as any)
+  await update($, sessAtom, () => ({ from, to, at: Date.now(), rows: have?.from === from && have.to === to ? have.rows : [], why: have?.from === from && have.to === to ? have.why : undefined, loading: true }) as any)
   let next: Sess
   if (!drillScan) next = { from, to, at: Date.now(), rows: [], error: 'Not ready yet.  Send a message first.' }
   else {
     try {
       const r = await drillScan(['--sessions'], JSON.stringify({ from, to }), 120000)
-      const got = JSON.parse(r.stdout) as { sessions?: SessRow[]; error?: string }
+      const got = JSON.parse(r.stdout) as { sessions?: SessRow[]; why?: Record<string, SessWhy>; error?: string }
       next = r.exitCode === 0 && Array.isArray(got.sessions)
-        ? { from, to, at: Date.now(), rows: got.sessions }
+        ? { from, to, at: Date.now(), rows: got.sessions, why: got.why ?? {} }
         : { from, to, at: Date.now(), rows: [], error: got.error ?? 'Sessions could not be read.' }
     } catch {
       next = { from, to, at: Date.now(), rows: [], error: 'Sessions could not be read.' }
@@ -480,7 +488,7 @@ export const register: Register = on => {
     // scan.py keeps both (backfill.lock, backfill.json) and reports when the
     // next try may start, so no process is started just to hear "not yet".
     const bfNext = Number(sums._backfillNext) || 0
-    if (nv.history && !nv.history.full && !backfilling && bfNext <= now && nowMs >= bfRetryAt) {
+    if (nv.history && (!nv.history.full || nv.history.trendsMissing) && !backfilling && bfNext <= now && nowMs >= bfRetryAt) {
       backfilling = true
       void io.scan(['--backfill'], '{}', 600000)
         .then(r => {
@@ -491,7 +499,10 @@ export const register: Register = on => {
           // another session holds the lock; look again in 2 minutes, in
           // case that session closes before it finishes.  "wait" or a
           // failure: scan.py's back-off (_backfillNext) holds it off.
-          if (typeof said === 'number') dirty = true
+          // After a finished one, none for 6 hours in this session: an older
+          // Mana Pool in another session rewrites recent days without their
+          // trends, and a full read every scan would cost more than it adds.
+          if (typeof said === 'number') { dirty = true; bfRetryAt = nowMs + 6 * 3600e3 }
           else if (said === 'busy') bfRetryAt = nowMs + 120000
         })
         .catch(() => { backfilling = false })
@@ -1191,7 +1202,7 @@ export const register: Register = on => {
       const px = f <= 0 ? 0 : Math.max(H / 2, f * W)
       const ty = Math.round(H / 2 + 4)
       const txt = (fill: string, clip: string) =>
-        `<text x="${W / 2}" y="${ty}" text-anchor="middle" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif" font-size="12" font-weight="500" fill="${fill}" clip-path="url(#${clip})">${esc(label)}</text>`
+        `<text x="${W / 2}" y="${ty}" text-anchor="middle" ${FONT} font-size="12" font-weight="500" fill="${fill}" clip-path="url(#${clip})">${esc(label)}</text>`
       const src = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}">${palette()}` +
         `<defs><linearGradient id="${uid}g" x1="0" x2="1" y1="0" y2="0"><stop offset="0" stop-color="${from}"/><stop offset="1" stop-color="${to}"/></linearGradient>` +
         `<clipPath id="${uid}r"><rect width="${W}" height="${H}" rx="${H / 2}"/></clipPath>` +
@@ -1204,6 +1215,54 @@ export const register: Register = on => {
     // The 5H ring: the meter as a 16 px donut.  Mini draws it in place of the
     // bar while the limit would run out, so the percent and "out in" fit
     // beside it in about the space the bar alone took.
+    // The Context bar (0.10.0): what fills the context, one segment per part,
+    // across a full-width track.  Desktop and phone: an SVG (paint() gives
+    // each colour its Light value); the terminal: coloured cells, as bar().
+    // A bar split into segments, each named inside itself when the name fits
+    // (names: the words; inks: their colour on that segment, checked with
+    // APCA: dark ink on the start-up rose Lc 55+, white on grey and on the
+    // tool-results rose Lc 69+).  A name that doesn't fit is left out; the
+    // bar's alt text always carries all of them.
+    const stackBar = (vals: number[], cols_: string[], W: number, H: number, uid: string, alt: string, names: string[] = [], inks: string[] = []) => {
+      const tot = vals.reduce((a, b) => a + b, 0)
+      if (Svg) {
+        let x = 0
+        const last = vals.reduce((a, v_, i) => (v_ > 0 ? i : a), -1)
+        const segs = vals.map((val, i) => {
+          const w_ = tot > 0 ? (val / tot) * W : 0
+          // A 1.5 px gap after each segment keeps neighbours apart; the last
+          // runs to the end, so the clip's rounded right end is filled (it
+          // was 1.5 px short, which read as a flat, cut-off end).
+          const sw = i === last ? W - x : Math.max(1, w_ - 1.5)
+          const name = names[i] ?? ''
+          const fits = name && name.length * 6.2 + 14 <= sw // 11 px medium type
+          const r = w_ > 0 ? `<rect x="${x.toFixed(1)}" width="${sw.toFixed(1)}" height="${H}" fill="${cols_[i]}"/>` +
+            (fits ? `<text x="${(x + 7).toFixed(1)}" y="${H / 2 + 3.8}" font-size="11" font-weight="500" fill="${inks[i] ?? '#fff'}">${esc(name)}</text>` : '') : ''
+          x += w_
+          return r
+        }).join('')
+        const src = paint(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}">${palette()}` +
+          `<defs><clipPath id="${uid}"><rect width="${W}" height="${H}" rx="${H / 2}"/></clipPath></defs><g clip-path="url(#${uid})" ${FONT}>${segs}</g></svg>`)
+        return <Svg source={src} alt={alt} width={W} height={H} />
+      }
+      // Whole percents (a Box takes no fractions), rounded on the running
+      // total so the segments always add up to 100.
+      let run = 0
+      const pcts = vals.map(val => {
+        const from = Math.round((run / (tot || 1)) * 100)
+        run += val
+        return Math.round((run / (tot || 1)) * 100) - from
+      })
+      return (
+        <Box width="100%" height={1}>
+          {pcts.map((pc, i) => pc > 0 ? (
+            <Box key={i} width={`${pc}%`} height={1} backgroundColor={darkOf(cols_[i]!)} overflow="hidden">
+              {names[i] ? <Text color={darkOf(inks[i] ?? '#fff')} wrap="truncate"> {names[i]}</Text> : null}
+            </Box>
+          ) : null)}
+        </Box>
+      )
+    }
     const ring = (frac: number, uid: string, S = 16) => {
       const f = Math.max(0, Math.min(1, frac)), tip = tipOk(f * 100)
       const r = (S - 3) / 2, c = 2 * Math.PI * r, m = S / 2
@@ -1235,7 +1294,7 @@ export const register: Register = on => {
           (outline && p.lvl >= 2 ? `<rect x="0.75" y="0.75" width="${wpx - 1.5}" height="${H - 1.5}" rx="${(H - 1.5) / 2}" fill="none" stroke="${col}" stroke-width="1.5"${dash}/>`
             // Runenir badge: a 1 px edge at 35% of the level colour.
             : `<rect x="0.5" y="0.5" width="${wpx - 1}" height="${H - 1}" rx="${(H - 1) / 2}" fill="none" stroke="${col}" stroke-opacity="0.35"/>`) +
-          `<text x="${wpx / 2}" y="${ty}" text-anchor="middle" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif" font-size="12" fill="${INK}">${esc(p.label)}</text></svg>`
+          `<text x="${wpx / 2}" y="${ty}" text-anchor="middle" ${FONT} font-size="12" fill="${INK}">${esc(p.label)}</text></svg>`
         return <Box key={uid} width={Math.ceil(wpx / 8.8)} flexShrink={0} justifyContent={right ? 'flex-end' : 'flex-start'}><Svg source={src} alt={p.label} width={wpx} height={H} /></Box>
       }
       // Terminal: the words and brackets in the level colour, bold.  Was
@@ -1497,6 +1556,8 @@ export const register: Register = on => {
     // Was capped at 83 cells (two 40-cell meters and a 3-cell gap), which left
     // empty space beside the band when the app's chat column is set to Wide.
     const CW = cols - 2
+    // Why this session costs what it does (numbers.ts whyView); none before the first reply.
+    const wv = d.ses?.why ? whyView(d.ses.why, d.ctxTok) : null
     // The two meter columns share CW with a 3-cell gap, so a narrow band
     // shrinks the bars instead of pushing the 5H column off the edge.
     // Too narrow for two meters side by side (under 52 cells): stack them,
@@ -1547,6 +1608,15 @@ export const register: Register = on => {
       )
     }
 
+    // Other models (a divider and three rows) shows only when the whole band
+    // still fits the rows the app gives it (maxRows), so the band never
+    // scrolls for it.  The rest is counted as drawn below; a surface that
+    // gives no maxRows shows it.
+    const meterRows = wins.length ? (Svg ? 1 : 2) * (stack ? wins.length : 1) : 0
+    const mainRows = 1 + (v.money ? 1 : 0) + meterRows + 3 /* last turn, turns, context */ + (wv?.split ? 1 : 0) + (wv ? 1 : 0) +
+      (d.ses?.why?.advisor ? 1 : 0) + 1 /* cache */ + (showChk || (chk?.outside ?? 0) > 0 ? 1 : 0) + (xRow ? 1 : 0) + (v.error ? 1 : 0) + 1 /* spacing */
+    const maxRows = (e.props as { maxRows?: number }).maxRows
+    const showOthers = !maxRows || mainRows + 4 <= maxRows
     return (
       <Box flexDirection="column" paddingX={1} width={CW + 2}>
         <Box justifyContent="space-between">
@@ -1681,6 +1751,41 @@ export const register: Register = on => {
           </Box>
           <Box flexShrink={0} marginLeft={1}>{pill(d.detail, 'detail', false, 16, 0, true)}</Box>
         </Box>
+        {/* Under it, what fills the context (0.10.0): the start-up load sent
+            before any work, the conversation, and tool results. */}
+        {wv?.split ? (
+          <Box>
+            <Box width={LABW} flexShrink={0} />
+            <Box flexDirection="column" flexGrow={1} flexShrink={1} minWidth={0}>
+              {/* The names sit inside the bar (0.10.0), which saves the legend's row. */}
+              {stackBar(wv.split, [STARTUP, HIST, TOOLRES], Math.round((CW - LABW) * 8.8), 16, 'ctxsplit',
+                `Start-up ${fmt(wv.split[0])}, conversation ${fmt(wv.split[1])}, tool results ${fmt(wv.split[2])}`,
+                [`Start-up ${fmt(wv.split[0])}`, `Conversation ${fmt(wv.split[1])}`, `Tools ${fmt(wv.split[2])}`],
+                ['#1d1d1d', '#fff', '#fff'])}
+            </Box>
+          </Box>
+        ) : null}
+
+        {/* Per turn (0.10.0): this session's work per turn against the usual
+            (the median of recent sessions), and what makes the difference. */}
+        {wv ? (
+          <Box justifyContent="space-between">
+            <Box flexShrink={1} minWidth={0}>
+              {Lab('Per turn')}
+              <Text {...lab} wrap="truncate">{wv.text}</Text>
+            </Box>
+            <Box flexShrink={0} marginLeft={1}>{pill(wv.pill, 'why', false, 16, 0, true)}</Box>
+          </Box>
+        ) : null}
+
+        {/* Advisor (0.10.0): only when the session used it.  Its own row, as
+            the work count above leaves it out (numbers.ts advisorText). */}
+        {d.ses?.why?.advisor ? (
+          <Box>
+            {Lab('Advisor')}
+            <Text {...lab} wrap="truncate">{advisorText(d.ses.why.advisor, !!v.money)}</Text>
+          </Box>
+        ) : null}
 
         {/* Prompt cache clock and what its expiry costs: the status word
             (blue while active, orange once expired), then its clauses,
@@ -1732,8 +1837,8 @@ export const register: Register = on => {
 
         {/* Other models: two ways to move to each, a one-time cost then a per-turn
             cost; the cheaper path over the next 5 turns in green. */}
-        {sep('sep2')}
-        <Box flexDirection="column">
+        {showOthers ? sep('sep2') : null}
+        {showOthers ? <Box flexDirection="column">
           <Box>
             {Lab('Other models')}
             {/* Terminal: a ■ in the model's colour before its name (the History
@@ -1767,7 +1872,7 @@ export const register: Register = on => {
               })}
             </Box>
           ))}
-        </Box>
+        </Box> : null}
         {v.error ? <Text size="footnote" color="error">{v.error.slice(0, 160)}</Text> : null}
       </Box>
     )
@@ -1809,7 +1914,9 @@ export const register: Register = on => {
     const hide = !!(await read($, namesAtom))
     const drill = (await read($, drillAtom)) as Drill | null
     const sess = (await read($, sessAtom)) as Sess | null
-    const hv = historyView(v, ledger, range, last, Date.now(), cols > 0 ? cols * 8.8 - 12 : 424, hide)
+    const hview = ((await read($, hviewAtom)) ?? 'limits') as HView
+    const picked = ((await read($, pickAtom)) ?? null) as string | null
+    const hv = historyView(v, ledger, range, last, Date.now(), cols > 0 ? cols * 8.8 - 12 : 424, hide, picked)
     // Each chart is given its exact size, so none is centred or rescaled.
     const dims = (svg: string) => {
       const m = /viewBox="0 0 ([\d.]+) ([\d.]+)"/.exec(svg)
@@ -1893,6 +2000,10 @@ export const register: Register = on => {
     // layer over one would block its tooltips), so native pickers open it:
     // keyboard, terminal and screen readers all reach them.
     const dayKey = (k: string) => new Date(`${k}T12:00:00`).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })
+    const shortKey = (k: string) => new Date(`${k}T12:00:00`).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
+    // The parts table's name column, in cells: what the number columns (30)
+    // and a First seen of "Oct 21 or earlier" (17) leave, from 12 to 30.
+    const PART_W = Math.max(12, Math.min(30, (cols > 0 ? cols : 48) - 47))
     const keys = Object.keys(hv.dayWork)
     const inSpan = sess && sess.from === keys[0] && sess.to === keys[keys.length - 1] ? sess : null
     const rows = inSpan?.rows ?? []
@@ -1954,7 +2065,14 @@ export const register: Register = on => {
     const PANE_MAX = 255000, SVG_MAX = 131072
     let used = JSON.stringify([dayMenu, projMenu]).length + 2 * switchSvg(true, SWITCH_ON[theme.look]).length
     const fits = new Set<{ svg: string }>()
-    for (const c of [hv.tiles, hv.daily, hv.pace, hv.pace7, hv.windows, hv.byTime, hv.projects, hv.hours, hv.reread]) {
+    // Only the view on screen counts.  Within it, charts that drew before
+    // 0.10.0 come first, so a new one never pushes out an older one.
+    const inView: Record<HView, ({ svg: string } | null)[]> = {
+      limits: [hv.tiles, hv.daily, hv.pace, hv.pace7, hv.windows, hv.byTime],
+      activity: [hv.projects, hv.hours],
+      cost: [hv.reread, hv.startup, hv.suTrend, hv.perTurn, hv.causes, hv.ctxCost],
+    }
+    for (const c of inView[hview]) {
       // A chart's legend keys are SVGs too (about 200 characters each), so they count.
       const keys = (c as Chart | null)?.legend?.reduce((n, it) => n + swatchSvg(it.col, it.glyph).length, 0) ?? 0
       if (c && c.svg.length < SVG_MAX && used + c.svg.length + keys < PANE_MAX) { fits.add(c); used += c.svg.length + keys }
@@ -1968,6 +2086,8 @@ export const register: Register = on => {
       // still holds it, else all.  Only past 31 days (see byMonth).
       const month = !byMonth ? '' : drill.day ? drill.day.slice(0, 7) : months.includes(drill.month ?? '') ? drill.month! : ''
       const list = drillList(rows, scale, drill.day, proj, month)
+      // Per turn against the whole range's sessions, and the main cause (drill.ts drillWhy).
+      const dw = drillWhy(drillList(rows, scale, '', '', '').lines, inSpan?.why ?? {})
       const oneDay = !!drill.day
       const n = list.lines.length
       const when = drill.day ? dayKey(drill.day) : month ? monthName(month) : ''
@@ -1981,7 +2101,7 @@ export const register: Register = on => {
         if (!ioRef) { await $.ui.toast('Mana Pool · Not ready yet.  Send a message first.'); return }
         // Shown as ~/Documents/..., not the full path: the pane may end up in a screenshot.
         const file = drillFile(Date.now())
-        const r = await ioRef.scan([`--csv=${file}`], JSON.stringify(drillCsv(list, scale))).catch(() => null)
+        const r = await ioRef.scan([`--csv=${file}`], JSON.stringify(drillCsv(list, scale, dw))).catch(() => null)
         let ok = false
         try { ok = !!(r && r.exitCode === 0 && JSON.parse(r.stdout).exported) } catch { /* not written */ }
         if (!ok) { await $.ui.toast('Mana Pool · Export failed.'); return }
@@ -2056,10 +2176,27 @@ export const register: Register = on => {
           {status ? <Box marginTop={1}><Text size="footnote" dimColor>{status}</Text></Box> : (
             <Box marginTop={1} flexDirection="column">
               {line('head', { start: 'Start', len: 'Length', proj: 'Project', model: 'Model', turns: 'Turns', work: 'Work' }, true)}
-              {shown.map(l => line(l.sid, {
-                start: startTxt(l.start, oneDay), len: lengthTxt(l), proj: name(l.project),
-                model: cap(l.top), col: MODEL_COL[l.top] ?? MODEL_COL.other, turns: String(l.turns), work: workTxt(l.units, hv.per7, usdPer),
-              }))}
+              {shown.map(l => {
+                const w = dw.get(l.sid)
+                const heavy = !!w?.high
+                return (
+                  <Box key={l.sid} flexDirection="column">
+                    {line(l.sid, {
+                      start: startTxt(l.start, oneDay), len: lengthTxt(l), proj: name(l.project),
+                      model: cap(l.top), col: MODEL_COL[l.top] ?? MODEL_COL.other, turns: String(l.turns), work: workTxt(l.units, hv.per7, usdPer),
+                    })}
+                    {/* A session past the usual range of per turn: how much, and its main cause. */}
+                    {heavy ? (
+                      <Box marginLeft={oneDay ? 10 : 16}>
+                        <Text size="footnote" wrap="truncate">
+                          <Text size="footnote" color="warning">{w!.ratio!.toFixed(1)}x usual per turn</Text>
+                          {w!.cause ? <Text size="footnote" dimColor> · {w!.cause}</Text> : null}
+                        </Text>
+                      </Box>
+                    ) : null}
+                  </Box>
+                )
+              })}
               {more > 0 ? <Text size="footnote" dimColor>{more} more, smaller.  All in the export.</Text> : null}
             </Box>
           )}
@@ -2148,16 +2285,118 @@ export const register: Register = on => {
     return (
       <Box flexDirection="column">
         {header}
-        {hv.tiles ? <Box marginTop={1}><Svg source={hv.tiles.svg} alt={hv.tiles.alt} {...dims(hv.tiles.svg)} /></Box> : null}
+        {/* The view: one of three, like a segmented control. */}
+        <Box marginTop={1} columnGap={1}>
+          {([['limits', 'Limits'], ['activity', 'Activity'], ['cost', 'Cost']] as const).map(([k, label]) => (
+            <Button key={`view-${k}`} label={label} {...(k === hview ? { variant: 'primary' } : { plain: true, dimColor: true })}
+              onPress={() => update($, hviewAtom, () => k)} />
+          ))}
+        </Box>
         {!hv.ok ? <Text size="footnote" dimColor>No history yet.</Text> : null}
-        {section('Daily', hv.daily, pickers.day)}
-        {section('5H pace', hv.pace)}
-        {section('7D pace', hv.pace7)}
-        {section('5H windows', hv.windows)}
-        {section('Limit by time', hv.byTime)}
-        {section('Projects', hv.projects, pickers.project)}
-        {section('Hours', hv.hours)}
+        {hview === 'limits' ? (
+          <Box flexDirection="column">
+            {hv.tiles && fits.has(hv.tiles) ? <Box marginTop={1}><Svg source={hv.tiles.svg} alt={hv.tiles.alt} {...dims(hv.tiles.svg)} /></Box> : null}
+            {section('Daily', hv.daily, pickers.day)}
+            {section('5H pace', hv.pace)}
+            {section('7D pace', hv.pace7)}
+            {section('5H windows', hv.windows)}
+            {section('Limit by time', hv.byTime)}
+          </Box>
+        ) : null}
+        {hview === 'activity' ? (
+          <Box flexDirection="column">
+            {section('Projects', hv.projects, pickers.project)}
+            {section('Hours', hv.hours)}
+            {/* Sessions by day: the Daily chart is in Limits, its picker is here too. */}
+            {hv.ok ? pickers.day : null}
+          </Box>
+        ) : null}
+        {hview === 'cost' ? (
+          <Box flexDirection="column">
         {section('Re-reading', hv.reread)}
+        {/* Trends (0.10.0): what sessions cost over the range, and why. */}
+        {section('Start-up load', hv.suTrend, hv.suTrend ? (
+          <Box flexDirection="column">
+            {hv.suTrend.note ? <Text size="footnote" dimColor>{hv.suTrend.note}</Text> : null}
+            {/* Every optional part of the range.  Charts can't take a click, so
+                each part's name is a button: it draws that part alone (and
+                again, the colours back). */}
+            {hv.suParts.length ? (
+              <Box flexDirection="column" marginTop={1}>
+                <Box>
+                  <Box width={PART_W} flexShrink={0}><Text size="footnote" dimColor>Part</Text></Box>
+                  <Box width={13} flexShrink={0} justifyContent="flex-end"><Text size="footnote" dimColor>Latest</Text></Box>
+                  <Box width={9} flexShrink={0} justifyContent="flex-end"><Text size="footnote" dimColor>Biggest</Text></Box>
+                  <Box width={3} flexShrink={0} />
+                  <Box width={17} flexShrink={1} minWidth={0}><Text size="footnote" dimColor>First seen</Text></Box>
+                  <Box width={5} flexShrink={0} justifyContent="flex-end"><Text size="footnote" dimColor>Days</Text></Box>
+                </Box>
+                {hv.suParts.map(p => {
+                  const on_ = p.name === picked
+                  const newest = p.latestDay === keys[keys.length - 1]
+                  return (
+                    <Box key={`part-${p.name}`} alignItems="center">
+                      <Box width={PART_W} flexShrink={0} alignItems="center" overflow="hidden">
+                        <Svg source={swatchSvg(p.col)} alt="" width={11} height={13} />
+                        <Text> </Text>
+                        <Button key={`pick-${p.name}`} label={p.label} {...(on_ ? { variant: 'primary' } : { plain: true })}
+                          onPress={() => update($, pickAtom, () => (on_ ? null : p.name))} />
+                      </Box>
+                      <Box width={13} flexShrink={0} justifyContent="flex-end"><Text size="footnote" tabular dimColor={!newest}>{newest ? fmt(p.latest) : `${fmt(p.latest)} · ${shortKey(p.latestDay)}`}</Text></Box>
+                      <Box width={9} flexShrink={0} justifyContent="flex-end"><Text size="footnote" tabular>{fmt(p.biggest)}</Text></Box>
+                      <Box width={3} flexShrink={0} />
+                      <Box width={17} flexShrink={1} minWidth={0}><Text size="footnote" wrap="truncate">{shortKey(p.first)}{p.firstOrEarlier ? ' or earlier' : ''}</Text></Box>
+                      <Box width={5} flexShrink={0} justifyContent="flex-end"><Text size="footnote" tabular>{p.days}</Text></Box>
+                    </Box>
+                  )
+                })}
+              </Box>
+            ) : null}
+          </Box>
+        ) : null)}
+        {section('Per turn', hv.perTurn, hv.perTurn?.note ? <Text size="footnote" dimColor>{hv.perTurn.note}</Text> : null)}
+        {section('Main causes', hv.causes, hv.causes ? (
+          <Box flexDirection="column">
+            {hv.causes.note ? <Text size="footnote" dimColor>{hv.causes.note}</Text> : null}
+            {/* The suggestion for the most common cause. */}
+            {hv.causes.tip ? (
+              <Box flexDirection="column" marginTop={1} paddingX={1} borderStyle="round" borderColor="#d24f8c">
+                <Text size="footnote" weight="semibold">{hv.causes.tip[0]}</Text>
+                <Text size="footnote" dimColor>{hv.causes.tip[1]}</Text>
+              </Box>
+            ) : null}
+          </Box>
+        ) : null)}
+        {section('Context and cost', hv.ctxCost, hv.ctxCost?.note ? <Text size="footnote" dimColor>{hv.ctxCost.note}</Text> : null)}
+        {/* Costliest sessions: a table, not a chart (no size budget). */}
+        {hv.costly.length ? (
+          <Box flexDirection="column" marginTop={1}>
+            <Text weight="semibold">Costliest sessions</Text>
+            <Box>
+              <Box width={8} flexShrink={0}><Text size="footnote" dimColor>Day</Text></Box>
+              <Box width={6} flexShrink={0} justifyContent="flex-end"><Text size="footnote" dimColor>Turns</Text></Box>
+              <Box width={8} flexShrink={0} justifyContent="flex-end"><Text size="footnote" dimColor>Context</Text></Box>
+              <Box width={9} flexShrink={0} justifyContent="flex-end"><Text size="footnote" dimColor>Per turn</Text></Box>
+              <Box width={7} flexShrink={0} justifyContent="flex-end"><Text size="footnote" dimColor>Share</Text></Box>
+              <Box width={2} flexShrink={0} />
+              <Box flexGrow={1} flexShrink={1} minWidth={0}><Text size="footnote" dimColor>Cause</Text></Box>
+            </Box>
+            {hv.costly.map((c, i) => (
+              <Box key={`costly-${i}`}>
+                <Box width={8} flexShrink={0}><Text size="footnote">{shortKey(c.day)}</Text></Box>
+                <Box width={6} flexShrink={0} justifyContent="flex-end"><Text size="footnote" tabular>{c.turns}</Text></Box>
+                <Box width={8} flexShrink={0} justifyContent="flex-end"><Text size="footnote" tabular>{fmt(c.peak)}</Text></Box>
+                <Box width={9} flexShrink={0} justifyContent="flex-end"><Text size="footnote" tabular>{`${c.x >= 10 ? Math.round(c.x) : c.x.toFixed(1)}x`}</Text></Box>
+                <Box width={7} flexShrink={0} justifyContent="flex-end"><Text size="footnote" tabular>{`${(c.share * 100).toFixed(c.share < 0.1 ? 1 : 0)}%`}</Text></Box>
+                <Box width={2} flexShrink={0} />
+                <Box flexGrow={1} flexShrink={1} minWidth={0}><Text size="footnote" dimColor={!c.cause} wrap="truncate">{c.cause || 'Within usual range'}</Text></Box>
+              </Box>
+            ))}
+          </Box>
+        ) : null}
+        {section('Start-up parts', hv.startup, <Text size="footnote" dimColor>This session.  Sent on the first turn, after each cache miss, and by each subagent.</Text>)}
+          </Box>
+        ) : null}
         <Box marginTop={1}>
           <Text size="footnote" dimColor>{hv.full ? 'Estimates.' : 'Filling in older days…'}  Claude Code on this computer only.</Text>
         </Box>
