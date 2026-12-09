@@ -92,6 +92,7 @@ except ImportError:
         except OSError:
             return False
 from bisect import bisect_left, bisect_right
+from functools import lru_cache
 from datetime import datetime, timedelta, timezone
 
 # ---------------------------------------------------------------------------
@@ -266,6 +267,10 @@ HANDOFF_EXTRA = 15000
 HANDOFF_NOTE_OUT = 3000
 
 
+# A model id's family and version never change, and a scan asks for them
+# hundreds of thousands of times (every call of 30 days, more than once):
+# each id is worked out once.
+@lru_cache(maxsize=None)
 def key_of(model):
     m = (model or "").lower()
     # Mythos is priced per version (5, 5.1, 5.2).  A Mythos with no listed
@@ -288,6 +293,7 @@ def key_of(model):
 VER_RE = re.compile(r"(?:fable|mythos|opus|sonnet|haiku)-(\d{1,2})(?:-(\d{1,2}))?(?!\d)")
 
 
+@lru_cache(maxsize=None)
 def ver_of(model):
     m = VER_RE.search((model or "").lower())
     if not m:
@@ -645,7 +651,7 @@ oldest = max(oldest, now - 29 * 86400)
 # Without a data folder (tests, --export) it simply reads everything.
 # ---------------------------------------------------------------------------
 CACHE_FILE = os.path.join(data_dir, "scan-cache.json") if data_dir else ""
-CACHE_V = 3   # bump when the record layout below changes: forces a full re-read
+CACHE_V = 6   # bump when the record layout below changes: forces a full re-read (4: start-up parts, context split; 5: advisor calls; 6: a reply's context, thinking)
 HEAD = 4096   # bytes fingerprinted at the start of each file
 
 
@@ -657,14 +663,98 @@ def head_hash(fh, n):
     return hashlib.sha1(fh.read(n)).hexdigest()
 
 
-def parse(lines):
+# ---------------------------------------------------------------------------
+# Start-up load: what a session sends before any work, split by part.
+# The first request of every log is logged once as an "api-request-shape"
+# record (its system prompt and tool definitions), followed by the first
+# message's attachments (CLAUDE.md files, the skill list, MCP server
+# instructions).  The first reply then reports the exact token count of all
+# of it (input + cache write + cache read).  Each part gets its share of that
+# count by its share of the bytes, so the parts add up to a measured number.
+# Only names and sizes are kept, never any text: a part is "sys", "tools",
+# "skills", "other", "md:<CLAUDE.md type>" or "mcp:<server>".
+# The shape record is undocumented: a log without one simply has no parts
+# (shape 0), and the feature shows the total alone.
+# ---------------------------------------------------------------------------
+UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-")
+
+
+def mcp_label(server, tools):
+    """A tool server's name as shown.  claude.ai connectors are logged by an
+    ID only, so one is named after the word most of its tools start with
+    (firecrawl_search, firecrawl_scrape -> Firecrawl)."""
+    if not UUID_RE.match(server.lower()):
+        return server.replace("_", " ")
+    words = {}
+    for t in tools:
+        if "_" in t:
+            w0 = t.split("_")[0]
+            words[w0] = words.get(w0, 0) + 1
+    if words:
+        best = max(words, key=words.get)
+        if words[best] >= 2:
+            return best.capitalize()
+    # shortcut: no shared word (batch, guide, update); named by its ID.  Upgrade
+    # if Claude Code ever logs a connector's display name.
+    return "Connector " + server[:4]
+
+
+def su_add(su, key, n):
+    su["b"][key] = su["b"].get(key, 0) + n
+
+
+def su_tool(su, name, n):
+    """A tool definition's bytes: its MCP server's part, or the built-in tools."""
+    if name.startswith("mcp__") and name.count("__") >= 2:
+        server, short = name[5:].split("__", 1)
+        su_add(su, "mcp:" + server, n)
+        lst = su["names"].setdefault(server, [])
+        if len(lst) < 12:
+            lst.append(short)
+    else:
+        su_add(su, "tools", n)
+
+
+def su_done(su):
+    """Name each MCP server once the start-up is complete, then drop the tool
+    names (they are only needed for that)."""
+    for key in su["b"]:
+        if key.startswith("mcp:"):
+            server = key[4:]
+            su["lab"][server] = mcp_label(server, su["names"].get(server, []))
+    su["names"] = {}
+
+
+def jlen(v):
+    """Bytes of a value as JSON: the yardstick for a part's share."""
+    return len(json.dumps(v, ensure_ascii=False, separators=(",", ":")))
+
+
+def parse(lines, prev=None):
     """Pull out only what the scanner needs (never any text):
     calls:   [time, model id, input, output, cache write, of which 5-minute,
-              cache read, sidechain 0/1, stop reason, message id, fast 0/1]
+              cache read, sidechain 0/1, stop reason, message id, fast 0/1,
+              context: the prompt of the reply's last pass (see below),
+              thinking: the part of output that was thinking]
     prompts: times of your own messages
     compact: [time, tokens before, trigger] of each compaction
-    cwd:     the folder the session runs in (first one seen): its project"""
-    rec = {"calls": [], "prompts": [], "compact": [], "cwd": ""}
+    cwd:     the folder the session runs in (first one seen): its project
+    su:      start-up load (see above): {b: bytes per part, lab: MCP server
+             names, tok: the first reply's prompt tokens (0 until it comes),
+             t: its time, shape: 1 if the shape record was seen}
+    cx:      [conversation bytes, tool result bytes] since the last
+             compaction: how the context past the start-up splits
+    adv:     advisor calls: [time, model id, input, output, cache write,
+             of which 5-minute, cache read, key].  The advisor (a stronger
+             model the session consults) is logged only inside the reply's
+             usage.iterations, and the reply's own totals leave it out.
+    prev: the file's record so far, when reading on from where the last scan
+    stopped (su and cx carry on from it)."""
+    prev = prev or {}
+    su = prev.get("su") or {"b": {}, "lab": {}, "names": {}, "tok": 0, "t": 0, "shape": 0}
+    su = {**su, "b": dict(su["b"]), "lab": dict(su["lab"]), "names": {k: list(v) for k, v in su.get("names", {}).items()}}
+    cx = list(prev.get("cx") or [0, 0])
+    rec = {"calls": [], "prompts": [], "compact": [], "cwd": "", "su": su, "cx": cx, "adv": []}
     for line in lines:
         if not rec["cwd"] and '"cwd":"' in line:
             m_ = CWD_RE.search(line)
@@ -679,16 +769,74 @@ def parse(lines):
                 if d.get("subtype") == "compact_boundary":
                     md = d.get("compactMetadata") or {}
                     rec["compact"].append([ts(d.get("timestamp", "")), md.get("preTokens") or 0, md.get("trigger") or ""])
+                    cx[0] = cx[1] = 0  # the conversation was replaced by its summary
             except Exception:
                 pass
             continue
-        if '"type":"user"' in line and '"tool_result"' not in line:
+        if not su["tok"]:
+            # Still before the first reply: this is the start-up being sent.
+            if '"api-request-shape"' in line:
+                if not su["shape"]:
+                    try:
+                        d = json.loads(line)
+                        shp = d.get("shape") or {}
+                        su_add(su, "sys", jlen(shp.get("system") or []))
+                        for t in shp.get("tools") or []:
+                            if isinstance(t, dict) and not t.get("defer_loading"):
+                                su_tool(su, str(t.get("name") or ""), jlen(t))
+                        su["shape"] = 1
+                    except Exception:
+                        pass
+                continue
+            if '"attachment"' in line:
+                try:
+                    d = json.loads(line)
+                except Exception:
+                    d = {}
+                a = d.get("attachment") if d.get("type") == "attachment" else None
+                if isinstance(a, dict):
+                    at = a.get("type")
+                    if at == "instructions":
+                        for f_ in a.get("files") or []:
+                            su_add(su, "md:" + str(f_.get("type") or "Other"), len(f_.get("content") or ""))
+                    elif at == "skill_listing":
+                        su_add(su, "skills", len(a.get("content") or ""))
+                    elif at == "mcp_instructions_delta":
+                        for nm, blk in zip(a.get("addedNames") or [], a.get("addedBlocks") or []):
+                            su_add(su, "mcp:" + str(nm), len(blk or ""))
+                    elif at == "deferred_tools_delta":
+                        # the names of tools loaded on demand: listed in full, sent by name
+                        for nm, ln in zip(a.get("addedNames") or [], a.get("addedLines") or []):
+                            su_tool(su, str(nm), len(ln or ""))
+                    elif at == "prompt_snapshot":
+                        pass  # a copy of the system prompt, already counted from the shape record
+                    else:
+                        su_add(su, "other", jlen(a))
+                    continue
+        if '"type":"user"' in line and '"tool_result"' in line:
+            # A tool's output, sent back to the model: the context's tool results.
+            try:
+                d = json.loads(line)
+                if not d.get("isSidechain"):
+                    cx[1] += jlen((d.get("message") or {}).get("content"))
+            except Exception:
+                pass
+            continue
+        if '"type":"user"' in line:
             # Your own message (not a tool result, not a system note, not a summary)
             try:
                 d = json.loads(line)
-                if d.get("isMeta") or d.get("isSidechain") or d.get("isCompactSummary"):
+                if d.get("isSidechain"):
                     continue
                 c = (d.get("message") or {}).get("content")
+                if d.get("isCompactSummary"):
+                    cx[0] += jlen(c)
+                    continue
+                if d.get("isMeta"):
+                    continue
+                if not su["tok"]:
+                    su_add(su, "other", jlen(c))
+                cx[0] += jlen(c)
                 if isinstance(c, str) or (isinstance(c, list) and any(isinstance(x, dict) and x.get("type") == "text" for x in c)):
                     rec["prompts"].append(ts(d.get("timestamp", "")))
             except Exception:
@@ -705,12 +853,82 @@ def parse(lines):
         if d.get("type") != "assistant" or not u or m.get("model") == "<synthetic>":
             continue
         cc = u.get("cache_creation") or {}
+        i_, w_, r_ = u.get("input_tokens", 0) or 0, u.get("cache_creation_input_tokens", 0) or 0, u.get("cache_read_input_tokens", 0) or 0
+        # The prompt the reply was answered from.  A reply that consulted the
+        # advisor runs as passes (model, advisor, model again), and its usage
+        # adds the model's passes up: right for the bill, about double for the
+        # context.  The context is the last pass's prompt.
+        px = i_ + w_ + r_
+        it_ = u.get("iterations")
+        passes = [x for x in it_ if isinstance(x, dict) and x.get("type") == "message"] if isinstance(it_, list) else []
+        if len(passes) > 1:
+            last = passes[-1]
+            px = (last.get("input_tokens", 0) or 0) + (last.get("cache_creation_input_tokens", 0) or 0) + (last.get("cache_read_input_tokens", 0) or 0)
+        if not su["tok"] and px > 0:
+            # The first reply: its prompt is exactly the start-up load.
+            su["tok"], su["t"] = px, ts(d.get("timestamp", ""))
+            su_done(su)
+        if not d.get("isSidechain"):
+            cx[0] += jlen(m.get("content"))
         rec["calls"].append([ts(d.get("timestamp", "")), m.get("model") or "?",
-                             u.get("input_tokens", 0) or 0, u.get("output_tokens", 0) or 0,
-                             u.get("cache_creation_input_tokens", 0) or 0, cc.get("ephemeral_5m_input_tokens", 0) or 0,
-                             u.get("cache_read_input_tokens", 0) or 0, 1 if d.get("isSidechain") else 0,
-                             m.get("stop_reason"), m.get("id") or d.get("uuid"), 1 if u.get("speed") == "fast" else 0])
+                             i_, u.get("output_tokens", 0) or 0,
+                             w_, cc.get("ephemeral_5m_input_tokens", 0) or 0,
+                             r_, 1 if d.get("isSidechain") else 0,
+                             m.get("stop_reason"), m.get("id") or d.get("uuid"), 1 if u.get("speed") == "fast" else 0, px,
+                             (u.get("output_tokens_details") or {}).get("thinking_tokens", 0) or 0])
+        if isinstance(it_, list):
+            for n_, x in enumerate(it_):
+                if isinstance(x, dict) and x.get("type") == "advisor_message":
+                    xc = x.get("cache_creation") or {}
+                    # Keyed by reply and position: a reply logged twice (streamed
+                    # in parts, or copied into a fork) counts once.
+                    rec["adv"].append([ts(d.get("timestamp", "")), x.get("model") or "?",
+                                       x.get("input_tokens", 0) or 0, x.get("output_tokens", 0) or 0,
+                                       x.get("cache_creation_input_tokens", 0) or 0, xc.get("ephemeral_5m_input_tokens", 0) or 0,
+                                       x.get("cache_read_input_tokens", 0) or 0, f"{m.get('id') or d.get('uuid')}:{n_}"])
     return rec
+
+
+# Why a session costs more: constants and helpers shared by the normal scan
+# (the band) and --sessions (the History drill-down).  See "Why a session
+# costs more" further down.
+WHY_N = 30    # sessions the usual is taken from: the newest 30 ...
+WHY_DAYS = 30  # ... of the last 30 days (its own reach: a scan's windows can start minutes ago)
+WHY_MIN = 5   # fewer than this: no usual yet (the band says Learning)
+RECACHE_MIN = 10000  # a re-cache: a later reply that wrote half or more of a prompt this big again
+PART_NAMES = {"sys": "System prompt", "tools": "Built-in tools", "skills": "Skill list", "other": "Other"}
+MD_NAMES = {"User": "CLAUDE.md (user)", "Project": "CLAUDE.md (project)", "Local": "CLAUDE.md (local)", "AutoMem": "Memory"}
+
+
+def su_parts(su):
+    """A log's start-up parts in tokens, {part: tokens}: the first reply's
+    exact count split by each part's share of the bytes.  Empty when the log
+    has no shape record (the feature's data source is missing)."""
+    tot = sum((su or {}).get("b", {}).values())
+    if not su or not su.get("tok") or not su.get("shape") or tot <= 0:
+        return {}
+    return {k: su["tok"] * b / tot for k, b in su["b"].items()}
+
+
+def part_name(key, labs):
+    if key in PART_NAMES:
+        return PART_NAMES[key]
+    if key.startswith("md:"):
+        return MD_NAMES.get(key[3:], "CLAUDE.md (" + key[3:].lower() + ")")
+    if key.startswith("mcp:"):
+        return (labs.get(key[4:]) or mcp_label(key[4:], [])) + " MCP"
+    return key
+
+
+def optional_part(key):
+    """A part you choose: an MCP server, a CLAUDE.md file, the skill list."""
+    return key == "skills" or key.startswith("md:") or key.startswith("mcp:")
+
+
+def recaches_of(main_):
+    """Replies after the first that wrote most of their prompt again: the
+    cache had expired or been lost, so the whole context was paid again."""
+    return sum(1 for c in main_[1:] if c["p"] >= RECACHE_MIN and c["w"] >= 0.5 * c["p"])
 
 
 
@@ -793,6 +1011,118 @@ def roll(calls_):
     return days
 
 
+def median(a):
+    a = sorted(a)
+    if not a:
+        return 0.0
+    n = len(a)
+    return a[n // 2] if n % 2 else (a[n // 2 - 1] + a[n // 2]) / 2
+
+
+def quantile(a, q):
+    """The value q of the way up a sorted list (0.75: the upper quartile),
+    between neighbours where it falls between two (as history.ts quant)."""
+    a = sorted(a)
+    if not a:
+        return 0.0
+    i = (len(a) - 1) * q
+    lo, hi = int(math.floor(i)), int(math.ceil(i))
+    return a[lo] + (a[hi] - a[lo]) * (i - lo)
+
+
+def sid_of(path):
+    """A transcript's session id: its file name, or for a subagent's log the
+    session folder it sits in."""
+    parts = os.path.normpath(path).split(os.sep)
+    if len(parts) >= 3 and parts[-2] == "subagents":
+        return parts[-3]
+    return os.path.splitext(parts[-1])[0]
+
+
+# Trends (the History pane's Start-up load, Per turn and Main causes charts).
+# Each day bucket also keeps, once a scan or the backfill has looked at it:
+#   tv: 1 (trends looked at; a day without it gets them from the backfill)
+#   w:  one row per session that worked that day: [first 8 characters of its
+#       id, work units, turns, start-up tokens, largest context, cache
+#       misses, subagent logs, tool results' share of the context (0 to 1),
+#       thinking's share of the work (0 to 1)].  The usual, the usual range
+#       and each session's cause are worked out in the pane (history.ts) over
+#       the range on screen, with the band's rule (numbers.ts causesOf).
+#   su: [median start-up, of which optional parts (None: parts not logged),
+#       sessions] of the sessions that began that day
+#   sp: {optional part name: median tokens} for those sessions (MCP server
+#       names, CLAUDE.md kinds and the skill list, 1k tokens or more)
+# The rows of a day add up to its work (m): both come from the same calls.
+TREND_KEYS = ("tv", "w", "su", "sp")
+SP_MIN = 1000
+
+
+def trend_days(calls_, prompts_, metas):
+    """Trend fields per day from priced calls (dicts with t, sid, side, p, w,
+    o, th and the price fields), your messages ({time: session}) and each
+    session's logs ({sid: {"su": start-up record, "cx": context split,
+    "subs": subagent logs}})."""
+    rows = {}
+    first_t = {sid: (m.get("su") or {}).get("t") or 0 for sid, m in metas.items()}
+    for c in sorted(calls_, key=lambda c: c["t"]):
+        sid = c.get("sid") or "?"
+        k, _hr = day_of(c["t"])
+        x = rows.setdefault((k, sid), {"u": 0.0, "th": 0.0, "n": 0, "pk": 0, "rc": 0})
+        pr = price(c["k"], c["v"], c["p"], c.get("fast", False))
+        x["u"] += cost(c, pr)
+        x["th"] += min(c.get("th", 0), c["o"]) * pr[1]
+        if not c.get("side"):
+            x["pk"] = max(x["pk"], c["p"])
+            # A cache miss: a reply after the session's first that wrote most
+            # of its prompt again.  The first reply is told by its time, so a
+            # session's first reply of a later day still counts.
+            ft = first_t.get(sid) or 0
+            if ft and c["t"] > ft + 1 and c["p"] >= RECACHE_MIN and c["w"] >= 0.5 * c["p"]:
+                x["rc"] += 1
+    for t, sid in prompts_.items():
+        x = rows.get((day_of(t)[0], sid))
+        if x:
+            x["n"] += 1  # a message with no reply that day has no row to count in
+    out = {}
+    for (k, sid), x in sorted(rows.items()):
+        if x["u"] <= 0:
+            continue
+        m = metas.get(sid) or {}
+        cv_b, tr_b = m.get("cx") or [0, 0]
+        b = out.setdefault(k, {"tv": 1, "w": []})
+        b["w"].append([sid[:8], round(x["u"]), x["n"], (m.get("su") or {}).get("tok") or 0, x["pk"], x["rc"],
+                       m.get("subs", 0), round(tr_b / (cv_b + tr_b), 2) if cv_b + tr_b > 0 else 0,
+                       round(x["th"] / x["u"], 3)])
+    # Start-up: the sessions that began each day.
+    by_day = {}
+    for sid, m in metas.items():
+        su = m.get("su") or {}
+        if su.get("tok") and su.get("t"):
+            by_day.setdefault(day_of(su["t"])[0], []).append(su)
+    for k, sus in by_day.items():
+        b = out.setdefault(k, {"tv": 1, "w": []})
+        shaped = [su_parts(su) for su in sus]
+        shaped = [(su, p_) for su, p_ in zip(sus, shaped) if p_]
+        opt = [sum(v for kk, v in p_.items() if optional_part(kk)) for _su, p_ in shaped]
+        b["su"] = [round(median([su["tok"] for su in sus])), round(median(opt)) if opt else None, len(sus)]
+        names = {}
+        for su, p_ in shaped:
+            for kk, v in p_.items():
+                if optional_part(kk):
+                    names.setdefault(part_name(kk, su.get("lab", {})), []).append(v)
+        sp = {nm: round(median(v + [0] * (len(shaped) - len(v)))) for nm, v in names.items()}
+        b["sp"] = {nm: v for nm, v in sp.items() if v >= SP_MIN}
+    return out
+
+
+def with_trends(days, trends):
+    """Day buckets with their trend fields added (days with work only)."""
+    for k, v in trends.items():
+        if k in days:
+            days[k].update(v)
+    return days
+
+
 def hist_merge(fresh, replace_from=None, fill_only=False, early=None):
     """Fold fresh day buckets into history.json under the shared lock.
     replace_from: days on or after this key are replaced (the normal scan saw
@@ -823,7 +1153,21 @@ def hist_merge(fresh, replace_from=None, fill_only=False, early=None):
             days, full = got.get("days") or {}, bool(got.get("full"))
             if fill_only:
                 for k, b in fresh.items():
-                    days.setdefault(k, b)
+                    old = days.get(k)
+                    if old is None:
+                        days[k] = b
+                    elif "tv" not in old:
+                        # A day the file already has: add its trends only, and
+                        # only when the logs still hold (nearly) all of its
+                        # work: a day whose logs were partly deleted would show
+                        # some of its sessions as the whole day.
+                        have = sum(old.get("m", {}).values())
+                        got = sum(b.get("m", {}).values())
+                        if have <= 0 or got >= 0.9 * have:
+                            old.update({kk: b[kk] for kk in TREND_KEYS if kk in b})
+                        old["tv"] = 1
+                for b in days.values():
+                    b["tv"] = 1  # looked at: days with no logs left have nothing to add
                 full = True
             else:
                 if replace_from:
@@ -884,23 +1228,51 @@ if backfill:
     # Every transcript, start to end, once.  The same reply can be logged more
     # than once (while it streams, and in forked or resumed sessions), so
     # calls are kept by message id, newest copy wins, as in the normal scan.
-    seen = {}
+    # Trends need each reply's session: a copied reply (fork, resume) and a
+    # copied message belong to the session that began first, as in the
+    # normal scan.
+    seen, logs_ = {}, []
     for path in glob.glob(os.path.join(ROOT, "**", "*.jsonl"), recursive=True):
         try:
             with open(path, "rb") as fh:
                 rec = parse(fh.read().decode("utf-8", errors="ignore").splitlines())
         except OSError:
             continue
+        logs_.append((path, rec))
+    began = {}
+    for path, rec in logs_:
+        times = [c[0] for c in rec["calls"] if c[0]] + [t for t in rec["prompts"] if t]
+        if times:
+            began[sid_of(path)] = min(began.get(sid_of(path), math.inf), min(times))
+    first_b = lambda a, b: min((began.get(a, math.inf), a), (began.get(b, math.inf), b))[1]
+    seen_p, metas = {}, {}
+    for path, rec in logs_:
+        sid = sid_of(path)
+        sub = f"{os.sep}subagents{os.sep}" in path
+        m = metas.setdefault(sid, {"su": None, "cx": [0, 0], "subs": 0})
+        if sub:
+            m["subs"] += 1
+        else:
+            if (rec.get("su") or {}).get("tok"):
+                m["su"] = rec["su"]
+            m["cx"] = rec.get("cx") or [0, 0]
+            for t in rec["prompts"]:
+                if t:
+                    seen_p[t] = sid if t not in seen_p else first_b(sid, seen_p[t])
         proj = proj_of(rec["cwd"])
-        for t, model, i, o, w_, w5, r, side, stop, key, fast in rec["calls"]:
+        for t, model, i, o, w_, w5, r, side, stop, key, fast, px, th in rec["calls"]:
             fam = key_of(model)
             if not fam or not t:
                 continue  # unpriced models are left out, as everywhere else
             prev = seen.get(key)
+            owner = sid if prev is None else first_b(sid, prev["sid"])
             if prev is None or t >= prev["t"]:
                 seen[key] = {"t": t, "k": fam, "v": ver_of(model), "model": model, "i": i, "o": o, "w": w_,
-                             "w5": min(w5, w_), "r": r, "p": i + w_ + r, "fast": bool(fast), "proj": proj}
-    days, full = hist_merge(roll(seen.values()), fill_only=True)
+                             "w5": min(w5, w_), "r": r, "p": px, "fast": bool(fast), "proj": proj,
+                             "sid": owner, "side": bool(side), "th": th}
+            else:
+                prev["sid"] = owner
+    days, full = hist_merge(with_trends(roll(seen.values()), trend_days(seen.values(), seen_p, metas)), fill_only=True)
     if BF_FILE:
         try:
             os.remove(BF_FILE)  # done: no back-off left
@@ -928,15 +1300,6 @@ if backfill:
 # Numbers, times, ids and folder names, never conversation text.
 # ---------------------------------------------------------------------------
 DAY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-
-
-def sid_of(path):
-    """A transcript's session id: its file name, or for a subagent's log the
-    session folder it sits in."""
-    parts = os.path.normpath(path).split(os.sep)
-    if len(parts) >= 3 and parts[-2] == "subagents":
-        return parts[-3]
-    return os.path.splitext(parts[-1])[0]
 
 
 if sessions_mode:
@@ -990,17 +1353,23 @@ if sessions_mode:
             proj_s[sid] = proj_of(e["cwd"])
     seen_c = {}
     for sid, _sub, e in logs:
-        for t, model, i, o, w_, w5, r, side, stop, key, fast in e.get("calls", []):
+        for t, model, i, o, w_, w5, r, side, stop, key, fast, px, th in e.get("calls", []):
             if not t or t < t_from or t >= t_to or not key_of(model):
                 continue  # outside the span, or unpriced (left out everywhere)
             prev = seen_c.get(key)
             owner = sid if prev is None else first_of(sid, prev["sid"])
             if prev is None or t >= prev["t"]:
                 seen_c[key] = {"t": t, "k": key_of(model), "v": ver_of(model), "model": model, "i": i, "o": o, "w": w_,
-                               "w5": min(w5, w_), "r": r, "p": i + w_ + r, "fast": bool(fast), "sid": owner}
+                               "w5": min(w5, w_), "r": r, "p": px, "fast": bool(fast), "sid": owner, "th": th}
             else:
                 prev["sid"] = owner
     rows_ = {}
+    th_s = {}  # per session: [work, of which thinking], list units
+    for c in seen_c.values():
+        pr_ = price(c["k"], c["v"], c["p"], c["fast"])
+        tw_ = th_s.setdefault(c["sid"], [0.0, 0.0])
+        tw_[0] += cost(c, pr_)
+        tw_[1] += min(c["th"], c["o"]) * pr_[1]
     for c in seen_c.values():
         k, _hr = day_of(c["t"])
         row = rows_.setdefault((c["sid"], k), {"t0": c["t"], "t1": c["t"], "n": 0, "turns": 0, "m": {}, "r": 0.0})
@@ -1026,7 +1395,27 @@ if sessions_mode:
     out_ = [[sid, k, proj_s.get(sid, "?"), round(b["t0"]), round(b["t1"]), b["n"], b["turns"],
              {m: round(u, 1) for m, u in b["m"].items()}, round(b["r"], 1)]
             for (sid, k), b in sorted(rows_.items(), key=lambda x: (x[0][1], x[1]["t0"]))]
-    print(json.dumps({"sessions": out_, "from": d_from, "to": d_to}, separators=(",", ":")))
+    # What made each session cost what it did (the drill-down's Main cause):
+    # [start-up tokens, peak context, re-caches, subagent logs, tool results'
+    # share of the context past the start-up (0 to 1), thinking's share of
+    # the session's work (0 to 1)].
+    listed = {sid for sid, _k in rows_}
+    why_ = {}
+    for sid, sub, e in logs:
+        if sid not in listed:
+            continue
+        x = why_.setdefault(sid, [0, 0, 0, 0, 0.0, round(th_s[sid][1] / th_s[sid][0], 3) if th_s.get(sid, [0])[0] > 0 else 0.0])
+        if sub:
+            x[3] += 1
+            continue
+        x[0] = max(x[0], (e.get("su") or {}).get("tok") or 0)
+        main_ = [{"p": px, "w": w_} for t, model, i, o, w_, w5, r, side, stop, key, fast, px, th in sorted(e.get("calls", []), key=lambda c: c[0] or 0) if not side]
+        x[1] = max([x[1]] + [c["p"] for c in main_])
+        x[2] += recaches_of(main_)
+        cv_b, tr_b = e.get("cx") or [0, 0]
+        if cv_b + tr_b > 0:
+            x[4] = round(tr_b / (cv_b + tr_b), 2)
+    print(json.dumps({"sessions": out_, "why": why_, "from": d_from, "to": d_to}, separators=(",", ":")))
     sys.exit(0)
 
 cache = {}
@@ -1040,6 +1429,7 @@ if CACHE_FILE:
         cache = {}  # missing or damaged: rebuilt by this scan
 dirty = False
 entries = {}  # path -> its records, for every file in range
+wide = {}     # path -> its records, for logs older than the range but inside WHY_DAYS (the usual, see Why)
 for path in glob.glob(os.path.join(ROOT, "**", "*.jsonl"), recursive=True):
     try:
         st_ = os.stat(path)
@@ -1047,6 +1437,22 @@ for path in glob.glob(os.path.join(ROOT, "**", "*.jsonl"), recursive=True):
         continue
     e = cache.get(path)
     if st_.st_mtime < oldest:
+        if st_.st_mtime >= now - WHY_DAYS * 86400:
+            # Older than this scan's windows but inside the usual's reach (Why):
+            # read once, then kept in the cache like any other log.
+            if not (e and e["size"] == st_.st_size and e["mtime"] == st_.st_mtime):
+                try:
+                    with open(path, "rb") as fh:
+                        chunk = fh.read()
+                        end = chunk.rfind(b"\n") + 1
+                        e = parse(chunk[:end].decode("utf-8", errors="ignore").splitlines())
+                        e.update(off=end, hlen=min(HEAD, end), head=head_hash(fh, min(HEAD, end)),
+                                 size=st_.st_size, mtime=st_.st_mtime)
+                    cache[path] = e
+                    dirty = True
+                except OSError:
+                    continue
+            wide[path] = e
         if e and st_.st_mtime >= now - 31 * 86400:
             entries[path] = None  # out of range for this scan, but keep its cache
         continue
@@ -1060,13 +1466,14 @@ for path in glob.glob(os.path.join(ROOT, "**", "*.jsonl"), recursive=True):
             # past the fingerprint, perhaps), so it is read again in full.
             grown = bool(e) and st_.st_size > e["size"] and head_hash(fh, e["hlen"]) == e["head"]
             if not grown:
-                e = {"off": 0, "calls": [], "prompts": [], "compact": [], "cwd": ""}
+                e = {"off": 0, "calls": [], "prompts": [], "compact": [], "cwd": "", "adv": []}
             fh.seek(e["off"])
             chunk = fh.read()
             end = chunk.rfind(b"\n") + 1  # complete lines only
-            rec = parse(chunk[:end].decode("utf-8", errors="ignore").splitlines())
-            for k_ in ("calls", "prompts", "compact"):
-                e[k_] = e[k_] + rec[k_]
+            rec = parse(chunk[:end].decode("utf-8", errors="ignore").splitlines(), e)
+            for k_ in ("calls", "prompts", "compact", "adv"):
+                e[k_] = e.get(k_, []) + rec[k_]
+            e["su"], e["cx"] = rec["su"], rec["cx"]
             e["cwd"] = e.get("cwd") or rec["cwd"]
             e["off"] += end
             e["hlen"] = min(HEAD, e["off"])
@@ -1099,9 +1506,28 @@ main_path = ""
 sub_dir = f"{os.sep}{session_id}{os.sep}subagents{os.sep}" if session_id else None
 last_main = None  # newest main-thread assistant record in this session
 
+# When each session began (its earliest reply or message in any of its logs):
+# a reply copied into a forked or resumed session's log belongs to the
+# session that began first, as in --sessions.
+began = {}
 for path, e in entries.items():
     if e is None:
         continue
+    times = [c[0] for c in e["calls"] if c[0]] + [t for t in e["prompts"] if t]
+    if times:
+        sid = sid_of(path)
+        began[sid] = min(began.get(sid, math.inf), min(times))
+
+
+def first_of(a, b):
+    return min((began.get(a, math.inf), a), (began.get(b, math.inf), b))[1]
+
+
+metas_, sp_ = {}, {}  # trends: each session's logs, and your messages by session
+for path, e in entries.items():
+    if e is None:
+        continue
+    sid = sid_of(path)
     is_main = bool(session_id) and os.path.basename(path) == session_id + ".jsonl"
     is_sub = bool(sub_dir) and sub_dir in path
     if is_main:
@@ -1111,12 +1537,21 @@ for path, e in entries.items():
             auto.append((t, pre))
         if is_main:
             compactions.append((t, pre, trig))
+    m_ = metas_.setdefault(sid, {"su": None, "cx": [0, 0], "subs": 0})
+    if f"{os.sep}subagents{os.sep}" in path:
+        m_["subs"] += 1
+    else:
+        if (e.get("su") or {}).get("tok"):
+            m_["su"] = e["su"]
+        m_["cx"] = e.get("cx") or [0, 0]
     for t in e["prompts"]:
         if t >= oldest:
             all_prompts.append(t)
+            if f"{os.sep}subagents{os.sep}" not in path:
+                sp_[t] = sid if t not in sp_ else first_of(sid, sp_[t])
         if is_main:
             prompts.append(t)
-    for t, model, i, o, w_, w5, r, side, stop, key, fast in e["calls"]:
+    for t, model, i, o, w_, w5, r, side, stop, key, fast, px, th in e["calls"]:
         if t < oldest and not is_main:
             continue
         fam = key_of(model)
@@ -1124,10 +1559,12 @@ for path, e in entries.items():
             unpriced[model] = unpriced.get(model, 0) + 1
             continue
         c = {"t": t, "k": fam, "v": ver_of(model), "model": model,
-             "i": i, "o": o, "w": w_, "w5": min(w5, w_), "r": r, "p": i + w_ + r, "fast": bool(fast),
+             "i": i, "o": o, "w": w_, "w5": min(w5, w_), "r": r, "p": px, "fast": bool(fast),
              "main": is_main and not side, "sub": bool(is_sub or (is_main and side)), "stop": stop,
-             "proj": proj_of(e.get("cwd", ""))}
+             "proj": proj_of(e.get("cwd", "")), "sid": sid, "side": bool(side), "th": th}
         prev = calls.get(key)
+        if prev is not None:
+            c["sid"] = prev["sid"] = first_of(sid, prev["sid"])
         # when this reply first appeared (its first streamed copy): the call
         # was running from then on (see LONGEST)
         c["t0"] = min(t, prev.get("t0", prev["t"])) if prev is not None else t
@@ -1155,7 +1592,8 @@ if last_main is not None:
 
 # Daily history: every day from the first midnight the scan fully covers.
 _cover = day_start(oldest)
-_fresh = roll([c for c in calls.values() if c["t"] >= _cover])
+_fresh = [c for c in calls.values() if c["t"] >= _cover]
+_fresh = with_trends(roll(_fresh), trend_days(_fresh, {t: s_ for t, s_ in sp_.items() if t >= _cover}, metas_))
 # Saved further down, once the Elsewhere share of each day is known.
 
 CALLS = sorted(calls.values(), key=lambda c: c["t"])
@@ -1196,14 +1634,6 @@ def calls_between(a, b):
 # Everything here is in list units (plain list prices): it never depends on
 # the fits, so finding it first changes nothing else.
 # ---------------------------------------------------------------------------
-def median(a):
-    a = sorted(a)
-    if not a:
-        return 0.0
-    n = len(a)
-    return a[n // 2] if n % 2 else (a[n // 2 - 1] + a[n // 2]) / 2
-
-
 # Running total of list units over CALLS: the list units of any time range is
 # two binary searches and a subtraction, not a walk over the calls.
 _LU = [0.0]
@@ -2021,6 +2451,127 @@ if main_path or mine:
         "fastX": FAST,
         "subagentCalls": sum(1 for c in mine if c["sub"]),
     }
+
+# ---------------------------------------------------------------------------
+# Why a session costs more: the band's Context bar and Per turn row.
+# This session's start-up parts, how its context splits, and what it costs
+# per turn, each against the usual: the median of the newest WHY_N other
+# sessions the scan reaches (the last 7 days or more).  Numbers and names of
+# parts only (MCP server names, CLAUDE.md kinds), never text or file paths.
+# ---------------------------------------------------------------------------
+why = None
+if main_path and entries.get(main_path):
+    # Every session of the last WHY_DAYS days, whole (not only the part inside
+    # this scan's windows): its work, turns, largest context and start-up.
+    # A reply copied into a forked or resumed log counts once, for the
+    # session that began first (as the merge above and --sessions do).
+    pool = dict(wide)
+    pool.update({pth: e for pth, e in entries.items() if e is not None})
+    began_w = {}
+    for pth, e in pool.items():
+        times = [c[0] for c in e["calls"] if c[0]] + [t for t in e["prompts"] if t]
+        if times:
+            sid = sid_of(pth)
+            began_w[sid] = min(began_w.get(sid, math.inf), min(times))
+    first_w = lambda a, b: min((began_w.get(a, math.inf), a), (began_w.get(b, math.inf), b))[1]
+    seen_c, seen_t = {}, {}
+    for pth, e in pool.items():
+        sid = sid_of(pth)
+        for c in e["calls"]:
+            key = c[9]
+            seen_c[key] = (sid, c) if key not in seen_c else (first_w(sid, seen_c[key][0]), c if c[0] >= seen_c[key][1][0] else seen_c[key][1])
+        if f"{os.sep}subagents{os.sep}" not in pth:
+            for t in e["prompts"]:
+                seen_t[t] = sid if t not in seen_t else first_w(sid, seen_t[t])
+    sess = {}
+    for sid, (t, model, i, o, w_, w5, r, side, stop, key, fast, px, th) in seen_c.values():
+        fam = key_of(model)
+        if not fam:
+            continue
+        x = sess.setdefault(sid, {"u": 0.0, "n": 0, "su": None, "pk": 0, "th": 0.0})
+        x["u"] += units({"k": fam, "v": ver_of(model), "i": i, "o": o, "w": w_, "w5": min(w5, w_), "r": r,
+                         "p": px, "fast": bool(fast)})
+        # thinking: the output the model spent reasoning before it answered,
+        # priced as output (the effort setting drives how much)
+        x["th"] += units({"k": fam, "v": ver_of(model), "i": 0, "o": min(th, o), "w": 0, "w5": 0, "r": 0,
+                          "p": px, "fast": bool(fast)})
+        if not side:
+            x["pk"] = max(x["pk"], px)  # its largest context
+    for t, sid in seen_t.items():
+        if sid in sess:
+            sess[sid]["n"] += 1
+    # This session's advisor calls: shown on their own, never in the work
+    # count (the limit check divides that by the meter, and in one account's
+    # logs advisor work did not move the 5H meter).  Each counts once, for
+    # the session that began first, as replies do.
+    seen_a = {}
+    for pth, e in pool.items():
+        sid = sid_of(pth)
+        for a_ in e.get("adv") or []:
+            seen_a[a_[7]] = (sid, a_) if a_[7] not in seen_a else (first_w(sid, seen_a[a_[7]][0]), seen_a[a_[7]][1])
+    adv_n, adv_tok, adv_u = 0, 0, 0.0
+    for sid, (t, model, i, o, w_, w5, r, key) in seen_a.values():
+        fam = key_of(model)
+        if sid != session_id or not fam:
+            continue  # another session's, or a model with no known price
+        adv_n += 1
+        adv_tok += i + o + w_ + r
+        adv_u += units({"k": fam, "v": ver_of(model), "i": i, "o": o, "w": w_, "w5": min(w5, w_), "r": r,
+                        "p": i + w_ + r, "fast": False})
+    for pth, e in pool.items():
+        if f"{os.sep}subagents{os.sep}" not in pth and (e.get("su") or {}).get("tok") and sid_of(pth) in sess:
+            sess[sid_of(pth)]["su"] = e["su"]
+    # Others: the newest WHY_N, newest last.
+    others = sorted(((began_w.get(sid, 0), x) for sid, x in sess.items() if sid != session_id), key=lambda y: y[0])
+    per = [x["u"] / x["n"] for _, x in others if x["n"] > 0 and x["u"] > 0][-WHY_N:]
+    thinks = [x["th"] / x["n"] for _, x in others if x["n"] > 0 and x["u"] > 0][-WHY_N:]
+    peaks = [x["pk"] for _, x in others if x["pk"] > 0][-WHY_N:]
+    sus = [x["su"] for _, x in others if x["su"]][-WHY_N:]
+    shaped = [su_parts(su_) for su_ in sus]
+    shaped = [p_ for p_ in shaped if p_]
+    me_su = entries[main_path].get("su") or {}
+    mine_parts = su_parts(me_su)
+    keys = set(mine_parts)
+    usual_part = {k: median([p_.get(k, 0.0) for p_ in shaped]) for k in keys} if len(shaped) >= WHY_MIN else {}
+    parts = sorted(([k, part_name(k, me_su.get("lab", {})), round(v), 1 if optional_part(k) else 0,
+                     round(usual_part[k]) if k in usual_part else None] for k, v in mine_parts.items()),
+                   key=lambda r: -r[2])
+    me = sess.get(session_id) or {"u": 0.0, "n": 0}
+    # The context as of the newest main reply: start-up, then the rest split
+    # by bytes into conversation and tool results.
+    split = None
+    if main_calls and me_su.get("tok"):
+        ctx_now = main_calls[-1]["p"]
+        su_tok = min(me_su["tok"], ctx_now)
+        cv_b, tr_b = (entries[main_path].get("cx") or [0, 0])
+        rest = max(0, ctx_now - su_tok)
+        tr = rest * tr_b / (cv_b + tr_b) if cv_b + tr_b > 0 else 0
+        split = [round(su_tok), round(rest - tr), round(tr)]
+    why = {
+        "startup": me_su.get("tok") or 0,
+        "parts": parts,                      # [part, name, tokens, optional 0/1, usual or None]
+        "usualStartup": round(median([su_["tok"] for su_ in sus])) if len(sus) >= WHY_MIN else None,
+        "perTurn": round(me["u"] / me["n"]) if me["n"] > 0 else None,
+        "usualPerTurn": round(median(per)) if len(per) >= WHY_MIN else None,
+        # Per turn varies a lot between sessions (in real logs the upper
+        # quartile is 2 to 2.5x the median), so "above usual" means above the
+        # usual range: past the upper quartile is high, past 9 in 10 very high.
+        "perTurnHigh": round(quantile(per, 0.75)) if len(per) >= WHY_MIN else None,
+        "perTurnTop": round(quantile(per, 0.9)) if len(per) >= WHY_MIN else None,
+        "split": split,                      # [start-up, conversation, tool results] tokens
+        "recaches": recaches_of(main_calls),
+        "subagents": sum(1 for pth, e in entries.items() if e is not None and sub_dir and sub_dir in pth),
+        "peak": max((c["p"] for c in main_calls), default=0),
+        "usualPeak": round(median(peaks)) if len(peaks) >= WHY_MIN else None,
+        "n": len(per),
+        "advisor": [adv_n, adv_tok, round(adv_u)] if adv_n else None,  # [calls, tokens, list units]
+        # thinking: its share of this session's work, and the usual thinking
+        # per turn (list units), to compare this session's against
+        "think": round(me.get("th", 0.0) / me["u"], 3) if me["u"] > 0 else 0.0,
+        "usualThink": round(median(thinks)) if len(thinks) >= WHY_MIN else None,
+    }
+if ses is not None:
+    ses["why"] = why  # travels with the session (the band reads it from there)
 out["_session"] = ses
 out["_which"] = "session" if main_path else "none"
 out["_compactAt"] = round(median(auto_pre[-6:])) if auto_pre else None
@@ -2362,8 +2913,13 @@ out["_history"] = {"full": _hfull, "days": {k: _hdays[k] for k in sorted(_hdays)
 # the oldest day kept (up to 400 days back), for the manual's Data status: only 92 are sent
 if _hdays:
     out["_history"]["from"] = min(_hdays)
+# Days with work the trends have not looked at yet (kept before 0.10.0, or
+# rewritten by an older Mana Pool in another session): the backfill adds them.
+_htrend = any("tv" not in b_ and b_.get("m") for b_ in _hdays.values())
+if _htrend:
+    out["_history"]["trendsMissing"] = True
 # When the next backfill may start (0: now), so a session waits out a failed one.
-out["_backfillNext"] = bf_state()[1] if BF_FILE and not _hfull else 0
+out["_backfillNext"] = bf_state()[1] if BF_FILE and (not _hfull or _htrend) else 0
 out["_byTime"] = out_by_time
 out["_ticks"] = len(samples)
 print(json.dumps(out))

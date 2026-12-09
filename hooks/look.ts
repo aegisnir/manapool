@@ -120,6 +120,14 @@ export const CACHE_BLUE: [string, string] = [LVL[1]!, '#2f6fd6']
 // A percent's colour as words: three steps of the theme's own colours (0.9.0).
 // The bar beside it keeps the smooth red-to-green tone (tone(), above).
 export const toneKey = (consumed: number) => (consumed >= 85 ? 'error' : consumed >= 60 ? 'warning' : 'success')
+// What fills the context (0.10.0): the start-up load and tool results, in
+// the band's Context bar and the History pane's Start-up load chart; the
+// conversation between them is HIST grey.  A rose ramp, a hue no model uses.
+// Checked with the dataviz validator against the greys beside them:
+// colour-blind dE 11.4+ in Dark, 15.6+ in Light (Light's first rose, #f2a5cb,
+// was 7.0 from grey for deutan readers, under the 8 floor).
+export const STARTUP = 'light-dark(#f0a0c8,#e58cbc)' // Dark, Light (the form pair() makes; pair is defined further down)
+export const TOOLRES = 'light-dark(#d24f8c,#9c2a63)'
 // 7D in the History pane (0.7.15): a dark grey, behind the 5H climbs and on
 // 7D pace.  Was COLD's blue, too close to Sonnet's.  Behind the climbs it is
 // only context (7D pace above is the real chart), so it stays quiet.  Checked
@@ -134,6 +142,21 @@ export const EMPTY = 'var(--empty)' // a heatmap cell with no work, one step abo
 // and red text colour.  Colour-blind separation dE 9.1 (deutan), above the 8
 // floor.  The same in both modes (checked on the light cards too).
 export const UP = '#35d399', DOWN = '#fe5166'
+// Past the usual range in the Per turn trend (0.10.0): the band's amber pill
+// as a bar, and as text (the ▲ past the scale) a darker amber in Light.
+// The type every drawn label uses (the system's own UI font), as an SVG attribute.
+export const FONT = `font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif"`
+export const AMBER = '#fbbf25'
+// Start-up load by part (0.10.0): the six biggest optional parts (across all
+// stored days, so a part keeps its colour when the range changes) get the
+// chart palette's six hues, in this fixed order; every other part is OTHER,
+// a neutral grey.  Past six, hues can't be told apart: the dataviz validator
+// fails evenly spaced sets of 8, 12 and 20 (colour-blind dE under 2).  These
+// six pass in both modes: colour-blind dE 11.1+ (Dark), 11.8+ (Light).
+export const PART_COLS = ['light-dark(#338ced,#257de0)', 'light-dark(#e76624,#f47230)', 'light-dark(#00a888,#00b894)',
+  'light-dark(#d28e05,#f2a600)', 'light-dark(#e24d8b,#ee7fac)', 'light-dark(#9887ef,#6a4ce2)'] // Dark, Light
+export const PART_OTHER = 'light-dark(#3f3f3f,#c9c9c9)'
+export const AMBER_INK = 'light-dark(#fbbf25,#9a6200)' // Dark, Light (pair's form)
 // The History charts' card: Runenir's ground, darker than the band's grey
 // (0.7.8; grey labels APCA Lc 47.5, was 44.6).  In Light a near-white card,
 // lighter than the side pane (captions Lc 77).

@@ -2,6 +2,28 @@
 
 All notable changes to Mana Pool.  Versions follow `version` in `.claude-plugin/plugin.json`.  To update: `claude plugin update manapool@aegisnir-plugins` from a shell (or `manapool@manapool` if you installed from the older listing); the new version loads in the next session.
 
+## Unreleased
+
+See why a session costs more than usual.
+
+- **History in three views: Limits, Activity and Cost.**  The app draws only so much chart in one pane, and with every chart in one, a busy account passed it: at 30D Hours went missing, at 90D nothing past Re-reading drew.  Each view is drawn on its own now, with room to spare at every range.
+- **Context bar.**  Under Context on the band, a bar splits the context into start-up, conversation and tool results, named inside the bar.  **Start-up** is what every session sends before any work: tool definitions, the system prompt, MCP servers, the skill list and CLAUDE.md.  It comes from the first reply's exact token count, split by each part's size.
+- **Per turn.**  A new band row compares this session's work per turn with your usual (the middle of your newest 30 sessions from the last 30 days) and names what makes the difference: a bigger start-up and the MCP server behind it, a long context, tool results, cache misses, subagents or thinking (2x your usual thinking per turn, and a quarter or more of the session's work).  Green within your usual range, amber past it, red past 9 in 10 sessions.  Per turn spreads widely (in real logs the upper quartile was 2 to 2.5x the middle), so "past usual" means past your upper quartile (and at least 1.5x), red past 9 in 10 sessions (and at least 3x).
+- **Advisor row.**  Calls to the advisor (a stronger model a session consults) are logged inside the reply that made them, and its token counts leave them out, so Mana Pool never saw them.  A new row shows their calls and tokens when a session used it, kept out of the work count: in one account's logs, 5-hour windows with heavy advisor use bought the same work per 1% as windows without.  In API-key mode it shows the advisor's share of the session's cost (Claude Code's cost already includes it).
+- **Trends in History** (under Cost).  New charts over the range:
+  - **Start-up load:** each day's median start-up, part by part.  The six biggest optional parts (MCP servers, CLAUDE.md, the skill list) each get a colour that stays with them; the rest are grey **Other** (past six, colours can't be told apart).  A table under it lists every part with its latest and biggest size, first day seen and days present; click a part to see it alone on its own scale.
+  - **Per turn:** each day's median session against your usual, with your usual range shaded and days past it in amber.
+  - **Main causes:** sessions past your usual range by week and cause, with a suggestion for the most common one (for example "Hand off sooner, or run /compact.").
+  - **Context and cost:** every session by its largest context and its work per turn.  In this Mac's logs, the quarter of sessions that passed twice the usual context did 83% of the work, and 57% of them ran past the usual per turn, against 14% of the rest.
+  - **Costliest sessions:** the eight with the most work, their share and their main cause.
+  - Each day of `history.json` keeps the numbers behind them, so they outlive the logs Claude Code deletes.  Days kept before this version get them from a one-time read of the logs still here (about 25 seconds for 90 days on this Mac); days whose logs are gone stay empty.  About 1 KB a day.
+- **Start-up parts chart** in History (this session): its start-up, part by part, against your usual.  Optional parts are rose.  Hide Names shows MCP servers as MCP 1, 2...
+- **Sessions list:** a session past the range's usual work per turn gets a line under it with how far past and its main cause.  The CSV export has `per_turn_x_usual` and `main_cause` columns.
+- **The band fits.**  The context bar's names replace its legend row, and Other models shows only when the whole band fits the rows the app gives it, so the band doesn't scroll.  The bar's right end is round again (its last segment stopped 1.5 px short).
+- **Privacy:** only part names and sizes are kept (an MCP server's name, a CLAUDE.md's kind, never its path or text).  For the Start-up load chart, `history.json` now keeps the names of your optional start-up parts of 1k tokens or more per day, for up to 400 days, as it already kept project folder names.  `/manapool share` still carries none of it; a test checks.
+- **Fix: context counted twice on advisor replies.**  A reply that consults the advisor runs the model twice, and its logged token counts add both passes up.  That is right for work, but Mana Pool also read it as the context size, so one advisor reply could about double a session's largest context.  This inflated long context as a cause, the drill-down's peak and the hand-off maths in sessions that used the advisor.  The context now comes from the last pass.  In this Mac's logs, long context went from 74% to 60% of the sessions past their usual per turn.
+- **For developers:** the scanner's cache format moved to 6, so the first scan after updating reads every log once (about 16 seconds here for 30 days of logs).  After that a scan takes about 1.2 seconds here, was 0.9: the usual is worked out from 30 days of sessions on every scan, and each day's trends are rebuilt.  The request record this reads (`api-request-shape`) is undocumented: without it the bar and chart show the total only.
+
 ## 0.9.3 (2026-12-03)
 
 Share your usage data if you want to, and see `/manapool`'s options as you type.

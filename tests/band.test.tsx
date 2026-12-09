@@ -5,9 +5,9 @@
 import { expect, test } from 'claude-code/testing'
 import type { Mounted } from 'claude-code/testing'
 import { lookFromScene, lookOf, mixV, paint, setLook, swatchSvg } from '../hooks/look.js'
-import { dur, historyReply, sinceReset } from '../hooks/numbers.js'
-import { DRILL_ROWS, drillCsv, drillList } from '../hooks/drill.js'
-import { historyView } from '../hooks/history.js'
+import { advisorText, dur, historyReply, sinceReset } from '../hooks/numbers.js'
+import { DRILL_ROWS, drillCsv, drillList, drillWhy } from '../hooks/drill.js'
+import { historyView, keyOfDay } from '../hooks/history.js'
 import { rowsFor } from '../hooks/typeahead.js'
 import { applyUse, bandRow, creditsCommand, dueReminders, loadExtras, parseWhen, resetsCommand, seenUse, useOne } from '../hooks/extras.js'
 import { dataStatus } from '../hooks/manual.js'
@@ -629,11 +629,12 @@ for (const surface of ['vscode', 'mobile'] as const) {
     await ui.unmount()
   })
   test(`${surface}: the History pane draws`, async ($, on) => {
-    seedState(on, { hist: ['hist-1', viewOf(12, 30, { check: CHECK, session: SESSION })], range: ['range-1', 7] })
+    // with the trends (0.10.0) and their suggestion, at 30 days
+    seedState(on, { hist: ['hist-1', { ...viewOf(12, 30, { check: CHECK, session: SESSION }), history: trendDays() }], range: ['range-1', 30], hview: ['hview-1', 'cost'] })
     on('store.get', () => ({ value: [] }))
     const ui = await $.ui.mount(pane('manapool-history', 'Mana Pool History'))
     const all = JSON.stringify(await ui.findAll({} as any))
-    for (const part of ['History', 'Theme', '7D', '30D', '90D']) expect(all).toContain(part)
+    for (const part of ['History', 'Theme', '7D', '30D', '90D', 'Main causes', 'Hand off sooner']) expect(all).toContain(part)
     await ui.unmount()
   })
 }
@@ -1348,7 +1349,7 @@ const sessOf = (rows: any[], range = 7) => ({ from: dayKeyOf(NOW - (range - 1) *
 const svgText = async (ui: any) => ((await ui.findAll({ type: 'Svg' })) as any[]).map(x => String(x.props?.source ?? x.source ?? '') + ' ' + String(x.props?.alt ?? '')).join('\n')
 
 test('Hide Names: Projects shows Project 1, 2 by work, never the names', async ($, on) => {
-  const ui = await openHistory($, on, drillView(), 7, [], { hideNames: ['names-1', true] })
+  const ui = await openHistory($, on, drillView(), 7, [], { hideNames: ['names-1', true], hview: ['hview-1', 'activity'] })
   const all = (await svgText(ui)) + (await words(ui))
   expect(all).toContain('Project 1')
   expect(all).toContain('Project 2')
@@ -1359,8 +1360,8 @@ test('Hide Names: Projects shows Project 1, 2 by work, never the names', async (
   await ui.unmount()
 })
 
-test('Hide Names off: the real names, and the drill-down pickers under Daily and Projects', async ($, on) => {
-  const ui = await openHistory($, on, drillView(), 7)
+test('Hide Names off: the real names, and the drill-down pickers in Activity', async ($, on) => {
+  const ui = await openHistory($, on, drillView(), 7, [], { hview: ['hview-1', 'activity'] })
   expect(await svgText(ui)).toContain('secret-client')
   const sels = (await ui.findAll({ type: 'Select' })) as any[]
   const labels = sels.map(x => (x.props?.options ?? x.options ?? []).map((o: any) => o.label).join(','))
@@ -2192,3 +2193,280 @@ for (const size of ['mini', 'full'] as const) {
     await ui.unmount()
   })
 }
+
+// ---------------- why a session costs more (0.10.0) ----------------
+// scan.py's Why on the session: a heavy one (3x usual per turn, a start-up
+// twice its usual, mostly from one MCP server) and a usual one.
+const WHY_HEAVY = {
+  startup: 96000, usualStartup: 41000,
+  parts: [['tools', 'Built-in tools', 33000, 0, 14000], ['mcp:x', 'Firecrawl MCP', 30000, 1, 0], ['md:User', 'CLAUDE.md (user)', 6000, 1, 6000], ['other', 'Other', 27000, 0, 21000]],
+  perTurn: 90000, usualPerTurn: 30000, split: [96000, 31000, 58000],
+  recaches: 0, subagents: 0, peak: 185000, usualPeak: 150000, n: 30,
+}
+const WHY_USUAL = { ...WHY_HEAVY, startup: 41000, perTurn: 30000, split: [41000, 19000, 8000], peak: 68000 }
+const withWhy = (why: unknown) => viewOf(12, 30, { session: { ...SESSION, why }, ctx: { tokens: 185000, window: 1000000 } })
+
+for (const surface of ['terminal', 'desktop'] as const) {
+  test(`${surface}: Per turn names the cause and the ratio`, async ($, on) => {
+    seed(on, withWhy(WHY_HEAVY))
+    const ui = await $.ui.mount(BAND(surface))
+    // the desktop draws pills as pictures: their words are in the alt text
+    const alts = ((await ui.findAll({ type: 'Svg' })) as any[]).map(x => String(x.props?.alt ?? x.alt ?? '')).join(' | ')
+    const w = `${await words(ui)} | ${alts}`
+    expect(w).toMatch(/Per turn/)
+    expect(w).toMatch(/start-up \+55k \(Firecrawl MCP\)/)
+    expect(w).toMatch(/3\.0x usual/)
+    // named inside the context bar (the terminal's text, the desktop's picture)
+    expect(w).toMatch(surface === 'terminal' ? /Tools 58k/ : /tool results 58k/)
+    await ui.unmount()
+  })
+}
+test('a usual session says Usual and names no cause', async ($, on) => {
+  seed(on, withWhy(WHY_USUAL))
+  const ui = await $.ui.mount(BAND('terminal'))
+  const w = await words(ui)
+  expect(w).toMatch(/Usual/)
+  expect(w).not.toMatch(/\+\d+k/)
+  await ui.unmount()
+})
+test('under 5 sessions to compare: Learning', async ($, on) => {
+  seed(on, withWhy({ ...WHY_HEAVY, usualPerTurn: null }))
+  const ui = await $.ui.mount(BAND('terminal'))
+  expect(await words(ui)).toMatch(/Learning/)
+  await ui.unmount()
+})
+// Advisor: its own row, only when the session used it; tokens on a plan,
+// its share of the session's cost in API-key mode.
+for (const surface of ['terminal', 'desktop'] as const) {
+  test(`${surface}: Advisor row when the session used it`, async ($, on) => {
+    seed(on, withWhy({ ...WHY_USUAL, advisor: [3, 640000, 1200000] }))
+    const ui = await $.ui.mount(BAND(surface))
+    expect(await words(ui)).toMatch(/Advisor \| 3 calls · 640k tokens · not in work count/)
+    await ui.unmount()
+  })
+}
+test('no advisor calls: no Advisor row', async ($, on) => {
+  seed(on, withWhy({ ...WHY_USUAL, advisor: null }))
+  const ui = await $.ui.mount(BAND('terminal'))
+  expect(await words(ui)).not.toMatch(/Advisor/)
+  await ui.unmount()
+})
+test('Advisor in API-key mode: dollars at list price, one call', () => {
+  expect(advisorText([1, 5200, 24000], true)).toBe('1 call · ~$0.05 of session cost')
+})
+test('no Why (an older scan): no Per turn row', async ($, on) => {
+  seed(on, viewOf(12, 30, { session: SESSION }))
+  const ui = await $.ui.mount(BAND('terminal'))
+  expect(await words(ui)).not.toMatch(/Per turn/)
+  await ui.unmount()
+})
+test('History: Start-up load, and Hide Names hides MCP servers', async ($, on) => {
+  const v = withWhy(WHY_HEAVY)
+  const shown = historyView(v as any, [], 7, null, NOW, 424, false).startup
+  expect(shown?.alt).toMatch(/Firecrawl MCP 30k/)
+  const hidden = historyView(v as any, [], 7, null, NOW, 424, true).startup
+  expect(hidden?.svg).not.toMatch(/Firecrawl/)
+  expect(hidden?.alt).toMatch(/MCP 1 30k/)
+})
+// Trends (0.10.0): 30 days of history with trend rows.  Five usual sessions
+// a day; every third day one more at 5x per turn with a long context.  From
+// day 20 the start-up gains an MCP server.
+const trendDays = (withRows = true, n = 30) => {
+  const days: Record<string, unknown> = {}
+  for (let i = n - 1; i >= 0; i--) {
+    const d = new Date(NOW), k = keyOfDay(new Date(d.getFullYear(), d.getMonth(), d.getDate() - i))
+    const late = i < 10
+    const rows: unknown[] = [0, 1, 2, 3, 4].map(j => [`s${i}-${j}`, 1000, 10, late ? 90000 : 40000, 100000, 0, 0, 0.2, 0.05])
+    if (i % 3 === 0) rows.push([`h${i}`, 5000, 10, 40000, 400000, 0, 0, 0.2, 0.05])
+    const tot = rows.reduce((a: number, r: any) => a + r[1], 0)
+    days[k] = { m: { opus: tot }, p: { p: tot }, h: Array(24).fill(0), r: 0, n: 5,
+      ...(withRows ? { tv: 1, w: rows, su: [late ? 90000 : 40000, late ? 50000 : 0, 5], sp: late ? { 'Firecrawl MCP': 50000 } : {} } : {}) }
+  }
+  return { full: true, days }
+}
+test('History trends: start-up steps, per turn, main causes and a suggestion', () => {
+  const v: any = { ...withWhy(WHY_USUAL), history: trendDays() }
+  const hv = historyView(v, [], 30, null, NOW, 424, false)
+  expect(hv.suTrend?.right).toBe('40k → 90k')
+  expect(hv.suTrend?.legend?.map(l => l.name)).toEqual(['Firecrawl MCP', 'Built in'])
+  expect(hv.suParts.map(p => [p.name, p.latest, p.days, p.firstOrEarlier])).toEqual([['Firecrawl MCP', 50000, 10, false]])
+  expect(hv.perTurn?.right).toMatch(/^usual range /)
+  expect(hv.causes?.right).toBe('10 sessions · most often long context')
+  expect(hv.causes?.tip?.[0]).toBe('Hand off sooner, or run /compact.')
+  expect(hv.text.find(r => r.label === 'Main causes')?.rest).toMatch(/Long context 10/)
+  // Hide Names: the legend, tooltips and table name MCP 1, never the server
+  const hidden = historyView(v, [], 30, null, NOW, 424, true)
+  expect(hidden.suTrend?.svg).not.toMatch(/Firecrawl/)
+  expect(hidden.suTrend?.svg).toMatch(/MCP 1/)
+  expect(hidden.suTrend?.legend?.[0]?.name).toBe('MCP 1')
+  expect(hidden.suParts[0]?.label).toBe('MCP 1')
+  const hiddenPick = historyView(v, [], 30, null, NOW, 424, true, 'Firecrawl MCP')
+  expect(hiddenPick.suTrend?.right).toBe('MCP 1 alone')
+  expect(JSON.stringify(hiddenPick.suTrend)).not.toMatch(/Firecrawl/)
+  // every chart fits its size limit at 90 days
+  const h90 = historyView(v, [], 90, null, NOW, 424, false)
+  for (const c of [h90.suTrend, h90.perTurn, h90.causes]) expect((c?.svg.length ?? 0) < 131072).toBe(true)
+})
+test('History trends: days kept before trends draw nothing and throw nothing', () => {
+  const v: any = { ...withWhy(WHY_USUAL), history: trendDays(false) }
+  const hv = historyView(v, [], 30, null, NOW, 424, false)
+  expect([hv.suTrend, hv.perTurn, hv.causes]).toEqual([null, null, null])
+})
+test('History pane: the trends and their suggestion draw', async ($, on) => {
+  seedState(on, { hist: ['hist-1', { ...viewOf(12, 30, { check: CHECK, session: SESSION }), history: trendDays() }], range: ['range-1', 30], hview: ['hview-1', 'cost'] })
+  on('store.get', () => ({ value: [] }))
+  const ui = await $.ui.mount({ plugin: 'manapool', component: 'Pane', requestId: 'manapool-history', surface: 'desktop',
+    props: { title: 'Mana Pool History', isFocused: false, bodyColumns: 80, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} } } as any)
+  const w = await words(ui)
+  for (const t of ['Start-up load', 'Per turn', 'Main causes', 'Hand off sooner, or run /compact.']) expect(w).toContain(t)
+  await ui.unmount()
+})
+test('drill-down: a session at 3x its usual per turn names its main cause', () => {
+  const line = (sid: string, units: number, turns: number) => ({ sid, project: 'p', start: 0, end: 0, turns, calls: 1, units, reread: 0, models: {}, top: 'opus' })
+  const all = [line('a', 100, 10), line('b', 100, 10), line('c', 100, 10), line('d', 100, 10), line('e', 100, 10), line('h', 300, 10)]
+  const why: Record<string, [number, number, number, number, number]> = Object.fromEntries(all.map(l => [l.sid, [40000, 100000, 0, 0, 0.2]]))
+  why.h = [40000, 100000, 6, 0, 0.2]
+  const m = drillWhy(all, why)
+  expect(m.get('h')?.ratio).toBe(3)
+  expect(m.get('h')?.cause).toBe('Cache misses: 6')
+  expect(m.get('a')?.cause).toBe('')
+})
+test('drill-down: thinking 2x usual and a quarter of the work is the cause', () => {
+  const line = (sid: string, units: number, turns: number) => ({ sid, project: 'p', start: 0, end: 0, turns, calls: 1, units, reread: 0, models: {}, top: 'opus' })
+  const all = [line('a', 100, 10), line('b', 100, 10), line('c', 100, 10), line('d', 100, 10), line('e', 100, 10), line('h', 300, 10)]
+  const why: Record<string, [number, number, number, number, number, number?]> = Object.fromEntries(all.map(l => [l.sid, [40000, 100000, 0, 0, 0.2, 0.05]]))
+  why.h = [40000, 100000, 0, 0, 0.2, 0.5]  // 15 a turn of thinking against a usual 0.5
+  expect(drillWhy(all, why).get('h')?.cause).toBe('Thinking 30.0x usual')
+  // a list saved before thinking was recorded: no thinking cause, no error
+  const old: Record<string, [number, number, number, number, number]> = Object.fromEntries(all.map(l => [l.sid, [40000, 100000, 0, 0, 0.2]]))
+  expect(drillWhy(all, old).get('h')?.cause).toBe('')
+})
+test('Per turn names thinking when it drives the session', async ($, on) => {
+  seed(on, withWhy({ ...WHY_USUAL, perTurn: 90000, think: 0.4, usualThink: 6000 }))
+  const ui = await $.ui.mount(BAND('terminal'))
+  expect(await words(ui)).toMatch(/thinking 6\.0x usual/)
+  await ui.unmount()
+})
+
+// History's three views (0.10.0): each draws only its own charts, so each has
+// the pane's whole size budget.
+const viewWords = async ($: any, on: any, hview: string) => {
+  const ui = await openHistory($, on, { ...viewOf(12, 30, { check: CHECK, session: SESSION }), history: trendDays() }, 30, [], { hview: ['hview-1', hview] })
+  const w = await words(ui)
+  const buttons = ((await ui.findAll({ type: 'Button' })) as any[]).map(b => String(b.props?.label ?? b.label ?? ''))
+  await ui.unmount()
+  for (const b of ['Limits', 'Activity', 'Cost']) expect(buttons).toContain(b)
+  return w
+}
+test('History view Limits: meters and pace, no Projects or causes', async ($, on) => {
+  const w = await viewWords($, on, 'limits')
+  expect(w).toContain('Daily'); expect(w).not.toContain('Main causes'); expect(w).not.toContain('Hours')
+})
+test('History view Activity: Projects, no Daily or causes', async ($, on) => {
+  const w = await viewWords($, on, 'activity')
+  expect(w).toContain('Projects'); expect(w).not.toContain('Daily'); expect(w).not.toContain('Main causes')
+})
+test('History view Cost: Re-reading and the trends, no Projects', async ($, on) => {
+  const w = await viewWords($, on, 'cost')
+  expect(w).toContain('Re-reading'); expect(w).toContain('Main causes'); expect(w).not.toContain('Projects')
+  for (const t of ['Context and cost', 'Costliest sessions', 'Per turn', 'Share', 'Cause']) expect(w).toContain(t)
+})
+
+// Start-up load by part with more parts than colours: the six biggest across
+// every stored day get a colour, the rest are Other, and a colour stays with
+// its part when the range changes.  A picked part draws alone.
+test('Start-up load: ten parts, six colours and Other; a pick draws one part', () => {
+  const v: any = { ...withWhy(WHY_USUAL), history: trendDays() }
+  const names = ['A MCP', 'B MCP', 'C MCP', 'D MCP', 'E MCP', 'F MCP', 'G MCP', 'H MCP', 'I MCP', 'J MCP']
+  const ks = Object.keys(v.history.days).sort()
+  ks.forEach((k, i) => {
+    const d = v.history.days[k]
+    d.su = [90000, 50000, 5]
+    // J is the biggest, but only 20 days ago: in the 7-day range it is gone, and keeps its colour
+    d.sp = Object.fromEntries(names.map((n, j) => [n, n === 'J MCP' ? (i === ks.length - 20 ? 9000 : 0) : 8000 - j * 500]).filter(([, t]) => (t as number) > 0))
+  })
+  const hv = historyView(v, [], 30, null, NOW, 424, false)
+  expect(hv.suTrend?.legend?.map(l => l.name)).toEqual(['J MCP', 'A MCP', 'B MCP', 'C MCP', 'D MCP', 'E MCP', 'Other', 'Built in'])
+  expect(hv.suParts.length).toBe(10)
+  const colA = hv.suParts.find(p => p.name === 'A MCP')!.col
+  expect(hv.suParts.find(p => p.name === 'G MCP')!.col).toMatch(/3f3f3f/)  // Other's grey
+  const h7 = historyView(v, [], 7, null, NOW, 424, false)
+  expect(h7.suParts.find(p => p.name === 'A MCP')!.col).toBe(colA)
+  expect(h7.suParts.some(p => p.name === 'J MCP')).toBe(false)
+  const picked = historyView(v, [], 30, null, NOW, 424, false, 'H MCP')
+  expect(picked.suTrend?.right).toBe('H MCP alone')
+  expect(picked.suTrend?.legend?.length).toBe(1)
+  expect(picked.suTrend?.note).toBe('Own scale.')
+  // a pick the range no longer holds is ignored
+  expect(historyView(v, [], 7, null, NOW, 424, false, 'J MCP').suTrend?.right).not.toMatch(/alone/)
+})
+test('History view Cost: the parts table, and a part as a button', async ($, on) => {
+  const ui = await openHistory($, on, { ...viewOf(12, 30, { check: CHECK, session: SESSION }), history: trendDays() }, 30, [], { hview: ['hview-1', 'cost'] })
+  const w = await words(ui)
+  const buttons = ((await ui.findAll({ type: 'Button' })) as any[]).map(b => String(b.props?.label ?? b.label ?? ''))
+  await ui.unmount()
+  for (const t of ['Part', 'Latest', 'Biggest', 'First seen', 'Days']) expect(w).toContain(t)
+  expect(buttons).toContain('Firecrawl MCP')
+})
+
+// Context and cost: long sessions (2x the usual largest context) and their
+// share of the work.  trendDays: 10 of 160 sessions at 400k against a usual
+// 100k, each 5x the work of the rest.
+test('Context and cost: long sessions, their share, and the costliest list', () => {
+  const v: any = { ...withWhy(WHY_USUAL), history: trendDays() }
+  const hv = historyView(v, [], 30, null, NOW, 424, false)
+  expect(hv.ctxCost?.right).toBe('160 sessions')
+  expect(hv.ctxCost?.alt).toMatch(/6% passed 200k context and did 25% of the work/)
+  expect(hv.costly.length).toBe(8)
+  expect(hv.costly[0]?.cause).toBe('Long context')
+  expect(hv.costly[0]?.turns).toBe(10)
+  for (const w of [424, 890]) for (const r of [7, 30, 90] as const) expect((historyView(v, [], r, null, NOW, w, false).ctxCost?.svg.length ?? 0) < 131072).toBe(true)
+})
+
+// The band fits its slot (0.10.0): Other models shows only when the whole
+// band fits in maxRows, so it never scrolls for it.
+test('band: Other models shows when there is room, and goes when there is not', async ($, on) => {
+  seed(on, viewOf(12, 30, { check: CHECK, session: SESSION }))
+  for (const [rows, shown] of [[40, true], [10, false]] as const) {
+    const ui = await $.ui.mount({ plugin: 'manapool', component: 'AbovePrompt', surface: 'desktop', props: { bodyColumns: 120, hasSurvey: false, maxRows: rows } } as any)
+    expect(await words(ui)).toMatch(shown ? /Other models/ : /^(?!.*Other models)/s)
+    await ui.unmount()
+  }
+})
+
+// Each view fits the pane's size budget (register.tsx PANE_MAX, 255,000
+// characters of charts) at 90 days, with ten start-up parts and 30 projects
+// a day, at the widest pane.
+test('History views: each fits the pane at 90 days on a busy account', () => {
+  const v: any = { ...withWhy(WHY_USUAL), history: trendDays(true, 90) }
+  for (const d of Object.values(v.history.days) as any[]) {
+    d.su = [90000, 50000, 5]
+    d.sp = Object.fromEntries(Array.from({ length: 10 }, (_, j) => [`Server ${j} MCP`, 9000 - j * 700]))
+    d.p = Object.fromEntries(Array.from({ length: 30 }, (_, j) => [`project-${j}`, 100 + j]))
+    d.h = Array.from({ length: 24 }, (_, h) => h * 10)
+  }
+  const hv = historyView(v, [], 90, null, NOW, 1100, false)
+  const views = { limits: [hv.tiles, hv.daily, hv.pace, hv.pace7, hv.windows, hv.byTime], activity: [hv.projects, hv.hours],
+    cost: [hv.reread, hv.startup, hv.suTrend, hv.perTurn, hv.causes, hv.ctxCost] }
+  for (const charts of Object.values(views)) {
+    const used = charts.reduce((a, c: any) => a + (c?.svg.length ?? 0) + (c?.legend?.length ?? 0) * 200, 6000)
+    expect(used).toBeLessThan(255000)
+    for (const c of charts) expect(c?.svg.length ?? 0).toBeLessThan(131072)
+  }
+})
+
+// The Cost tables fit a narrow pane (the 424 px default, about 48 cells),
+// and Hide Names reaches the whole Cost view: words, buttons and pictures.
+test('History view Cost: narrow, and with Hide Names', async ($, on) => {
+  seedState(on, { hist: ['hist-1', { ...viewOf(12, 30, { check: CHECK, session: SESSION }), history: trendDays() }], range: ['range-1', 30], hview: ['hview-1', 'cost'], hideNames: ['names-1', true] })
+  on('store.get', () => ({ value: [] }))
+  const ui = await $.ui.mount({ plugin: 'manapool', component: 'Pane', requestId: 'manapool-history', surface: 'desktop',
+    props: { title: 'Mana Pool History', isFocused: false, bodyColumns: 48, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} } } as any)
+  const w = await words(ui)
+  const buttons = ((await ui.findAll({ type: 'Button' })) as any[]).map(b => String(b.props?.label ?? b.label ?? ''))
+  const all = w + buttons.join(' ') + (await svgText(ui))
+  await ui.unmount()
+  expect(buttons).toContain('MCP 1')
+  expect(w).toMatch(/First seen.*Nov|First seen.*Dec|First seen.*Oct/s)
+  expect(all).not.toContain('Firecrawl')
+})

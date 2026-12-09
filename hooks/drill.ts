@@ -3,8 +3,8 @@
 // the pane asks (they are never kept); this file filters, merges and sorts
 // them, and builds the CSV the Export button writes.
 
-import type { SessRow } from '../types'
-import { cap, dollarTxt, dur, fmt, pctTxt } from './numbers.js'
+import type { SessRow, SessWhy } from '../types'
+import { WHY_HIGH, WHY_MIN, cap, causeLabel, causesOf, dollarTxt, dur, fmt, median, pctTxt, quant } from './numbers.js'
 
 // Most rows the list draws.  The rest are counted under it and are all in
 // the export.  A busy day can hold 150+ sessions, and every row is drawn
@@ -81,6 +81,43 @@ export const drillList = (rows: SessRow[], scale: DrillScale, day: string, proje
   }
 }
 
+// Per turn and Main cause (0.10.0): each session's work per turn against
+// the usual (the median over every session of the range, so one day's few
+// sessions are still measured against many).  Past the usual range (the
+// range's upper quartile) a session is high, and gets the first cause
+// numbers.ts finds.  `all`: every session of the range (drillList with no
+// slice); `why`: scan.py's cause numbers per session.
+export type DrillWhy = { ratio: number | null; cause: string; high: boolean }
+export const drillWhy = (all: DrillLine[], why: Record<string, SessWhy>): Map<string, DrillWhy> => {
+  const per = (l: DrillLine) => (l.turns > 0 && l.units > 0 ? l.units / l.turns : 0)
+  const pers = all.map(per).filter(x => x > 0)
+  const usual = pers.length >= WHY_MIN ? median(pers) : 0
+  // past the usual range: the range's upper quartile (see numbers.ts WHY_HIGH)
+  const high = usual > 0 ? Math.max(WHY_HIGH, quant(pers, 0.75) / usual) : WHY_HIGH
+  const ws = all.map(l => why[l.sid]).filter((x): x is SessWhy => !!x)
+  const sus = ws.map(x => x[0]).filter(x => x > 0), pks = ws.map(x => x[1]).filter(x => x > 0)
+  // thinking per turn: its share of the session's work times the work per turn
+  const thinks = all.filter(l => why[l.sid]?.[5] !== undefined && per(l) > 0).map(l => (why[l.sid]?.[5] ?? 0) * per(l))
+  const out = new Map<string, DrillWhy>()
+  for (const l of all) {
+    const p = per(l)
+    const ratio = usual > 0 && p > 0 ? p / usual : null
+    const x = why[l.sid]
+    let cause = ''
+    if (ratio !== null && ratio > high && x) {
+      const nums = {
+        startup: x[0], usualStartup: sus.length >= WHY_MIN ? median(sus) : null, peak: x[1],
+        usualPeak: pks.length >= WHY_MIN ? median(pks) : null, recaches: x[2], subagents: x[3], trShare: x[4],
+        think: (x[5] ?? 0) * p, usualThink: thinks.length >= WHY_MIN ? median(thinks) : null, thinkShare: x[5] ?? 0,
+      }
+      const first = causesOf(nums)[0]
+      cause = first ? causeLabel(first, nums) : ''
+    }
+    out.set(l.sid, { ratio, cause, high: ratio !== null && ratio > high })
+  }
+  return out
+}
+
 // A share of 7D as the pane writes it ("~3.2%"), dollars in API-key mode
 // (`usd` per unit, "~$1.40"), or work units when there is no 7D reading to
 // measure against.
@@ -103,14 +140,15 @@ const stamp = (sec: number) => {
   const d = new Date(sec * 1000), p = (n: number) => String(n).padStart(2, '0')
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`
 }
-export const drillCsv = (list: DrillList, scale: DrillScale) => ({
+export const drillCsv = (list: DrillList, scale: DrillScale, why: Map<string, DrillWhy> = new Map()) => ({
   header: ['session', 'project', 'start', 'end', 'minutes', 'turns', 'calls', 'pct_of_7d', 'work_units', 'rereading_pct',
-    'top_model', ...MODELS.map(m => `${m}_units`)],
+    'top_model', ...MODELS.map(m => `${m}_units`), 'per_turn_x_usual', 'main_cause'],
   rows: list.lines.map(l => [
     l.sid, scale.name(l.project), stamp(l.start), stamp(l.end), Math.round((l.end - l.start) / 60), l.turns, l.calls,
     scale.per7 > 0 ? +(l.units / scale.per7).toFixed(3) : '', Math.round(l.units),
     l.units > 0 ? Math.round((l.reread / l.units) * 100) : 0, cap(l.top),
     ...MODELS.map(m => Math.round(l.models[m] ?? 0)),
+    why.get(l.sid)?.ratio != null ? +why.get(l.sid)!.ratio!.toFixed(2) : '', why.get(l.sid)?.cause ?? '',
   ]),
 })
 

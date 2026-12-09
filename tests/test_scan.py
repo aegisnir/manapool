@@ -1810,5 +1810,259 @@ smp = [{"at": st2 + 30, "kind": "five_hour", "pct": 0, "resetsAt": ra_n}, {"at":
 d = run(files, [NOW - 3600], {"samples": smp, "ledger": []})
 check("reset: a finished window with a reset gets no ledger row", sorted(r["resetsAt"] for r in d["_ledgerNew"]), [ra_n])
 
+# ---------------- why a session costs more (0.10.0) ----------------
+# 80. Start-up load: the first reply's exact prompt count, split by each
+#     part's bytes.  Parts are names and sizes only; a connector logged by ID
+#     is named after its tools' shared word; the prompt snapshot (a copy of
+#     the system prompt) is not counted twice; a log with no shape record has
+#     a total but no parts; a subagent's log is counted; tool results and the
+#     conversation split the context, and a compaction starts that over.
+CONN = "8b252dc0-2a36-4d1b-a39a-cb917511bf26"
+
+
+def shape_rec(t):
+    tool = lambda n, size=200: {"name": n, "description": "d" * size, "input_schema": {}}
+    return {"type": "api-request-shape", "timestamp": iso(t), "shape": {
+        "system": [{"type": "text", "text": "s" * 3000}],
+        "tools": [tool("Read", 2000), tool("mcp__" + CONN + "__firecrawl_search", 1000),
+                  tool("mcp__" + CONN + "__firecrawl_scrape", 1000), tool("mcp__Notes__find", 500),
+                  dict(tool("mcp__Big__lazy", 9000), defer_loading=True)]}}
+
+
+def att(t, a):
+    return {"type": "attachment", "timestamp": iso(t), "attachment": a}
+
+
+def start_log(t, tok=1000, shape=True):
+    recs = ([shape_rec(t)] if shape else []) + [
+        att(t, {"type": "instructions", "files": [{"path": "/private/x/CLAUDE.md", "type": "User", "content": "m" * 1500}]}),
+        att(t, {"type": "skill_listing", "isInitial": True, "content": "k" * 1000}),
+        att(t, {"type": "prompt_snapshot", "systemPrompt": ["s" * 3000]}),
+        user(t, "hello"),
+        asst(t + 5, "f" + str(t), "claude-sonnet-5-5", i=10, w=tok - 110, r=100, o=50)]
+    return recs
+
+
+def tool_result(t, size):
+    return {"type": "user", "timestamp": iso(t), "message": {"role": "user", "content": [
+        {"type": "tool_result", "tool_use_id": "x", "content": "r" * size}]}}
+
+
+SID = "11111111-1111-1111-1111-111111111111"
+t0 = NOW - 1800
+home = home_with({SID + ".jsonl": start_log(t0) + [tool_result(t0 + 10, 4000), asst(t0 + 20, "g1", "claude-sonnet-5-5", i=10, r=2000, o=50)]})
+sub = os.path.join(home, ".claude", "projects", "p", SID, "subagents")
+os.makedirs(sub)
+write(home, f"{SID}/subagents/agent-a.jsonl", start_log(t0 + 30, tok=500), NOW)
+d = run_in(home, [NOW - 3600, f"--session-id={SID}", f"--now={NOW}"])
+w = d["_session"]["why"]
+names = {p[1]: p for p in w["parts"]}
+check("start-up: the first reply's prompt is the total", w["startup"], 1000)
+check("start-up: the parts add up to the total", sum(p[2] for p in w["parts"]), 1000, tol=len(w["parts"]))
+check("start-up: a connector is named after its tools", "Firecrawl MCP" in names and names["Firecrawl MCP"][3], True)
+check("start-up: a named server keeps its name", "Notes MCP" in names, True)
+check("start-up: a tool loaded on demand is not counted", any("Big" in n for n in names), False)
+check("start-up: CLAUDE.md by its kind, never its path", "CLAUDE.md (user)" in names and "/private" not in json.dumps(w), True)
+check("start-up: built-in parts are not optional", (names["Built-in tools"][3], names["System prompt"][3]), (0, 0))
+# the system prompt is 3000 bytes of 9000-odd: with the snapshot counted twice it would be near half
+check("start-up: the prompt snapshot is not counted twice", names["System prompt"][2] < 400, True)
+check("start-up: a subagent's log is counted", w["subagents"], 1)
+check("context: tool results and conversation split what is past the start-up", w["split"][2] > w["split"][1] > 0, True)
+check("usual: none with no other sessions", (w["usualStartup"], w["usualPerTurn"]), (None, None))
+shutil.rmtree(home)
+
+# No shape record (the undocumented source missing): a total, no parts.
+home = home_with({SID + ".jsonl": start_log(t0, shape=False)})
+w = run_in(home, [NOW - 3600, f"--session-id={SID}", f"--now={NOW}"])["_session"]["why"]
+check("no shape record: total kept, no parts", (w["startup"], w["parts"]), (1000, []))
+shutil.rmtree(home)
+
+# A compaction starts the context split over.
+home = home_with({SID + ".jsonl": start_log(t0) + [tool_result(t0 + 10, 9000),
+                  {"type": "system", "subtype": "compact_boundary", "timestamp": iso(t0 + 15), "compactMetadata": {"preTokens": 5000, "trigger": "manual"}},
+                  asst(t0 + 20, "g1", "claude-sonnet-5-5", i=10, r=2000, o=50)]})
+w = run_in(home, [NOW - 3600, f"--session-id={SID}", f"--now={NOW}"])["_session"]["why"]
+check("context: tool results before a compaction are gone", w["split"][2], 0)
+shutil.rmtree(home)
+
+# 81. Read in two parts (the shape and attachments, then the first reply on
+#     the next scan): the same parts as one full read.
+home = home_with({})
+dd = os.path.join(home, "data")
+recs = start_log(t0)
+write(home, SID + ".jsonl", recs[:-1], NOW - 100)
+run_in(home, [NOW - 3600, f"--session-id={SID}", f"--data-dir={dd}", f"--now={NOW}"])
+write(home, SID + ".jsonl", recs[-1:], NOW - 50, mode="a")
+two = run_in(home, [NOW - 3600, f"--session-id={SID}", f"--data-dir={dd}", f"--now={NOW}"])["_session"]["why"]["parts"]
+one = run_in(home, [NOW - 3600, f"--session-id={SID}", f"--now={NOW}"])["_session"]["why"]["parts"]
+check("start-up: read in two parts = one full read", two, one)
+shutil.rmtree(home)
+
+# 82. Usual: the median of other sessions.  Five sessions of 1000 tokens,
+#     one turn each; this one starts at 3000 with three turns.
+files = {f"{i:08d}-0000-0000-0000-000000000000.jsonl": start_log(t0 + i * 60) for i in range(5)}
+files[SID + ".jsonl"] = start_log(t0 + 600, tok=3000) + [user(t0 + 620), asst(t0 + 625, "h1", "claude-sonnet-5-5", i=10, r=3000),
+                                                     user(t0 + 640), asst(t0 + 645, "h2", "claude-sonnet-5-5", i=10, r=3000)]
+home = home_with(files)
+w = run_in(home, [NOW - 3600, f"--session-id={SID}", f"--now={NOW}"])["_session"]["why"]
+check("usual: start-up is the median of other sessions", w["usualStartup"], 1000)
+check("usual: per turn is measured once 5 sessions compare", w["usualPerTurn"] is not None and w["perTurn"] is not None, True)
+check("usual: each part has its usual", all(p[4] is not None for p in w["parts"]), True)
+# --sessions: the drill-down's cause numbers per session
+day = local_day(t0)
+d = run_in(home, ["--sessions"], {"from": day, "to": local_day(NOW)})
+check("--sessions: cause numbers for every listed session", sorted(d["why"]) == sorted({r[0] for r in d["sessions"]}), True)
+check("--sessions: start-up and peak context", d["why"][SID][:2], [3000, 3010])
+shutil.rmtree(home)
+
+# 82b. The usual has its own reach (30 days), not the scan's windows: just
+#      after a reset the windows start minutes ago, and the other sessions'
+#      logs (last written two days ago) must still count.
+old = {f"{i:08d}-0000-0000-0000-000000000000.jsonl": start_log(NOW - 2 * 86400 + i * 60) for i in range(5)}
+home = home_with({SID + ".jsonl": start_log(t0, tok=3000)})
+dd = os.path.join(home, "data")
+for nm, recs in old.items():
+    write(home, nm, recs, NOW - 2 * 86400 + 3600)
+for _ in range(2):  # first scan reads them, the second comes from the cache
+    w = run_in(home, [NOW - 600, f"--session-id={SID}", f"--data-dir={dd}", f"--now={NOW}"])["_session"]["why"]
+    check("usual: sessions older than the scan's windows still count", (w["usualStartup"], w["n"]), (1000, 5))
+shutil.rmtree(home)
+
+# 83. /manapool share is built from an allowlist: a server name or file path
+#     anywhere in the ledger never reaches the file.
+home = home_with({})
+shp = os.path.join(home, "share.json")
+leak = {"kind": "five_hour", "resetsAt": iso(NOW - 600), "start": NOW - 18600, "end": NOW - 600, "pct": 40, "seen": 40,
+        "units": 4000, "per1": 100, "tokens": [1, 2, 3, 4], "models": ["claude-sonnet-5-5"], "outside": 0, "weights": "",
+        "at": NOW, "readings": 5, "why": {"parts": [["mcp:Secret", "Secret MCP", 1, 1, 1]]}, "cwd": "/Users/x/private-repo",
+        "byModel": {"claude-sonnet-5-5": [1, 2, 3, 4, 0]}}
+run_in(home, [f"--share={shp}"], {"ledger": [leak], "meta": {"manapool": "0.10.0"}})
+txt = open(shp).read()
+check("share: no server name or path from the ledger", ("Secret" in txt, "private-repo" in txt), (False, False))
+shutil.rmtree(home)
+
+# 84. Advisor calls: logged only inside a reply's usage.iterations, which the
+#     reply's own totals leave out.  Counted on their own (calls, tokens,
+#     list units), once even when a fork copies the reply, never in the
+#     work count, and the same whether read whole or in two parts.
+def with_advisor(t, mid):
+    rec = asst(t, mid, "claude-sonnet-5-5", i=15, r=2100, o=80)
+    rec["message"]["usage"]["iterations"] = [
+        {"type": "message", "input_tokens": 10, "output_tokens": 30, "cache_read_input_tokens": 1000, "cache_creation_input_tokens": 0},
+        {"type": "advisor_message", "model": "claude-fable-5-2", "input_tokens": 5000, "output_tokens": 200,
+         "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0},
+        {"type": "message", "input_tokens": 5, "output_tokens": 50, "cache_read_input_tokens": 1100, "cache_creation_input_tokens": 0}]
+    return rec
+
+
+FORK = "22222222-2222-2222-2222-222222222222"
+base = start_log(t0) + [user(t0 + 10)]
+home = home_with({SID + ".jsonl": base + [with_advisor(t0 + 20, "adv1")],
+                  FORK + ".jsonl": [user(t0 + 300)] + [with_advisor(t0 + 20, "adv1")]})
+w = run_in(home, [NOW - 3600, f"--session-id={SID}", f"--now={NOW}"])["_session"]["why"]
+shutil.rmtree(home)
+home = home_with({SID + ".jsonl": base + [asst(t0 + 20, "adv1", "claude-sonnet-5-5", i=15, r=2100, o=80)]})
+plain = run_in(home, [NOW - 3600, f"--session-id={SID}", f"--now={NOW}"])["_session"]["why"]
+shutil.rmtree(home)
+check("advisor: calls and tokens, a forked copy counted once", (w["advisor"] or [0, 0])[:2], [1, 5200])
+check("advisor: priced on its own model", (w["advisor"] or [0, 0, 0])[2] > 0, True)
+check("advisor: not in the work count", w["perTurn"], plain["perTurn"])
+check("advisor: none when no advisor was used", plain["advisor"], None)
+# The reply's usage adds up its two model passes (1010 + 1105): the context
+# is the last pass's prompt, not the sum.
+check("advisor: the context is the last pass, not the passes added up", w["peak"], 1105)
+check("advisor: the passes still all count as work", w["perTurn"] > 0 and w["perTurn"] == plain["perTurn"], True)
+home = home_with({})
+dd = os.path.join(home, "data")
+write(home, SID + ".jsonl", base, NOW - 100)
+run_in(home, [NOW - 3600, f"--session-id={SID}", f"--data-dir={dd}", f"--now={NOW}"])
+write(home, SID + ".jsonl", [with_advisor(t0 + 20, "adv1")], NOW - 50, mode="a")
+two = run_in(home, [NOW - 3600, f"--session-id={SID}", f"--data-dir={dd}", f"--now={NOW}"])["_session"]["why"]["advisor"]
+check("advisor: read in two parts = one full read", two, w["advisor"])
+shutil.rmtree(home)
+
+# 85. Thinking: the part of output spent reasoning, priced as output.  Five
+#     sessions think 100 tokens a turn; this one thinks 3000 in its one turn.
+def thinking(rec, n):
+    rec["message"]["usage"]["output_tokens_details"] = {"thinking_tokens": n}
+    return rec
+
+
+files = {}
+for i in range(5):
+    recs = start_log(t0 + i * 60)
+    thinking(recs[-1], 40)
+    files[f"{i:08d}-0000-0000-0000-000000000000.jsonl"] = recs
+mine = start_log(t0 + 600)
+mine[-1] = asst(t0 + 605, "th1", "claude-sonnet-5-5", i=10, w=890, r=100, o=3200)
+thinking(mine[-1], 3000)
+files[SID + ".jsonl"] = mine
+home = home_with(files)
+w = run_in(home, [NOW - 3600, f"--session-id={SID}", f"--now={NOW}"])["_session"]["why"]
+# Sonnet 5.5 in units: write 2, read 0.05, input 1, output 5 a token
+work = 10 * 1 + 890 * 2 + 100 * 0.05 + 3200 * 5
+check("thinking: its share of the session's work", w["think"], round(3000 * 5 / work, 3), tol=0.002)
+check("thinking: the usual per turn is the median of other sessions", w["usualThink"], 40 * 5)
+d = run_in(home, ["--sessions"], {"from": local_day(t0), "to": local_day(NOW)})
+check("--sessions: thinking's share for each session", d["why"][SID][5], round(3000 * 5 / work, 3), tol=0.002)
+shutil.rmtree(home)
+
+# 86. Trends: each day keeps one row per session that worked that day, made
+#     from the same calls as the day's total (so they add up), plus the
+#     start-up of the sessions that began that day.  The backfill adds them
+#     to a day the file already has without touching its totals, skips a day
+#     whose logs are partly gone, and a session's first reply of a later day
+#     still counts as a cache miss.
+day0 = NOW - 86400  # yesterday: outside a scan that covers only today
+home = home_with({SID + ".jsonl": start_log(t0) + [user(t0 + 10), asst(t0 + 20, "t1", "claude-sonnet-5-5", i=10, r=2000, o=50)],
+                  FORK + ".jsonl": start_log(t0 + 60, tok=60000)})  # big enough for its parts to be kept
+dd = os.path.join(home, "data")
+d = run_in(home, [NOW - 3 * 86400, f"--session-id={SID}", f"--data-dir={dd}", f"--now={NOW}"])  # whole days only
+b = d["_history"]["days"][local_day(t0)]
+rows = {r[0]: r for r in b["w"]}
+check("trends: a row per session that worked", sorted(rows), sorted([SID[:8], FORK[:8]]))
+check("trends: the rows add up to the day's work", sum(r[1] for r in b["w"]), sum(b["m"].values()), tol=2)
+check("trends: turns are your messages", rows[SID[:8]][2], 2)
+check("trends: start-up and largest context", rows[FORK[:8]][3:5], [60000, 60000])
+check("trends: the day's start-up, of the sessions that began", b["su"][0] == 30500 and b["su"][2] == 2, True)
+check("trends: optional parts by name, 1k tokens or more", "Firecrawl MCP" in b["sp"] and all(v >= 1000 for v in b["sp"].values()), True)
+check("trends: looked at", b["tv"], 1)
+check("trends: nothing missing after a scan", d["_history"].get("trendsMissing"), None)
+shutil.rmtree(home)
+
+# A day the file already has (kept before trends): the backfill adds its trends only.
+home = home_with({})
+dd = os.path.join(home, "data")
+os.makedirs(dd)
+k0 = local_day(day0)
+recs = start_log(day0) + [user(day0 + 10), asst(day0 + 20, "y1", "claude-sonnet-5-5", i=10, r=2000, o=50)]
+write(home, SID + ".jsonl", recs, day0 + 30)
+one = run_in(home, ["--backfill", f"--data-dir={dd}", f"--now={NOW}"])
+hist = json.load(open(os.path.join(dd, "history.json")))
+day = hist["days"][k0]
+kept = {kk: day[kk] for kk in ("m", "p", "h", "r", "n")}
+for kk in ("tv", "w", "su", "sp"):
+    day.pop(kk, None)
+hist["days"]["2026-01-01"] = {"m": {"sonnet": 999999}, "p": {"x": 999999}, "h": [0] * 24, "r": 0, "n": 9}  # its logs are gone
+with open(os.path.join(dd, "history.json"), "w") as f:
+    json.dump(hist, f)
+d = run_in(home, [NOW - 600, f"--data-dir={dd}", f"--now={NOW}"])
+check("trends: a day without them is reported", d["_history"].get("trendsMissing"), True)
+run_in(home, ["--backfill", f"--data-dir={dd}", f"--now={NOW}"])
+hist = json.load(open(os.path.join(dd, "history.json")))
+day = hist["days"][k0]
+check("trends: the backfill keeps the day's totals", {kk: day[kk] for kk in ("m", "p", "h", "r", "n")}, kept)
+check("trends: the backfill adds the day's trends", (day.get("tv"), len(day.get("w", []))), (1, 1))
+check("trends: a day whose logs are gone is looked at, no rows", ("w" in hist["days"]["2026-01-01"], hist["days"]["2026-01-01"].get("tv")), (False, 1))
+d = run_in(home, [NOW - 600, f"--data-dir={dd}", f"--now={NOW}"])
+check("trends: nothing missing after the backfill", d["_history"].get("trendsMissing"), None)
+shutil.rmtree(home)
+
+# A cache miss on the session's first reply of its second day.
+home = home_with({SID + ".jsonl": start_log(day0) + [user(NOW - 600), asst(NOW - 590, "z1", "claude-sonnet-5-5", i=10, w=20000, r=100, o=50)]})
+d = run_in(home, [NOW - 3 * 86400, f"--session-id={SID}", f"--now={NOW}"])
+check("trends: a later day's first reply can be a cache miss", d["_history"]["days"][local_day(NOW - 590)]["w"][0][5], 1)
+shutil.rmtree(home)
+
 print("\nFAILURES:", fails)
 sys.exit(1 if fails else 0)

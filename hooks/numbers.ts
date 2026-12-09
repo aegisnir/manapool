@@ -2,7 +2,7 @@
 // every figure the band, the /manapool reply and the alerts show.  Pure: no
 // `$`, no colours.  Imports nothing from the rest of the mod.
 
-import type { LedgerRow, Money, Sample, Session, Turn, View, Win } from '../types'
+import type { LedgerRow, Money, Sample, Session, Turn, View, Why, Win } from '../types'
 
 // The slash command.
 export const CMD = 'manapool'
@@ -92,12 +92,142 @@ const verOf = (id: string) => {
   const m = /(?:fable|mythos|opus|sonnet|haiku)-(\d{1,2})(?:-(\d{1,2}))?(?!\d)/.exec((id || '').toLowerCase())
   return m ? m[1] + (m[2] ? `.${m[2]}` : '') : ''
 }
+// The value q of the way up the list (0.75: the upper quartile), between
+// neighbours where it falls between two (as scan.py quantile).
+export const quant = (a: number[], q: number) => {
+  if (a.length === 0) return 0
+  const s = [...a].sort((x, y) => x - y)
+  const i = (s.length - 1) * q, lo = Math.floor(i), hi = Math.ceil(i)
+  return s[lo]! + (s[hi]! - s[lo]!) * (i - lo)
+}
 export const median = (a: number[]) => {
   if (a.length === 0) return 0
   const s = [...a].sort((x, y) => x - y)
   const n = s.length
   return n % 2 ? s[(n - 1) / 2]! : (s[n / 2 - 1]! + s[n / 2]!) / 2
 }
+
+// ---------------------------------------------------------------------------
+// Why a session costs more (scan.py's Why, on the session).  One rule for
+// the band's Per turn row and the History drill-down's Main cause, checked
+// in this order:
+//   start-up       1.5x the usual start-up or more (an MCP server, a big CLAUDE.md)
+//   long context   a peak context 2x the usual peak or more (every turn re-reads it)
+//   tool results   half or more of the context past the start-up
+//   cache misses   3 or more replies that paid the whole context again
+//   subagents      3 or more (each pays its own start-up)
+//   thinking       thinking per turn 2x the usual or more, and a quarter or
+//                  more of the session's work (the effort setting drives it)
+// A cause is named only when the session is past the usual range of per
+// turn (the upper quartile of recent sessions): within it, it is Usual,
+// whatever its parts look like.  Per turn spreads widely (in real logs the
+// upper quartile was 2 to 2.5x the median), so a fixed 1.5x called 4 in 10
+// sessions high.
+// ---------------------------------------------------------------------------
+// The usual range's top and the very-high mark, as times the median, are
+// never under these floors: when every session is alike the quartiles sit
+// near 1x, and 1.1x is not worth an amber pill.  They also serve a session
+// saved before 0.10.0 had the quartiles.
+export const WHY_HIGH = 1.5  // floor: past the upper quartile (amber, a cause is named)
+export const WHY_BAD = 3     // floor: past 9 in 10 sessions (red)
+export const WHY_MIN = 5     // sessions needed for a usual, as scan.py
+export type WhyNums = {
+  startup: number; usualStartup: number | null; peak: number; usualPeak: number | null
+  trShare: number; recaches: number; subagents: number
+  // thinking per turn (work units), its usual, and its share of the work (0 to 1)
+  think: number; usualThink: number | null; thinkShare: number
+}
+export type CauseKey = 'startup' | 'long' | 'tools' | 'recache' | 'subagents' | 'thinking'
+export const causesOf = (x: WhyNums): CauseKey[] => {
+  const c: CauseKey[] = []
+  if (x.usualStartup && x.startup >= 1.5 * x.usualStartup) c.push('startup')
+  if (x.usualPeak && x.peak >= 2 * x.usualPeak) c.push('long')
+  if (x.trShare >= 0.5) c.push('tools')
+  if (x.recaches >= 3) c.push('recache')
+  if (x.subagents >= 3) c.push('subagents')
+  if (x.usualThink !== null && x.think >= 2 * x.usualThink && x.thinkShare >= 0.25) c.push('thinking')
+  return c
+}
+// Thinking against usual: times usual, or its share of the work when the
+// usual is none at all (sessions that never think).
+const thinkTxt = (x: WhyNums) =>
+  x.usualThink ? `${(x.think / x.usualThink).toFixed(1)}x usual` : `${Math.round(x.thinkShare * 100)}% of work`
+// The drill-down's Main cause: the first cause, as a short label.
+export const causeLabel = (k: CauseKey, x: WhyNums) =>
+  k === 'startup' ? `Start-up ${fmt(x.startup)}` : k === 'long' ? `Long context ${fmt(x.peak)}`
+    : k === 'tools' ? `Tool results ${Math.round(x.trShare * 100)}%` : k === 'recache' ? `Cache misses: ${x.recaches}`
+      : k === 'subagents' ? `Subagents: ${x.subagents}`
+        : `Thinking ${thinkTxt(x)}`
+// Per turn against usual as a pill: Usual (green) within the usual range, the ratio
+// past it (amber; red past 9 in 10 sessions), or Learning (blue) under 5 sessions.
+// high / top: the usual range's top and the very-high mark as times usual.
+export const perTurnPill = (ratio: number | null, why: string, high = WHY_HIGH, top = WHY_BAD): Pill =>
+  ratio === null ? { lvl: 1, label: 'Learning', why }
+    : ratio > top ? { lvl: 3, label: `${ratio.toFixed(1)}x usual`, why }
+      : ratio > high ? { lvl: 2, label: `${ratio.toFixed(1)}x usual`, why }
+        : { lvl: 0, label: 'Usual', why }
+
+// The band's view of a session's Why.  ctxTok: the context now as Claude Code
+// reports it; the split (as of the newest reply) is scaled to it, so the bar
+// and the Context row agree.
+export type WhyView = {
+  split: [number, number, number] | null  // start-up, conversation, tool results (tokens)
+  text: string                            // the Per turn row
+  pill: Pill
+  top: string | null                      // the optional part furthest over its usual
+}
+export const whyView = (w: Why, ctxTok: number): WhyView => {
+  let split: [number, number, number] | null = null
+  if (w.split) {
+    const tot = w.split[0] + w.split[1] + w.split[2]
+    const k = tot > 0 && ctxTok > 0 ? ctxTok / tot : 1
+    split = [w.split[0] * k, w.split[1] * k, w.split[2] * k]
+  }
+  const tr = split ? split[2] : 0
+  const past = split ? split[1] + split[2] : 0
+  const nums: WhyNums = {
+    startup: w.startup, usualStartup: w.usualStartup, peak: w.peak, usualPeak: w.usualPeak,
+    trShare: past > 0 ? tr / past : 0, recaches: w.recaches, subagents: w.subagents,
+    think: (w.think ?? 0) * (w.perTurn ?? 0), usualThink: w.usualThink ?? null, thinkShare: w.think ?? 0,
+  }
+  const ratio = w.perTurn !== null && w.usualPerTurn ? w.perTurn / w.usualPerTurn : null
+  // The optional part (MCP server, CLAUDE.md, skill list) most over its usual.
+  let topPart: string | null = null, gap = 0
+  for (const [, name, tok, opt, usual] of w.parts) {
+    if (opt && tok - (usual ?? 0) > gap) { gap = tok - (usual ?? 0); topPart = name }
+  }
+  // the usual range's top and the very-high mark, as times usual
+  const high = w.perTurnHigh && w.usualPerTurn ? Math.max(WHY_HIGH, w.perTurnHigh / w.usualPerTurn) : WHY_HIGH
+  const top = w.perTurnTop && w.usualPerTurn ? Math.max(WHY_BAD, high, w.perTurnTop / w.usualPerTurn) : WHY_BAD
+  const causes = ratio !== null && ratio > high ? causesOf(nums) : []
+  const bits = causes.map(k =>
+    k === 'startup' ? `start-up +${fmt(w.startup - (w.usualStartup ?? 0))}${topPart ? ` (${topPart})` : ''}`
+      : k === 'long' ? `long context ${fmt(w.peak)}`
+        : k === 'tools' ? `tool results ${fmt(tr)}`
+          : k === 'recache' ? `${w.recaches} cache misses`
+            : k === 'subagents' ? `${w.subagents} subagents`
+              : `thinking ${thinkTxt(nums)}`)
+  const text = bits.length ? bits.join(' · ') : [`start-up ${fmt(w.startup)}`, split ? `tool results ${fmt(tr)}` : ''].filter(Boolean).join(' · ')
+  const why = ratio === null
+    ? `${fmt(w.perTurn ?? 0)} work units a turn; a usual needs 5 earlier sessions to compare with`
+    : `${ratio.toFixed(1)}x the usual work per turn (median of ${w.n} sessions)` +
+      `; start-up ${fmt(w.startup)}${w.usualStartup ? ` (usual ${fmt(w.usualStartup)})` : ''}` +
+      `; largest context ${fmt(w.peak)}${w.usualPeak ? ` (usual ${fmt(w.usualPeak)})` : ''}` +
+      (w.recaches ? `; ${w.recaches} cache miss${w.recaches === 1 ? '' : 'es'}` : '') +
+      (w.subagents ? `; ${w.subagents} subagent${w.subagents === 1 ? '' : 's'}` : '') +
+      (w.think ? `; thinking ${Math.round(w.think * 100)}% of the work` : '')
+  return { split, text, pill: perTurnPill(ratio, why, high, top), top: topPart }
+}
+
+// The Advisor row: calls the session made to the advisor (a stronger model
+// it consults), which the reply's own token counts leave out.  Not in the
+// work count: Limit check divides that by the meter, and in one account's
+// logs advisor work did not move the 5H meter (see the manual).  In API-key
+// mode it is billed and already inside the session's cost, so its share of
+// that is shown as dollars at list price.
+export const advisorText = (a: [number, number, number], money: boolean) =>
+  `${a[0]} call${a[0] === 1 ? '' : 's'} · ` +
+  (money ? `~${dollarTxt(a[2] / UNITS_PER_USD)} of session cost` : `${fmt(a[1])} tokens · not in work count`)
 
 // ---------------------------------------------------------------------------
 // The numbers behind every row, worked out once from the saved view so the
@@ -344,6 +474,12 @@ export const summaryText = (v: View, last: number | null, now: number): string =
   if (else5 > 0) L.push(`Elsewhere  ${else5}% of 5H  (cloud, claude.ai, phone or another computer)`)
   L.push(`Cost: ${d.cost.label}  (${d.cost.why})`)
   L.push(`Context: ${d.detail.label}  (${d.detail.why})`)
+  if (d.ses?.why) {
+    const wv = whyView(d.ses.why, d.ctxTok)
+    if (wv.split) L.push(`Context holds: start-up ${fmt(wv.split[0])} · conversation ${fmt(wv.split[1])} · tool results ${fmt(wv.split[2])}`)
+    L.push(`Per turn: ${wv.pill.label}  (${wv.text})`)
+    if (d.ses.why.advisor) L.push(`Advisor: ${advisorText(d.ses.why.advisor, !!d.money)}`)
+  }
   const of5 = d.money ? '' : ' of 5H'
   if (d.lt && d.ok) L.push(`Last turn ${d.amt(d.ltCost)}${of5} · in a new session ~${d.amt(d.pc(d.lt.f))} (${d.ratio.toFixed(1)}x) · ${Math.round(d.histShare * 100)}% re-reading the conversation`)
   if (d.ses && d.ok && !d.money) L.push(`This session used ${pctTxt(d.sesPct)} of 5H · ${d.ses.turnCount} turns${d.ses.share1h !== null ? ` · ${Math.round(d.ses.share1h * 100)}% of last hour's use` : ''}`)

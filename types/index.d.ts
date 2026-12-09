@@ -34,7 +34,36 @@ export type Session = {
   lastModel?: string | null  // family of the newest main-thread reply: whose prompt cache it is
   fast?: boolean  // the newest main-thread reply ran in fast mode
   fastX?: number  // what fast mode multiplies every price by
+  why?: Why | null  // what this session costs per turn and why (0.10.0+)
 }
+// Why a session costs more (scan.py, "Why a session costs more").  Tokens
+// unless named.  parts: the start-up load split by part, biggest first:
+// [part id, name, tokens, optional 0/1 (an MCP server, CLAUDE.md, the skill
+// list), usual tokens or null].  Empty when the logs have no request shape.
+// split: the context as of the newest reply: [start-up, conversation, tool
+// results].  perTurn / usualPerTurn: work units per turn, this session and
+// the median of the newest `n` other sessions (null: under 5 to compare).
+// recaches: replies that paid the whole context again.  subagents: subagent
+// logs.  peak / usualPeak: the largest context.
+export type Why = {
+  startup: number; usualStartup: number | null
+  parts: [string, string, number, number, number | null][]
+  perTurn: number | null; usualPerTurn: number | null
+  perTurnHigh?: number | null; perTurnTop?: number | null  // the usual range's top (upper quartile) and 9 in 10 (0.10.0)
+  split: [number, number, number] | null
+  recaches: number; subagents: number; peak: number; usualPeak: number | null; n: number
+  // This session's advisor calls: [calls, tokens, list units], or null with
+  // none.  Shown on their own, never in the work count (0.10.0).
+  advisor?: [number, number, number] | null
+  // Thinking's share of this session's work (0 to 1), and the usual thinking
+  // per turn in work units (null: under 5 sessions) (0.10.0).
+  think?: number; usualThink?: number | null
+}
+// The drill-down's cause numbers per session (scan.py --sessions "why"):
+// [start-up tokens, peak context, re-caches, subagent logs, tool results'
+// share of the context past the start-up, 0 to 1, thinking's share of the
+// session's work, 0 to 1 (absent in a list saved before it was added)].
+export type SessWhy = [number, number, number, number, number, number?]
 // One finished window, kept forever (the limit audit).
 export type LedgerRow = {
   kind: string; resetsAt: string; start: number; end: number; pct: number; seen: number
@@ -71,10 +100,21 @@ export type Score = {
 // elsewhere (e): meter movement with no local work behind it, in list units;
 // meter readings that day (s; none = elsewhere not measured); and, when use
 // from an earlier day was caught that day, when it started (es, epoch seconds).
-export type HistDay = { m: Record<string, number>; p: Record<string, number>; h: number[]; r: number; n: number; e?: number; s?: number; es?: number }
+// Trends (0.10.0; see scan.py "Trends"): tv once looked at; w, one row per
+// session that worked that day; su, the start-up of the sessions that began
+// that day; sp, its optional parts by name.
+export type HistDay = {
+  m: Record<string, number>; p: Record<string, number>; h: number[]; r: number; n: number; e?: number; s?: number; es?: number
+  tv?: number; w?: TrendRow[]; su?: [number, number | null, number]; sp?: Record<string, number>
+}
+// [session id's first 8 characters, work units, turns, start-up tokens,
+// largest context, cache misses, subagent logs, tool results' share of the
+// context (0 to 1), thinking's share of the work (0 to 1)]
+export type TrendRow = [string, number, number, number, number, number, number, number, number]
 // full = older days were filled in from every transcript (the one-time backfill).
 // from: the oldest day kept (YYYY-MM-DD; up to 400 days back, though only 92 are sent).
-export type History = { full: boolean; days: Record<string, HistDay>; from?: string }
+// trendsMissing: days with work the trends have not looked at (the backfill adds them).
+export type History = { full: boolean; days: Record<string, HistDay>; from?: string; trendsMissing?: boolean }
 // One session's part of one local day (scan.py --sessions, read when the
 // History drill-down asks, never kept): session id, day, project folder, first
 // and last reply (epoch seconds), replies, your own messages, list units per
@@ -82,7 +122,7 @@ export type History = { full: boolean; days: Record<string, HistDay>; from?: str
 export type SessRow = [string, string, string, number, number, number, number, Record<string, number>, number]
 // The rows read for a span of days (from..to), and when.  loading: a read is
 // on its way; error: what went wrong.
-export type Sess = { from: string; to: string; at: number; rows: SessRow[]; loading?: boolean; error?: string }
+export type Sess = { from: string; to: string; at: number; rows: SessRow[]; why?: Record<string, SessWhy>; loading?: boolean; error?: string }
 // The drill-down open in the History pane: a day and a project ('' = all).
 // saved: where the last export went.
 // month: 'YYYY-MM' picked in the list's Month menu (90D), '' or absent for all.
@@ -183,6 +223,10 @@ declare module 'claude-code' {
       sess: Shaped<Sess | null>
       // Project names shown as Project 1, 2... in the History pane (for screenshots).
       hideNames: Shaped<boolean>
+      // History's view: Limits, Activity or Cost (0.10.0).
+      hview: Shaped<'limits' | 'activity' | 'cost'>
+      // The start-up part picked in Cost's parts table (null: none).
+      pick: Shaped<string | null>
     }
   }
 }
