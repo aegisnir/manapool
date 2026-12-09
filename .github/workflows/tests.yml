@@ -22,8 +22,13 @@ jobs:
     name: Scanner (${{ matrix.os }})
     strategy:
       fail-fast: false  # one system failing still lets the others finish
+      # Pushes to main skip macOS.  The merged code was already tested on
+      # macOS in its pull request, and free macOS runners are scarce: these
+      # extra jobs often waited for a runner until GitHub dropped them, which
+      # left a red X on main for nothing (2026-12-08).  Pull requests and the
+      # "Run workflow" button still test all three systems.
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: ${{ github.event_name == 'push' && fromJSON('["ubuntu-latest", "windows-latest"]') || fromJSON('["ubuntu-latest", "macos-latest", "windows-latest"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     steps:
