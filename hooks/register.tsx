@@ -1118,11 +1118,14 @@ export const register: Register = on => {
     // sizes (band-icons mockup); tune ICONS here if the app draws them off-line.
     const tty = e.surface === 'terminal'
     type IconName = 'History' | 'Manual' | 'Collapse' | 'Expand'
-    const ICONS: Record<IconName, { tty: string; glyph: string; size: 'body' | 'title'; lift: number }> = {
-      History: { tty: '▤', glyph: '⊞', size: 'title', lift: 0.2 },
-      Manual: { tty: 'ⓘ', glyph: 'ⓘ', size: 'body', lift: 0.06 },
-      Collapse: { tty: '▾', glyph: '∨', size: 'title', lift: 0.28 },
-      Expand: { tty: '▴', glyph: '∧', size: 'title', lift: 0.28 },
+    // Live check (2026-12-08): at title size the app drew ⊞ well above the
+    // band's text and the three spread wide, so all are footnote or body now
+    // and the row packs them with no gap of its own.
+    const ICONS: Record<IconName, { tty: string; glyph: string; size: 'footnote' | 'body'; lift: number }> = {
+      History: { tty: '▤', glyph: '⊞', size: 'footnote', lift: 0.2 },
+      Manual: { tty: 'ⓘ', glyph: 'ⓘ', size: 'footnote', lift: 0.06 },
+      Collapse: { tty: '▾', glyph: '∨', size: 'body', lift: 0.28 },
+      Expand: { tty: '▴', glyph: '∧', size: 'body', lift: 0.28 },
     }
     const icon = (name: IconName, onPress: () => void) => {
       const ic = ICONS[name]
@@ -1253,7 +1256,8 @@ export const register: Register = on => {
     const cacheWord = (t: string, k: string, warm: boolean) => {
       if (!warm) return <Text key={k} size="footnote" tabular color="warning">{t}</Text>
       if (!Svg) return <Text key={k} size="footnote" tabular color={CACHE_BLUE[0]}>{t}</Text>
-      const W = Math.ceil(t.length * 6.6) + 1, H = 16
+      // Generous: an SVG clips what overflows, and "59m" lost its m at 6.6 px a character.
+      const W = Math.ceil(t.length * 7.6) + 2, H = 16
       const src = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}">` +
         `<style>.c{fill:${CACHE_BLUE[0]}}@media (prefers-color-scheme:light){.c{fill:${CACHE_BLUE[1]}}}</style>` +
         `<text class="c" x="0" y="12" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif" font-size="12" font-variant-numeric="tabular-nums">${esc(t)}</text></svg>`
@@ -1399,7 +1403,7 @@ export const register: Register = on => {
         ) : null,
       ]
       const buttons = (
-        <Box key="buttons" alignItems="center" flexShrink={0} columnGap={1}>
+        <Box key="buttons" alignItems="center" flexShrink={0} columnGap={Svg ? 0 : 1}>
           {icon('History', openHistory)}
           {icon('Manual', openManual)}
           <Box>{icon('Expand', () => update($, mode, () => 'full'))}</Box>
@@ -1547,7 +1551,7 @@ export const register: Register = on => {
       <Box flexDirection="column" paddingX={1} width={CW + 2}>
         <Box justifyContent="space-between">
           <Box><Text size="footnote" weight="semibold">Mana Pool</Text>{version ? <Text size="footnote" dimColor>  v{version}</Text> : null}{v.money ? <Text size="footnote" dimColor>{version ? ' · ' : '  '}API key</Text> : null}{spin()}</Box>
-          <Box columnGap={1}>
+          <Box alignItems="center" columnGap={Svg ? 0 : 1}>
             {icon('History', openHistory)}
             {icon('Manual', openManual)}
             <Box>{icon('Collapse', () => update($, mode, () => 'mini'))}</Box>
