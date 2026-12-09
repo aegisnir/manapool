@@ -1145,10 +1145,7 @@ export const register: Register = on => {
     // would otherwise push the buttons off the right edge or wrap a row.
     const cols = (e.props.bodyColumns as number) || 90
     const tw = (s: string) => s.length * (Svg ? 0.72 : 1) // measured: 6.3 px a character at footnote size on the desktop
-    // The three buttons and the 1-cell gaps between them: 11 cells in a
-    // terminal (generous, as before); 9 on the desktop (⊞ ⓘ ∨ draw about 35 px
-    // wide, plus the gaps and some slack for the buttons' own padding).
-    const ICONS_W = e.surface === 'terminal' ? 11 : 9
+    const ICONS_W = 11 // the three icon buttons and the 1-cell gaps between them (about 100 px on the desktop)
 
     // A meter's colours: the gradient's two ends and the empty track, by how full it is.
     // SVGs draw the track as the tip colour at 24% (TRACK), see-through, so
@@ -1265,15 +1262,20 @@ export const register: Register = on => {
       // and last "runs out in" shortens to "out in".  The 5H meter always stays.
       // Desktop: the bars and the Last turn pill first shrink to their least
       // (MIN_BAR, and the pill to its words), so a narrow band keeps Cache.
-      // Widths are whole cells, so the gaps the row spreads come out even.
+      // Widths are whole cells, so the gaps the row spreads come out even:
+      // a box is rounded up to whole cells, so a drawing n cells wide is made
+      // floor(n × 8.8) px (8.8 × n can land a hair over and round up a cell).
       const cellsOf = (px: number) => Math.ceil(px / 8.8)
+      const pxOf = (cells: number) => Math.floor(cells * 8.8)
       // The least a meter takes: a 16 px ring and "23.3%" beside it (or a bar
       // that holds just "23.3%"), so a narrow band shrinks meters before it
       // drops Cache.
-      const MIN_BAR = 6 * 8.8
+      const MIN_BAR_CELLS = 6
       const lastLabel = d.lt ? `${d.amt(d.ltCost)} · ${d.ratio.toFixed(1)}x` : ''
-      const pillMin = Math.max(cellsOf(lastLabel.length * 6.9 + 22), cellsOf(72))
-      const barCells = Svg ? cellsOf(MIN_BAR) : Math.ceil(MINI_W / 8.8)
+      // The pill at its least: its words (12 px, about 6.3 px a character) and
+      // 8 px each side.  pill() centres the words in whatever width it is given.
+      const pillMin = Math.max(cellsOf(lastLabel.length * 6.3 + 16), cellsOf(72))
+      const barCells = Svg ? MIN_BAR_CELLS : Math.ceil(MINI_W / 8.8)
       let pillCells = Svg ? pillMin : Math.ceil(MINI_W / 8.8)
       const ringMode = !!Svg && !!rw5?.bad
       const runTxt = (short: boolean) => (!rw5?.bad ? '' : rw5.leftMs <= 0 ? ' limit reached' : `${short ? ' out in' : ' runs out in'} ${dur(rw5.leftMs)}`)
@@ -1304,9 +1306,9 @@ export const register: Register = on => {
       // until their longest words fit: the reset time, then the pace.  Past
       // that the rest is spread as even gaps between the groups and the
       // buttons, so the line reaches the right edge without leaning left.
-      // When a bar is too short to show its reset time, the bars become rings
-      // with the words beside them (a ring is 16 px, a bar at least 64), so
-      // the room a bar took carries the reset time instead.
+      // Not rings: a ring with its words beside it needs the same room as a
+      // bar with the words inside (16 px ring and a space against 8 px of
+      // padding each side), so a ring never shows more than the bar would.
       const barWins = wins.filter(w => (w.kind !== 'seven_day' || fit.w7) && !(w.kind === 'five_hour' && ringMode))
       const barText = (w: Win) => {
         const pct = `${d.est(w).toFixed(1)}%`, rw = d.runway(w)
@@ -1321,19 +1323,16 @@ export const register: Register = on => {
         return opts.filter(Boolean)
       }
       const inBar = (t: string) => t.length * 6.6 + 16 // px a label needs inside a bar (12 px medium type)
-      let barPx = MINI_W, shareCells = barCells, rings = false
+      let barPx = MINI_W
       if (Svg) {
         if (fit.last && need() + cellsOf(MINI_W) - pillCells <= room) pillCells = Math.max(pillCells, cellsOf(MINI_W))
         const spare = Math.max(0, Math.floor(room - need()))
-        shareCells = barCells + (barWins.length ? Math.floor(spare / barWins.length) : 0)
+        const shareCells = barCells + (barWins.length ? Math.floor(spare / barWins.length) : 0)
         const fullCells = Math.max(barCells, ...barWins.map(w => cellsOf(inBar(barText(w)[0]!))))
-        barPx = Math.round(Math.min(shareCells, fullCells) * 8.8)
-        // Rings once the bar can't hold "resets" (the second choice) for every bar.
-        rings = barWins.length > 0 && barWins.some(w => barText(w).length > 1 && inBar(barText(w)[1]!) > barPx)
+        barPx = pxOf(Math.min(shareCells, fullCells))
       }
-      const ringWords = (w: Win) => barText(w).find(t => t.length * 6.3 + 22 <= shareCells * 8.8) ?? `${d.est(w).toFixed(1)}%`
-      // Desktop spreads the groups evenly (one flat row, columnGap the least
-      // gap); the terminal keeps its groups packed left, as before.
+      // Desktop spreads the groups evenly (columnGap is the least gap); the
+      // terminal keeps its groups packed left, as before.
       const spread = !!Svg
       const ml = spread ? undefined : 2
 
@@ -1355,18 +1354,7 @@ export const register: Register = on => {
                   <Text {...ft} weight="medium" color={toneKey(d.est(w))}> {ringTxt(w)}</Text>
                   <Text {...ft} color="error"> ·{runTxt(true)}</Text>
                 </Box>
-              : rings
-                ? (() => {
-                    const t = ringWords(w), cut = t.indexOf(' ')
-                    return (
-                      <Box alignItems="center" flexShrink={0}>
-                        {ring(d.est(w) / 100, `r${w.kind}`)}
-                        <Text {...ft} weight="medium" color={toneKey(d.est(w))}> {cut < 0 ? t : t.slice(0, cut)}</Text>
-                        {cut < 0 ? null : <Text {...lab}>{t.slice(cut)}</Text>}
-                      </Box>
-                    )
-                  })()
-                : barIn(d.est(w) / 100, Svg ? (barText(w).find(t => inBar(t) <= barPx) ?? `${d.est(w).toFixed(1)}%`) : `${d.est(w).toFixed(1)}%`, barPx, 16, `m${w.kind}`)}
+              : barIn(d.est(w) / 100, Svg ? (barText(w).find(t => inBar(t) <= barPx) ?? `${d.est(w).toFixed(1)}%`) : `${d.est(w).toFixed(1)}%`, barPx, 16, `m${w.kind}`)}
             {w.kind === 'five_hour' && rw5?.bad && !ringMode ? <Text {...ft} color="error">{runTxt(fit.short)}</Text> : null}
           </Box>
         )),
@@ -1382,7 +1370,7 @@ export const register: Register = on => {
         d.lt && fit.last ? (
           <Box key="last" marginLeft={ml} flexShrink={0} alignItems="center">
             <Text {...lab} wrap="truncate">Last turn </Text>
-            {pill({ ...d.worst, label: lastLabel }, 'mini', true, 16, Svg ? Math.round(pillCells * 8.8) : MINI_W)}
+            {pill({ ...d.worst, label: lastLabel }, 'mini', true, 16, Svg ? pxOf(pillCells) : MINI_W)}
           </Box>
         ) : null,
         // Prompt cache clock: minutes until it expires (after that the next
@@ -1402,10 +1390,17 @@ export const register: Register = on => {
         </Box>
       )
       if (spread) {
+        // The groups share the row's spare room as even gaps; the empty last
+        // box makes the gap before the buttons one of them.  The inner row
+        // still clips, so a line the estimate got wrong never pushes the
+        // buttons off the edge.
         return (
-          <Box paddingX={1} justifyContent="space-between" alignItems="center" columnGap={2}>
-            {name}
-            {groups}
+          <Box paddingX={1} alignItems="center">
+            <Box flexGrow={1} minWidth={0} overflow="hidden" justifyContent="space-between" alignItems="center" columnGap={2}>
+              {name}
+              {groups}
+              <Box key="end" width={0} />
+            </Box>
             {buttons}
           </Box>
         )

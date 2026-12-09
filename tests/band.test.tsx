@@ -2086,9 +2086,9 @@ test('History pane in a terminal: a picked day lists its sessions', async ($, on
 
 // The desktop band at the three chat widths (Settings → Appearance →
 // Transcript width): about 72, 87 and 113 cells.  Mini keeps Cache at every
-// width (its bars and pill shrink first), its bars grow and gain the reset
-// time when there is room, and turn into rings when there is not.  Full drops
-// a row's last parts rather than ending it in "…".
+// width (its bars and pill shrink first), and its bars grow and gain the
+// reset time when there is room.  Full drops a row's last parts rather than
+// ending it in "…".
 const TURN = { t: NOW / 1000 - 600, u: 2000, h: 0, f: 2000, n: 1, subs: 0, out: 10, ctx: 1000, k: 'sonnet', on: { sonnet: 1 }, onf: { sonnet: 1 } }
 const WIDE_VIEW = () => viewOf(12, 30, { session: { ...SESSION, compactionsAll: 0, turns: [TURN], turnCount: 1, lastSeen: NOW / 1000 - 60 } })
 const bandAt = (surface: 'terminal' | 'desktop', cols: number) =>
@@ -2116,15 +2116,31 @@ test('desktop Mini, wide: the bars grow and carry the reset time', async ($, on)
   await ui.unmount()
 })
 
-test('desktop Mini, narrow: bars too short for the reset time become rings', async ($, on) => {
+test('desktop Mini, narrow: the bars hold just the percent', async ($, on) => {
   seed(on, WIDE_VIEW(), 'mini')
   const ui = await $.ui.mount(bandAt('desktop', 72))
   const alts = await svgAlts(ui)
-  // ring() names itself by its percent alone; a bar would carry its label.
-  expect(alts.filter(a => /^\d+%$/.test(a)).length).toBeGreaterThanOrEqual(2)
+  expect(alts).toContain('30.0%')
+  expect(alts).toContain('12.0%')
   expect(alts.some(a => /resets|runs out/.test(a))).toBe(false)
   await ui.unmount()
 })
+
+// A drawing sits in a box rounded up to whole cells: one a hair over n cells
+// would take n + 1 and leave a gap after it, so the even gaps would not be.
+for (const cols of [72, 87, 113]) {
+  test(`desktop Mini at ${cols} cells: bars and pill fill whole cells`, async ($, on) => {
+    seed(on, WIDE_VIEW(), 'mini')
+    const ui = await $.ui.mount(bandAt('desktop', cols))
+    const svgs = ((await ui.findAll({ type: 'Svg' } as any)) as any[]).filter(x => Number(x.props?.width) > 30)
+    expect(svgs.length).toBeGreaterThanOrEqual(3)
+    for (const x of svgs) {
+      const w = Number(x.props?.width)
+      expect(Math.ceil(w / 8.8) * 8.8 - w).toBeLessThan(1)
+    }
+    await ui.unmount()
+  })
+}
 
 test('terminal Mini: the groups stay packed left, bars as before', async ($, on) => {
   seed(on, WIDE_VIEW(), 'mini')
