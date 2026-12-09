@@ -5,7 +5,7 @@
 import { expect, test } from 'claude-code/testing'
 import type { Mounted } from 'claude-code/testing'
 import { lookFromScene, lookOf, mixV, paint, setLook, swatchSvg } from '../hooks/look.js'
-import { historyReply, sinceReset } from '../hooks/numbers.js'
+import { dur, historyReply, sinceReset } from '../hooks/numbers.js'
 import { DRILL_ROWS, drillCsv, drillList } from '../hooks/drill.js'
 import { historyView } from '../hooks/history.js'
 import { rowsFor } from '../hooks/typeahead.js'
@@ -36,10 +36,10 @@ const seedState = (on: any, keys: Record<string, [string, unknown]>) =>
 const seed = (on: any, view: unknown, mode = 'full') => seedState(on, { view: ['view-3', view], mode: ['mode-3', mode] })
 // The History pane, drawn on the desktop from `view` at `range` days, with
 // `ledger` in the store and any `more` saved values.
-const openHistory = ($: any, on: any, view: unknown, range = 7, ledger: unknown[] = [], more: Record<string, [string, unknown]> = {}) => {
+const openHistory = ($: any, on: any, view: unknown, range = 7, ledger: unknown[] = [], more: Record<string, [string, unknown]> = {}, surface = 'desktop') => {
   seedState(on, { hist: ['hist-1', view], range: ['range-1', range], ...more })
   on('store.get', (_: unknown, e: any) => ({ value: e?.key === 'ledger' ? ledger : [] }))
-  return $.ui.mount({ plugin: 'manapool', component: 'Pane', requestId: 'manapool-history', surface: 'desktop',
+  return $.ui.mount({ plugin: 'manapool', component: 'Pane', requestId: 'manapool-history', surface,
     props: { title: 'Mana Pool History', isFocused: false, bodyColumns: 60, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} } } as any)
 }
 
@@ -525,7 +525,7 @@ for (const range of [7, 30, 90] as const) {
   })
 }
 
-// /manapool close, mini and full: the panes' close and the band's ⊖/⊕ from the
+// /manapool close, mini and full: the panes' close and the band's ∨/∧ from the
 // prompt, for when a click does nothing.  (From aueibu's fork.)
 test('/manapool close closes both panes', async ($, on) => {
   const closed: string[] = []
@@ -551,8 +551,8 @@ for (const size of ['mini', 'full'] as const) {
   })
 }
 
-// The refresh spinner turns without redrawing the band, so a click on ▤, ⓘ or
-// ⊕/⊖ is never lost to a redraw.  Terminal: its own region on its own clock.
+// The refresh spinner turns without redrawing the band, so a click on ⊞, ⓘ or
+// ∨/∧ is never lost to a redraw.  Terminal: its own region on its own clock.
 test('terminal: the spinner turns in its own region', async ($, on) => {
   seed(on, viewOf(12, 30, { refreshing: true }))
   // Typed as a terminal drawing: `advance` (a Client's clock) exists only on
@@ -889,9 +889,12 @@ for (const surface of ['desktop', 'terminal'] as const) {
   test(`colour: band words use the theme colours, not hex (${surface})`, async ($, on) => {
     seedState(on, { view: ['view-3', viewOf(88, 30, { check: CHECK, session: SESSION })], look: ['look-1', 'ruby'] })
     const ui = await $.ui.mount(BAND(surface))
-    const texts = ((await ui.findAll({ type: 'Text' } as any)) as any[]).map(t => t.props?.color).filter(Boolean)
+    // A model's ■ key in the terminal's Other models row is the model's own
+    // colour, the same in every theme (as the History pane's), so it is left out.
+    const texts = ((await ui.findAll({ type: 'Text' } as any)) as any[]).filter(t => !String(t.text).startsWith('■')).map(t => t.props?.color).filter(Boolean)
     // the terminal's turn strip keeps the Dark violet and grey (a Text can't follow the mode)
-    const hex = texts.filter((c: string) => c.startsWith('#') && !(surface === 'terminal' && /^#(a38df8|736969)$/.test(c)))
+    // and the cache's active blue (CACHE_BLUE): the terminal has no theme key for it
+    const hex = texts.filter((c: string) => c.startsWith('#') && !(surface === 'terminal' && /^#(a38df8|736969|79b4fe)$/.test(c)))
     expect(hex).toEqual([])
     expect(texts).toContain('error') // 88% of 5H: three steps, the top one
     await ui.unmount()
@@ -1986,3 +1989,206 @@ test('typeahead: the rows join the engine\'s own, only for /manapool', async ($,
   const o: any = await ($ as any).prompt.autocomplete({ text: 'hello res', cursor: 9, token: 'res', start: 6 })
   expect(o.suggestions.map((x: any) => x.text)).toEqual(['engine-row'])
 })
+
+// 2026-12-08: the band in a plain terminal.  Pills were coloured brackets
+// around plain words; now the words and brackets take the level colour, bold.
+test('terminal: a pill is its words and brackets in the level colour', async ($, on) => {
+  seed(on, viewOf(12, 30, { session: SESSION }))
+  const ui = await $.ui.mount(BAND('terminal'))
+  const fine = ((await ui.findAll({ type: 'Text' } as any)) as any[]).find(t => t.text === '[Fine]')
+  expect(fine?.props?.color).toBe('success')
+  expect(fine?.props?.weight).toBe('bold')
+  await ui.unmount()
+})
+
+// Claude Code draws its own [-] (hide the band) beside a terminal band, so
+// Mana Pool's Mini and Full are triangles there.  The desktop draws ⊞ ⓘ ∨ ∧,
+// each at its own size step so the three read as one set.
+for (const surface of ['terminal', 'desktop'] as const) {
+  for (const size of ['full', 'mini'] as const) {
+    test(`${surface} ${size}: the three buttons`, async ($, on) => {
+      seed(on, viewOf(12, 30), size)
+      const ui: any = await $.ui.mount(BAND(surface))
+      const sizeKey = size === 'full' ? 'Collapse' : 'Expand'
+      const glyph = async (key: string) => {
+        const b = await ui.find({ type: 'Button', key } as any)
+        if (surface === 'terminal') return b?.props?.label
+        const t = ((await ui.findAll({ type: 'Text' } as any)) as any[]).find(x => ['⊞', 'ⓘ', '∨', '∧'].includes(x.text) && b && JSON.stringify(b).includes(x.text))
+        return t?.text
+      }
+      const want = surface === 'terminal'
+        ? ['▤', 'ⓘ', size === 'full' ? '▾' : '▴']
+        : ['⊞', 'ⓘ', size === 'full' ? '∨' : '∧']
+      expect([await glyph('History'), await glyph('Manual'), await glyph(sizeKey)]).toEqual(want)
+      await ui.unmount()
+    })
+  }
+}
+
+test('terminal: Other models carry a ■ in each model colour', async ($, on) => {
+  seed(on, viewOf(12, 30, { session: SESSION }))
+  const ui = await $.ui.mount(BAND('terminal'))
+  const keys = ((await ui.findAll({ type: 'Text' } as any)) as any[]).filter(t => t.text === '■ ')
+  expect(keys.length).toBeGreaterThan(2)
+  for (const k of keys) expect(String(k.props?.color)).toMatch(/^#[0-9a-f]{6}$/)
+  await ui.unmount()
+})
+
+// The cache clock rounded down, so its last minute read "expires in 0m".
+test('dur: under a minute is <1m, none left is 0m', () => {
+  expect(dur(30e3)).toBe('<1m')
+  expect(dur(1)).toBe('<1m')
+  expect(dur(0)).toBe('0m')
+  expect(dur(-5e3)).toBe('0m')
+  expect(dur(60e3)).toBe('1m')
+  expect(dur(3 * 3600e3 + 5 * 60e3)).toBe('3h 5m')
+})
+
+// The History pane in a terminal: its charts drew nothing there, so it was
+// headings over blank space.  Now each chart's figures are a row of text.
+test('History pane in a terminal: rows, not empty charts', async ($, on) => {
+  const d = new Date(), key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+  const view = viewOf(12, 10, {
+    history: { full: true, days: { [key]: { m: { opus: 100000 }, p: { manapool: 100000 }, h: Array(24).fill(0), r: 0, n: 1 } } },
+  })
+  const ui: any = await openHistory($, on, view, 7, [], {}, 'terminal')
+  expect(await ui.findAll({ type: 'Svg' })).toEqual([])
+  const w = await words(ui)
+  expect(w).toMatch(/7D used/)
+  expect(w).toMatch(/Daily/)
+  expect(w).toMatch(/Projects/)
+  expect(w).toMatch(/manapool/)
+  expect(w).toMatch(/[▁▂▃▄▅▆▇█]/) // Daily's strip
+  expect(w).not.toMatch(/Hours|Re-reading /)
+  // the range and the Sessions menus still work in text
+  expect(await ui.find({ type: 'Button', key: 'range30' } as any)).toBeDefined()
+  expect(await ui.find({ type: 'Select', key: 'dayPick' } as any)).toBeDefined()
+  await ui.unmount()
+})
+
+test('History pane in a terminal, no daily history yet: the pace rows still show', async ($, on) => {
+  const ui: any = await openHistory($, on, viewOf(12, 10), 7, [], {}, 'terminal')
+  const w = await words(ui)
+  expect(w).toMatch(/No history yet/)
+  expect(w).toMatch(/7D used/)
+  await ui.unmount()
+})
+
+test('History pane in a terminal: a picked day lists its sessions', async ($, on) => {
+  const ui: any = await openHistory($, on, drillView(), 7, [], { drill: ['drill-1', { day: TODAY, project: '' }], sess: ['sess-1', sessOf(drillRows())] }, 'terminal')
+  const w = await words(ui)
+  expect(w).toMatch(/3 sessions/)
+  expect(w).toContain('secret-client')
+  expect(await ui.findAll({ type: 'Svg' })).toEqual([])
+  const buttons = ((await ui.findAll({ type: 'Button' })) as any[]).map(b => String(b.props?.label ?? ''))
+  expect(buttons).toContain('Export CSV')
+  await ui.unmount()
+})
+
+// The desktop band at the three chat widths (Settings → Appearance →
+// Transcript width): about 72, 87 and 113 cells.  Mini keeps Cache at every
+// width (its bars and pill shrink first), and its bars grow and gain the
+// reset time when there is room.  Full drops a row's last parts rather than
+// ending it in "…".
+const TURN = { t: NOW / 1000 - 600, u: 2000, h: 0, f: 2000, n: 1, subs: 0, out: 10, ctx: 1000, k: 'sonnet', on: { sonnet: 1 }, onf: { sonnet: 1 } }
+const WIDE_VIEW = () => viewOf(12, 30, { session: { ...SESSION, compactionsAll: 0, turns: [TURN], turnCount: 1, lastSeen: NOW / 1000 - 60 } })
+const bandAt = (surface: 'terminal' | 'desktop', cols: number) =>
+  ({ plugin: 'manapool', component: 'AbovePrompt', surface, props: { bodyColumns: cols, hasSurvey: false } }) as any
+const svgAlts = async (ui: any) => ((await ui.findAll({ type: 'Svg' } as any)) as any[]).map(x => String(x.props?.alt ?? ''))
+
+for (const cols of [72, 87, 113]) {
+  test(`desktop Mini at ${cols} cells: Last turn and Cache both show`, async ($, on) => {
+    seed(on, WIDE_VIEW(), 'mini')
+    const ui = await $.ui.mount(bandAt('desktop', cols))
+    const w = await words(ui)
+    expect(w).toMatch(/Last turn/)
+    expect(w).toMatch(/Cache/)
+    await ui.unmount()
+  })
+}
+
+test('desktop Mini, wide: the bars grow and carry the reset time', async ($, on) => {
+  seed(on, WIDE_VIEW(), 'mini')
+  const ui = await $.ui.mount(bandAt('desktop', 113))
+  // The words inside each bar: the reset time, or when it runs out first.
+  const bars = ((await ui.findAll({ type: 'Svg' } as any)) as any[]).filter(x => /resets in|runs out in/.test(String(x.props?.alt ?? '')))
+  expect(bars.length).toBe(2)
+  for (const b of bars) expect(Number(b.props?.width)).toBeGreaterThan(92)
+  await ui.unmount()
+})
+
+test('desktop Mini, narrow: the bars hold just the percent', async ($, on) => {
+  seed(on, WIDE_VIEW(), 'mini')
+  const ui = await $.ui.mount(bandAt('desktop', 72))
+  const alts = await svgAlts(ui)
+  expect(alts).toContain('30.0%')
+  expect(alts).toContain('12.0%')
+  expect(alts.some(a => /resets|runs out/.test(a))).toBe(false)
+  await ui.unmount()
+})
+
+// A drawing sits in a box rounded up to whole cells: one a hair over n cells
+// would take n + 1 and leave a gap after it, so the even gaps would not be.
+for (const cols of [72, 87, 113]) {
+  test(`desktop Mini at ${cols} cells: bars and pill fill whole cells`, async ($, on) => {
+    seed(on, WIDE_VIEW(), 'mini')
+    const ui = await $.ui.mount(bandAt('desktop', cols))
+    const svgs = ((await ui.findAll({ type: 'Svg' } as any)) as any[]).filter(x => Number(x.props?.width) > 30)
+    expect(svgs.length).toBeGreaterThanOrEqual(3)
+    for (const x of svgs) {
+      const w = Number(x.props?.width)
+      expect(Math.ceil(w / 8.8) * 8.8 - w).toBeLessThan(1)
+    }
+    await ui.unmount()
+  })
+}
+
+test('terminal Mini: the groups stay packed left, bars as before', async ($, on) => {
+  seed(on, WIDE_VIEW(), 'mini')
+  const ui = await $.ui.mount(bandAt('terminal', 113))
+  const w = await words(ui)
+  expect(w).toMatch(/12\.0%/)
+  expect(w).not.toMatch(/resets in/)
+  await ui.unmount()
+})
+
+test('desktop Full: Last turn drops its last parts when narrow, keeps them when wide', async ($, on) => {
+  seed(on, WIDE_VIEW())
+  let ui = await $.ui.mount(bandAt('desktop', 113))
+  expect(await words(ui)).toMatch(/hand-off/)
+  await ui.unmount()
+  ui = await $.ui.mount(bandAt('desktop', 60))
+  const w = await words(ui)
+  expect(w).toMatch(/Last turn/)
+  expect(w).not.toMatch(/hand-off/)
+  await ui.unmount()
+})
+
+// The prompt cache: blue while active (the Blue pill level's blue, a step
+// deeper in Light), orange once expired.  Mini and Full match.
+const cacheView = (agoS: number) => viewOf(12, 30, { session: { ...SESSION, compactionsAll: 0, turns: [TURN], turnCount: 1, lastSeen: NOW / 1000 - agoS } })
+for (const size of ['mini', 'full'] as const) {
+  test(`desktop ${size}: an active cache is blue in Dark and Light`, async ($, on) => {
+    seed(on, cacheView(60), size)
+    const ui = await $.ui.mount(bandAt('desktop', 113))
+    const svg = ((await ui.findAll({ type: 'Svg' } as any)) as any[]).map(x => String(x.props?.source ?? '')).find(s => s.includes('class="c"'))
+    expect(svg).toBeDefined()
+    expect(svg).toContain('.c{fill:#79b4fe}')
+    expect(svg).toMatch(/prefers-color-scheme:light\)\{\.c\{fill:#2f6fd6\}/)
+    await ui.unmount()
+  })
+  test(`desktop ${size}: an expired cache is orange`, async ($, on) => {
+    seed(on, cacheView(7200), size)
+    const ui = await $.ui.mount(bandAt('desktop', 113))
+    const t = ((await ui.findAll({ type: 'Text' } as any)) as any[]).find(x => /^(Expired|Cold|Model changed)$/.test(String(x.text)))
+    expect(t?.props?.color).toBe('warning')
+    await ui.unmount()
+  })
+  test(`terminal ${size}: an active cache is blue`, async ($, on) => {
+    seed(on, cacheView(60), size)
+    const ui = await $.ui.mount(bandAt('terminal', 113))
+    const t = ((await ui.findAll({ type: 'Text' } as any)) as any[]).find(x => /^(Active|\d+m|<1m)$/.test(String(x.text)))
+    expect(t?.props?.color).toBe('#79b4fe')
+    await ui.unmount()
+  })
+}

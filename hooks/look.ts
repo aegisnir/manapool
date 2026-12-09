@@ -112,6 +112,11 @@ export const LVL = ['#35d399', '#79b4fe', '#fbbf25', '#f8707a']
 // The same levels for words outside an SVG (the terminal's pill brackets):
 // the app theme's colours, so they follow Light and Dark.
 export const LVL_KEY = ['success', 'suggestion', 'warning', 'error'] as const
+// The prompt cache while it is active: the Blue pill level's blue, a step
+// deeper in Light so it reads as words (APCA Lc 57 on the Dark band, 73 on
+// white).  Not the 'suggestion' theme key: Claude Code's themes draw that
+// lavender, which read as violet.  [Dark, Light]
+export const CACHE_BLUE: [string, string] = [LVL[1]!, '#2f6fd6']
 // A percent's colour as words: three steps of the theme's own colours (0.9.0).
 // The bar beside it keeps the smooth red-to-green tone (tone(), above).
 export const toneKey = (consumed: number) => (consumed >= 85 ? 'error' : consumed >= 60 ? 'warning' : 'success')

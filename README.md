@@ -52,7 +52,7 @@ In the desktop app, Full looks best with **Settings → Appearance → Transcrip
 | Limit check | Whether your 5-hour limit is its usual size right now, and how much of it was used **elsewhere**. |
 | Other models | What switching to each model would cost: once, and per turn after that.  Also what a hand-off to that model would cost. |
 
-A **History** pane (the ▤ button on the band, or `/manapool history`), over 7, 30 or 90 days:
+A **History** pane (the ⊞ button on the band, ▤ in a terminal, or `/manapool history`), over 7, 30 or 90 days:
 
 | Chart | Shows |
 |-------|-------|
