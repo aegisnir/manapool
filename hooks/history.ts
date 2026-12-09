@@ -1,7 +1,7 @@
 // The History pane's charts.  Each chart is one SVG string.  Pure: no `$`.
 // `HW` (chart width) lives here because historyView changes it while drawing.
 
-import type { ByTimeCell, LedgerRow, Sample, TrendRow, View } from '../types'
+import type { ByTimeCell, HistDay, LedgerRow, Sample, TrendRow, View } from '../types'
 import { LISTW, SPAN, UNITS_PER_USD, WHY_HIGH, WHY_MIN, cap, causesOf, current, derive, dollarTxt, dur, esc, fmt, herePer1, herePts, keyOf, median, pctTxt, quant, usd } from './numbers.js'
 import { AMBER, AMBER_INK, FONT, PART_COLS, PART_OTHER, CARD, DIM, DOWN, EMPTY, GRID, HIST, HOVER_CSS, INK, ME, MODEL_COL, RED, SEVEN, STARTUP, TILE, TOOLRES, UP, duoOf, hexOk, mixV, paint, pair, palette, rgb, shiftEnd, shiftStart, tipOk } from './look.js'
 import type { Ok } from './look.js'
@@ -12,7 +12,6 @@ import type { Ok } from './look.js'
 // drawn on its own card, dark in Dark and near-white in Light (0.9.0).
 // Pure: no `$`.
 // ---------------------------------------------------------------------------
-type HistDay = { m: Record<string, number>; p: Record<string, number>; h: number[]; r: number; n: number; e?: number; s?: number; es?: number }
 // One colour per model, fixed (MODEL_COL, in look.ts with both modes' values).
 const MODEL_ORDER = ['opus', 'sonnet', 'fable', 'mythos', 'haiku', 'other'] // bottom of a stack first
 // Legends list models by strength, weakest on the left (scan.py's MODELS,
@@ -28,6 +27,31 @@ const byStrength = (a: string, b: string) => {
 let HW = 408
 const pad2 = (n: number) => String(n).padStart(2, '0')
 export const keyOfDay = (d: Date) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`
+// One history day's hours as [the middle of the hour in epoch seconds, work],
+// placed with the local calendar, so a 23- or 25-hour day lands right.  Use
+// elsewhere (e) has no hour of its own: it follows the day's work, or is spread
+// evenly over a day with none.  The hour the clocks go back happens twice: h
+// holds both passes, and x (scan.py) how much came in the second, which is
+// placed an hour later.  Without x (files from before 2026-12) both stay at
+// the first pass, at most an hour early.
+export const dayHours = (k: string, b: Pick<HistDay, 'h' | 'e' | 'x'>): [number, number][] => {
+  const [y, mo, dy] = k.split('-').map(Number) as [number, number, number]
+  const tot = b.h.reduce((a, x) => a + x, 0), e = b.e ?? 0
+  const out: [number, number][] = []
+  b.h.forEach((u, hr) => {
+    const w = u + e * (tot > 0 ? u / tot : 1 / 24)
+    if (!(w > 0)) return
+    const twice = !!b.x && b.x[0] === hr
+    // The hour that happens twice: its first pass is found from the hour
+    // before it (which happens once), not from its own clock time, which a
+    // runtime may read as either pass.
+    const mid = (twice ? new Date(y, mo - 1, dy, hr - 1).getTime() / 1000 + 3600 : new Date(y, mo - 1, dy, hr).getTime() / 1000) + 1800
+    const late = twice && u > 0 ? Math.min(1, Math.max(0, b.x![1] / u)) : 0
+    if (late < 1) out.push([mid, w * (1 - late)])
+    if (late > 0) out.push([mid + 3600, w * late])
+  })
+  return out
+}
 const dayOfKey = (k: string) => new Date(`${k}T12:00:00`)
 const shortDay = (k: string) => dayOfKey(k).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
 const WEEK = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
@@ -209,7 +233,8 @@ export const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last
     // API-key mode has no meter, so no elsewhere and no readings: a day
     // keeps its work only (elsewhere left by a subscription is dropped).
     const base = money ? { n: b.n } : b
-    D[k] = { ...base, m, p, h: b.h.map(u => u * rr), r: b.r * rr, ...(!money && b.e !== undefined ? { e: b.e * f7 } : {}) }
+    D[k] = { ...base, m, p, h: b.h.map(u => u * rr), r: b.r * rr, ...(b.x ? { x: [b.x[0], b.x[1] * rr] as [number, number] } : {}),
+      ...(!money && b.e !== undefined ? { e: b.e * f7 } : {}) }
   }
   const today = new Date(now)
   const keys: string[] = []
@@ -618,76 +643,108 @@ export const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last
   //     points typically).  None of those: no estimates.
   //   - Week edges step back from this week's reset in exact 7-day steps: a
   //     UTC instant, so daylight saving can't move them.  History hours are
-  //     local and placed with the local calendar (a 23- or 25-hour day lands
-  //     right; the repeated fall-back hour is one bucket, at most an hour off).
+  //     local and placed with the local calendar (dayHours: a 23- or 25-hour
+  //     day lands right, and the hour the clocks go back is split between
+  //     its two passes).
+  //   - The reset time moved (a 7D reading's reset is off this week's 7-day
+  //     grid): weeks before the move step back from the old reset instead,
+  //     in 7-day steps from it, until an older move.  The stretch between the
+  //     two grids is shorter than a week, so it is never estimated.
+  //   - Use elsewhere: history only sees it once meter readings exist.  The
+  //     work per 1% is measured on weeks that include it, so days without
+  //     readings would read low by its share.  Their work is scaled up by the
+  //     share measured on the days with readings (1x when there is none).
   //   - Left out: a week before the second history day (the first may be
   //     partly covered), one with a measured week's place (any week with
-  //     readings, however late they start: see the gap fill in 7D pace), one older than a
-  //     7D reset off this week's 7-day grid (the reset time moved), and one
-  //     ending under EST_FLOOR% (idle, or spent in claude.ai: history only sees
-  //     elsewhere once meter readings exist) or over EST_CAP% (a bigger plan
-  //     back then, or a bad scale).
+  //     readings, however late they start: see the gap fill in 7D pace), one
+  //     whose own work is under EST_FLOOR% (idle) and one over EST_CAP% once
+  //     scaled for use elsewhere (a bigger plan back then, or a bad scale).
   // Old work is shown at today's limit and weights: how far that week's work
   // would push today's meter.
   const EST_UNTIL = 4, EST_MIN = 10, EST_FLOOR = 5, EST_CAP = 110
   // The daily history as work per hour: work(a, b) is the work of the hours
-  // whose middle falls in (a, b], in epoch seconds.  covered: the first
-  // moment the history fully covers (the day after its first day, which may
-  // be partly covered).  Shared by estimated weeks and the gap fill in 7D pace.
+  // whose middle falls in (a, b], in epoch seconds; unseen(a, b) the part of
+  // it on days without meter readings (no use elsewhere recorded).  covered:
+  // the first moment the history fully covers (the day after its first day,
+  // which may be partly covered).  share: use elsewhere's share of the work
+  // on days with readings.  Shared by estimated weeks and the gap fill in 7D pace.
   const hourly = (() => {
     const keys = Object.keys(D).sort()
     if (!keys.length) return null
-    // every history hour as [its middle, work], in time order, with a running total
-    const hrs: [number, number][] = []
+    // every history hour as [its middle, work, work on a day without readings],
+    // in time order, with running totals
+    const hrs: [number, number, number][] = []
+    let seenHere = 0, seenElse = 0
     for (const k of keys) {
-      const b = D[k]!, [y, mo, dy] = k.split('-').map(Number) as [number, number, number]
-      const tot = b.h.reduce((a, x) => a + x, 0), e = b.e ?? 0
-      b.h.forEach((u, hr) => {
-        const w = u + e * (tot > 0 ? u / tot : 1 / 24)
-        if (w > 0) hrs.push([new Date(y, mo - 1, dy, hr).getTime() / 1000 + 1800, w])
-      })
+      const b = D[k]!, read = (b.s ?? 0) > 0
+      if (read) { seenHere += b.h.reduce((a, x) => a + x, 0); seenElse += b.e ?? 0 }
+      for (const [t, w] of dayHours(k, b)) hrs.push([t, w, read ? 0 : w])
     }
     hrs.sort((a, b) => a[0] - b[0])
-    const run: number[] = []
+    const run: number[] = [], runU: number[] = []
     hrs.reduce((a, [, w], i) => (run[i] = a + w), 0)
-    // work of the hours whose middle is at or before t
-    const upTo = (t: number) => {
+    hrs.reduce((a, [, , w], i) => (runU[i] = a + w), 0)
+    // how many hours have their middle at or before t
+    const count = (t: number) => {
       let lo = 0, hi = hrs.length
       while (lo < hi) { const m = (lo + hi) >> 1; if (hrs[m]![0] <= t) lo = m + 1; else hi = m }
-      return lo ? run[lo - 1]! : 0
+      return lo
     }
+    const sum = (r: number[], a: number, b: number) => { const i = count(a), j = count(b); return (j ? r[j - 1]! : 0) - (i ? r[i - 1]! : 0) }
     const [y0, m0, d0] = keys[0]!.split('-').map(Number) as [number, number, number]
-    return { work: (a: number, b: number) => upTo(b) - upTo(a), covered: new Date(y0, m0 - 1, d0 + 1).getTime() / 1000 }
+    return {
+      work: (a: number, b: number) => sum(run, a, b), unseen: (a: number, b: number) => sum(runU, a, b),
+      covered: new Date(y0, m0 - 1, d0 + 1).getTime() / 1000,
+      share: seenHere + seenElse > 0 ? seenElse / (seenHere + seenElse) : 0,
+    }
   })()
   const estWeeks = (ra7: string, seen: [string, Sample[]][], startOf: (ra: string) => number, DAY: number): ((dd: number) => number)[] => {
     const need = EST_UNTIL - seen.length
     if (need <= 0 || !hourly) return []
-    const { work, covered } = hourly
+    const { work, unseen, covered, share } = hourly
+    // Days without readings, scaled up for the use elsewhere they can't show
+    // (share is under 1 whenever any work here was read).  Both sides get it:
+    // a measured week can start before the install, and its percent holds
+    // that stretch's use elsewhere too.
+    const lift = share < 1 ? 1 / (1 - share) : 1
+    const lifted = (a: number, b: number) => work(a, b) + (lift - 1) * unseen(a, b)
     // work per 1%: the top reading of a week counts its work from the week's start
     const rateOf = (wst: number, ss: Sample[]) => {
       const tp = ss.reduce((m, s) => (s.pct > m.pct ? s : m), ss[0]!)
-      return tp.pct >= EST_MIN && wst >= covered ? work(wst, tp.at) / tp.pct : 0
+      return tp.pct >= EST_MIN && wst >= covered ? lifted(wst, tp.at) / tp.pct : 0
     }
     const rates = seen.map(([ra, ss]) => rateOf(startOf(ra), ss)).filter(r => r > 0)
     const cur = byWindow('seven_day').get(ra7) ?? []
     const per1 = rates.length ? median(rates) : cur.length ? rateOf(startOf(ra7), cur) : 0
     if (!(per1 > 0)) return []
-    // the reset time moved: weeks before the newest off-grid reset are not estimated
-    const WK = 7 * DAY, end0 = Date.parse(ra7) / 1000
-    const off = v.samples.filter(s => s.kind === 'seven_day' && s.resetsAt).map(s => Date.parse(s.resetsAt!) / 1000)
-      .filter(t => { const r = (((end0 - t) % WK) + WK) % WK; return Math.min(r, WK - r) > 3600 })
-    const since = Math.max(covered, ...off)
+    const est = (a: number, b: number) => lifted(a, b) / per1
+    const WK = 7 * DAY, end0 = Date.parse(ra7) / 1000, oldest = end0 - 15 * WK
+    const resets = [...new Set(v.samples.filter(s => s.kind === 'seven_day' && s.resetsAt).map(s => Date.parse(s.resetsAt!) / 1000))]
+    // the newest reset before `anchor` that is off its 7-day grid (more than
+    // an hour off): where the reset time last moved, or null
+    const moveBefore = (anchor: number) => {
+      const offGrid = (t: number) => { const r = (((anchor - t) % WK) + WK) % WK; return Math.min(r, WK - r) > 3600 }
+      const off = resets.filter(t => t < anchor - 3600 && offGrid(t))
+      return off.length ? Math.max(...off) : null
+    }
     const taken = new Set(seen.map(([ra]) => Math.round(Date.parse(ra) / 1000 / 3600)))
     const out: ((dd: number) => number)[] = []
-    for (let k = 1; k <= 14 && out.length < need; k++) {
-      const end = end0 - k * WK, wst = end - WK
-      if (wst < since) break
-      if (taken.has(Math.round(end / 3600))) continue
-      const total = work(wst, end) / per1
-      if (total < EST_FLOOR || total > EST_CAP) continue
-      out.push(dd => work(wst, wst + Math.min(7, dd) * DAY) / per1)
+    // Weeks ending at anchor - k weeks, back to where the reset time moved;
+    // then on from that reset's own grid (its own week included).
+    let anchor = end0, k = 1
+    for (;;) {
+      const moved = moveBefore(anchor), since = Math.max(covered, moved ?? -Infinity, oldest)
+      for (; out.length < need; k++) {
+        const end = anchor - k * WK, wst = end - WK
+        if (wst < since) break
+        if (taken.has(Math.round(end / 3600))) continue
+        if (work(wst, end) / per1 < EST_FLOOR || est(wst, end) > EST_CAP) continue
+        out.push(dd => est(wst, wst + Math.min(7, dd) * DAY))
+      }
+      // each pass starts at an older reset, so this ends
+      if (out.length >= need || moved === null) return out
+      anchor = moved, k = 0
     }
-    return out
   }
 
   // --- 7D pace: this week against even pace and past weeks ---

@@ -942,6 +942,10 @@ def recaches_of(main_):
 #   e: elsewhere, in list units: meter movement with no local work behind it
 #      (see elsewhere_ticks).  Absent on days with none, and on days before
 #      the field existed.
+#   x: on the day the clocks go back, [the hour that happens twice, the work
+#      of its second pass].  h[that hour] holds both passes (the Hours chart
+#      reads clock hours); x lets the History pane place the second pass an
+#      hour later.  [hour, 0] when there was none.  Absent on other days.
 # Kept in <data folder>/history.json.  Days the normal scan reaches are rebuilt
 # on every scan (it sees every call of those days); older days stay as they
 # were, so the file is the only place their history survives once Claude Code
@@ -989,6 +993,33 @@ def day_start(t):
     return datetime.combine(mid.date() + timedelta(days=1), mid.time()).timestamp()
 
 
+def fallback_hour(k):
+    """The clock hour that happens twice on day k (YYYY-MM-DD, local) because
+    the clocks go back (1 for 1 AM in New York), or None on any other day.
+    datetime marks the second pass of that hour with fold=1."""
+    d0 = datetime.strptime(k, "%Y-%m-%d")
+    t0, t1 = d0.timestamp(), (d0 + timedelta(days=1)).timestamp()
+    if t1 - t0 <= 86400:
+        return None
+    for t in range(int(t0), int(t1), 1800):  # half hours: some zones go back 30 minutes
+        d = datetime.fromtimestamp(t)
+        if d.fold:
+            return d.hour
+    return None
+
+
+def fold_missing(days):
+    """Stored days the clocks went back on, with work in the repeated hour but
+    no x yet (kept before x existed).  The backfill fills them in once."""
+    out = []
+    for k, b in days.items():
+        if "x" not in b:
+            fh = fallback_hour(k)
+            if fh is not None and (b.get("h") or [0] * 24)[fh] > 0:
+                out.append(k)
+    return out
+
+
 def roll(calls_):
     """Daily buckets from priced calls (each a dict as built below)."""
     days = {}
@@ -1001,13 +1032,19 @@ def roll(calls_):
         b["m"][name] = b["m"].get(name, 0.0) + lu
         b["p"][c["proj"]] = b["p"].get(c["proj"], 0.0) + lu
         b["h"][hr] += lu
+        # the second pass of the hour the clocks go back (see x above)
+        if datetime.fromtimestamp(c["t"]).fold:
+            b.setdefault("x", [hr, 0.0])[1] += lu
         b["r"] += c["r"] * pr[3]
         b["n"] += 1
-    for b in days.values():
+    for k, b in days.items():
         b["m"] = {k: round(v) for k, v in b["m"].items()}
         b["p"] = {k: round(v) for k, v in b["p"].items()}
         b["h"] = [round(x) for x in b["h"]]
         b["r"] = round(b["r"])
+        fh = fallback_hour(k)
+        if fh is not None:
+            b["x"] = [fh, round(b.get("x", [fh, 0])[1])]
     return days
 
 
@@ -1168,6 +1205,14 @@ def hist_merge(fresh, replace_from=None, fill_only=False, early=None):
                         old["tv"] = 1
                 for b in days.values():
                     b["tv"] = 1  # looked at: days with no logs left have nothing to add
+                # A stored day the clocks went back on, kept before x
+                # existed: take x from its transcripts (its h stays as it
+                # was).  Transcripts gone: [hour, 0] keeps the old placement
+                # and marks it done, so the backfill doesn't run again.
+                for k in fold_missing(days):
+                    fh = fallback_hour(k)
+                    got_x = (fresh.get(k) or {}).get("x") or [fh, 0]
+                    days[k]["x"] = [fh, min(got_x[1], days[k]["h"][fh])]
                 full = True
             else:
                 if replace_from:
@@ -1175,6 +1220,8 @@ def hist_merge(fresh, replace_from=None, fill_only=False, early=None):
                         del days[k]
                 days.update(fresh)
                 add_early(days)
+                # a stored day still waiting for its x: the backfill runs once more
+                full = full and not fold_missing(days)
             keep = sorted(days)[-HIST_KEEP:]
             days = {k: days[k] for k in keep}
             tmp = f"{HIST_FILE}.{os.getpid()}.tmp"
