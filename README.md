@@ -46,9 +46,9 @@ In the desktop app, Full looks best with **Settings → Appearance → Transcrip
 |-----|-------|
 | 7D / 5H | How much of each limit is used, your pace, and when it resets.  Says **runs out in** when it would hit 100% first.  In Mini, a limit that would run out turns into a ring with its percent and **out in** beside it. |
 | Last turn | What your last message and its full reply cost (subagents included) in % of 5H, what the next turn should cost, what it would cost in a new session, and after how many turns a hand-off pays for itself. |
-| Turns | One bar per turn: grey for re-reading, violet for new work. |
+| Turns | One bar per turn: grey for re-reading, white for new work (black in Light mode). |
 | Context | How big the conversation is, how fast it grows per turn, and turns left until Claude Code summarizes it automatically (auto-compact).  A bar under it splits the context into **start-up** (what a session sends before any work: tools, system prompt, MCP servers, skills, CLAUDE.md), **conversation** and **tool results**. |
-| Per turn | This session's work per turn against your usual (the middle of your newest 30 sessions from the last 30 days), and what makes the difference: a bigger start-up and the MCP server behind it, a long context, tool results, cache misses, subagents or thinking.  Green within your usual range, amber past it, red past 9 in 10 sessions. |
+| Per turn | This session's work per turn against your usual (the middle of your newest 30 sessions from the last 30 days), and what makes the difference: a bigger start-up and the MCP server behind it, a long context, tool results, cache misses, subagents or thinking.  Nothing shows within your usual range, ▲ amber past it, ✕ red past 9 in 10 sessions. |
 | Advisor | Only when the session used the advisor: its calls and tokens, kept out of the work count (in one account's logs it did not move the 5H meter; see the manual).  In API-key mode, its share of the session's cost. |
 | Cache | Whether the conversation is still cached and when that expires, or what re-caching would cost. |
 | Limit check | Whether your 5-hour limit is its usual size right now, and how much of it was used **elsewhere**. |
@@ -65,7 +65,7 @@ A **History** pane (the ⊞ button on the band, ▤ in a terminal, or `/manapool
 | Daily | Work per day, stacked by model, in % of 7D.  Hatched on top: elsewhere. |
 | 5H pace | This window against your usual windows, coloured by model, with a projection to 100%. |
 | 7D pace | This week against an even pace to 100% at reset and against last week (your usual weeks, once there are 3), with a projection.  Until 4 weeks are measured, past weeks are estimated from your history, marked `~`. |
-| 5H windows | Every 5-hour window on a timeline: how far it climbed, and below it how big the limit was.  Green above usual, red below.  A run of red is a shrinking limit.  Size is measured as work per 1%, so windows that never reached 100% still count.  The right scale shows it as dollars at Opus API prices. |
+| 5H windows | Every 5-hour window on a timeline: how far it climbed, and below it how big the limit was.  Green above usual, red below.  A run of red means less work on this computer bought each 1% (a smaller limit, or use elsewhere this computer can't see).  Size is measured as work per 1%, so windows that never reached 100% still count.  The right scale shows it as dollars at Opus API prices. |
 | Limit by time | How big the limit is by weekday and 4-hour block.  Shows whether it's bigger at night or on weekends.  A slot needs 3+ days of data before it's coloured in. |
 
 **Activity**

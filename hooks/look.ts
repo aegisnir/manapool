@@ -50,13 +50,17 @@ export const SURFACE = '#262626'
 // Words outside the SVGs use the app theme's own colours (theme keys, 0.9.0),
 // so they follow Light and Dark and any theme; these hex values stay for
 // marks inside the SVGs and for the terminal.
-export const RED = '#f8707a'
+// Status colours (0.11.0) are Runenir's design-system status tokens as they
+// stand: success, info, warning, and status-error, its one red, for every red
+// mark.  Red words use danger-text (#fe5166), the same hue lightened.
+export const RED = '#fc094c'
 // Inside an SVG every colour that changes with the mode (or the look) is a
 // CSS variable, defined once per SVG by PALETTE_CSS (below) with a Light
 // override.  Probe v2 (2026-12-02) showed `fill="var(--x)"` and
 // `@media (prefers-color-scheme: light)` work in the band, image and
 // interactive SVGs on the desktop, following the app's Light/Dark setting.
-export const ME = 'var(--me)'     // your current model, and "new work" in the turn strip
+export const ME = 'var(--me)'     // the accent, per look: one-colour charts only (see ME_LOOK)
+export const NEW = 'var(--new)'   // "new work" and "climb": the same in every look (see NEW_DUO)
 export const HIST = 'var(--hist)' // "re-reading history" in the turn strip
 export const DIM = 'var(--dim)'   // caption grey
 // The band's refresh spinner on graphical surfaces: the terminal's braille
@@ -108,15 +112,19 @@ export const switchSvg = (on: boolean, fill: string, from?: boolean) => {
 // Runenir's badge rule: the level sits in the pill's tint and edge, and the
 // words are main text (APCA Lc 87 to 89 in Dark, 78 to 82 in Light, where
 // coloured words were 43 to 66).
-export const LVL = ['#35d399', '#79b4fe', '#fbbf25', '#f8707a']
+// Runenir status: success, info, warning, error.  Colour-blind separation of
+// every pair dE 10.6 or more (protan, green to amber), normal vision 21+.
+// Light (0.11.0): Runenir has no light values, so the same hues are a step
+// darker until a status circle reads on a white band (APCA Lc 47 to 64, was
+// 26 to 36 for green and amber); each circle's mark keeps APCA Lc 49+.
+// The red needs no change: Lc 64 on white.  [Dark, Light]
+const LVL_DUO: [string, string][] = [['#35d399', '#00b17c'], ['#60a5fa', '#5a9ff3'], ['#fbbf25', '#ce9a06'], [RED, RED]]
+export const LVL = LVL_DUO.map((_, i) => `var(--lv${i})`)
+// The prompt cache while active, as words: [Dark, Light] (0.11.0).
+export const CACHE_GREEN: [string, string] = [LVL_DUO[0]![0], '#067a55']
 // The same levels for words outside an SVG (the terminal's pill brackets):
 // the app theme's colours, so they follow Light and Dark.
 export const LVL_KEY = ['success', 'suggestion', 'warning', 'error'] as const
-// The prompt cache while it is active: the Blue pill level's blue, a step
-// deeper in Light so it reads as words (APCA Lc 57 on the Dark band, 73 on
-// white).  Not the 'suggestion' theme key: Claude Code's themes draw that
-// lavender, which read as violet.  [Dark, Light]
-export const CACHE_BLUE: [string, string] = [LVL[1]!, '#2f6fd6']
 // A percent's colour as words: three steps of the theme's own colours (0.9.0).
 // The bar beside it keeps the smooth red-to-green tone (tone(), above).
 export const toneKey = (consumed: number) => (consumed >= 85 ? 'error' : consumed >= 60 ? 'warning' : 'success')
@@ -139,9 +147,10 @@ export const GRID = 'var(--grid)'
 export const INK = 'var(--ink)'
 export const EMPTY = 'var(--empty)' // a heatmap cell with no work, one step above the card
 // Bigger and smaller limit in the History pane (0.7.8): Runenir's success green
-// and red text colour.  Colour-blind separation dE 9.1 (deutan), above the 8
-// floor.  The same in both modes (checked on the light cards too).
-export const UP = '#35d399', DOWN = '#fe5166'
+// and its one red (0.11.0; was the red words colour).  Colour-blind
+// separation dE 13.8 (deutan), above the 8 floor (was 9.1).  The same in both
+// modes (checked on the light cards too).
+export const UP = LVL_DUO[0]![0], DOWN = RED
 // Past the usual range in the Per turn trend (0.10.0): the band's amber pill
 // as a bar, and as text (the ▲ past the scale) a darker amber in Light.
 // The type every drawn label uses (the system's own UI font), as an SVG attribute.
@@ -164,15 +173,25 @@ export const CARD = 'var(--card)'
 export const TILE = 'var(--tile)'  // a tile inside the tiles card, one step up
 
 // One colour per model, fixed: a colour follows its model, never its rank.
-// Dark: checked as a set of six on every pair against the card with the
-// dataviz validator (colour-blind dE >= 10.8, normal vision dE >= 20).
-// Light (0.9.0, "set B"): colour-blind worst dE 12.9, normal vision 17.1 on
-// the Amethyst light card, Other included.  Accepted: Fable's gold is lighter
-// than the validator's band (0.82; it read fine by eye), and Sonnet, Fable and
-// Haiku are under 3:1 on the light card, so legends and tooltips name them.
+// Gem palette (dev, 2026-12-09): each model sits on its Runenir gem's OKLCH hue
+// (Opus Amethyst 291.5, Sonnet Sapphire 237.3, Fable Citrine 86, Mythos
+// Sunstone 47.6, Haiku Turquoise 182.5).  Lightness and strength stay the
+// checked 0.9.0 values (Sonnet's strength raised to 0.11 / 0.13 so it reads as
+// blue, not grey).  The gems' own accents can't be used as is: all five share
+// one lightness, and Citrine vs Sunstone fell to colour-blind dE 1.3.
+// Checked as a set of six on every pair against the Amethyst card with the
+// dataviz validator.  Dark: colour-blind worst dE 11.8, normal vision 19.0.
+// Light: colour-blind 13.4, normal vision 15.2 (Haiku vs Sonnet, the floor).
+// Accepted: Sonnet and Fable are lighter than the validator's band, and
+// Sonnet, Fable and Haiku are under 3:1 on the light card, so legends and
+// tooltips name them.  Mythos sits near the status red and Fable near the
+// amber, as before; they share only the 5H windows chart, where position
+// separates them.
+// Was: opus #8d7cd5/#826dd2, sonnet #a8ceff/#81b4f6, fable #eac75e/#eabf31,
+// haiku #16b09b/#0da995.
 const MODEL_DUO: Record<string, [string, string]> = {
-  opus: ['#8d7cd5', '#826dd2'], sonnet: ['#a8ceff', '#81b4f6'], fable: ['#eac75e', '#eabf31'],
-  mythos: ['#d17746', '#da7135'], haiku: ['#16b09b', '#0da995'], other: ['#5f5f5f', '#5f5f66'],
+  opus: ['#8e7cd5', '#836dd2'], sonnet: ['#92d4ff', '#53bcf9'], fable: ['#f0c45e', '#f0bc31'],
+  mythos: ['#d17746', '#da7135'], haiku: ['#0bb09f', '#01a998'], other: ['#5f5f5f', '#5f5f66'],
 }
 export const MODEL_COL: Record<string, string> = Object.fromEntries(Object.keys(MODEL_DUO).map(k => [k, `var(--m-${k})`]))
 
@@ -216,9 +235,38 @@ export const LOOKS_LIGHT: Record<LookName, string> = {
 }
 // The variable names, in the order the LOOKS strings list them.
 const ROLE_VARS = ['card', 'tile', 'empty', 'grid', 'ink', 'dim', 'hist', 'seven', 'sep', 'tb', 'tl'] as const
-// "Your model" violet, the same in every look: a step deeper in Light so it
-// holds against the near-white card.
-const ME_DUO: [string, string] = ['#a38df8', '#7865d5']
+// Two kinds of chart colour (dev, 2026-12-09):
+// - A colour a legend gives a meaning (new work, climb, start-up load, tool
+//   results, models, status) is the same in every look, so "the white bars"
+//   in a bug report means one thing whatever look the reporter uses.
+// - A one-colour chart (pace line, hours heatmap, projects, the day strip)
+//   takes the look's accent, ME_LOOK below.
+// The accent can't be given a meaning: the nine gems cover the colour wheel,
+// so any fixed meaning colour sits near some look's accent (the rose context
+// colours fell to dE 2.3 against Rose Quartz's).
+//
+// "New work" and "climb": a neutral a step off the text colour (so it is not
+// mistaken for a look's own ink in checks), white in Dark and
+// near-black in Light.  No hue, so it can't meet any accent, model or status
+// colour, and it differs from the re-reading grey by lightness alone, which
+// every kind of colour vision sees.
+const NEW_DUO: [string, string] = ['#e9e9e9', '#232323']
+// The accent: the History pane's one-colour charts and the day strip.  It
+// follows the look (was Amethyst's violet in every look).
+// Dark: Amethyst's violet turned to each gem's OKLCH hue (as Runenir turns its
+// own accent), so lightness and strength stay the same; Onyx takes Runenir's
+// slate accent.  Light: the gem hue at OKLCH lightness 0.46.  At Amethyst's
+// 0.58 the other hues sat too near the grey "re-reading" bars (Turquoise fell
+// to colour-blind dE 1.3).  Amethyst keeps its checked 0.9.0 pair.
+// Checked with the dataviz validator against each look's re-reading grey on
+// its card.  Dark: colour-blind dE 11.3 (Ruby) to 21.3, normal vision 18.6+.
+// Light: colour-blind 13.6 (Turquoise) to 17.4, normal vision 15.5+.  All
+// over 3:1 on the card.
+const ME_LOOK: Record<LookName, [string, string]> = {
+  onyx: ['#94a3b8', '#4a596e'], amethyst: ['#a38df8', '#7865d5'], sapphire: ['#0cadf4', '#045f89'],
+  turquoise: ['#09baa7', '#02675b'], emerald: ['#05be84', '#026947'], citrine: ['#c89909', '#6f5302'],
+  sunstone: ['#ec7f42', '#8e3c01'], ruby: ['#f1747f', '#9f1b36'], rosequartz: ['#e675af', '#962065'],
+}
 // The Sync switch's "on" fill in each look: the accent fill the Runenir theme
 // mod paints for that colour (runenir-claude-theme 0.2.0, role-accent-fill,
 // the same in Light and Dark), so the switch matches the app's own switches.
@@ -271,7 +319,9 @@ export const setLook = (n: LookName) => {
   const dark = LOOKS[n][1].split(' '), light = LOOKS_LIGHT[n].split(' ')
   const entries: [string, [string, string]][] = [
     ...ROLE_VARS.map((k, i): [string, [string, string]] => [k, [dark[i]!, light[i]!]]),
-    ['me', ME_DUO],
+    ['me', ME_LOOK[n]],
+    ['new', NEW_DUO],
+    ...LVL_DUO.map((v, i): [string, [string, string]] => [`lv${i}`, v]),
     ...Object.entries(MODEL_DUO).map(([k, v]): [string, [string, string]] => [`m-${k}`, v]),
   ]
   DUO = Object.fromEntries(entries)

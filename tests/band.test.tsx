@@ -125,14 +125,16 @@ test('a /compact you ran does not turn the Context pill red', async ($, on) => {
   seed(on, viewOf(12, 30, { session: SESSION }))
   const ui = await $.ui.mount(BAND('terminal'))
   const w = await words(ui)
-  expect(w).toMatch(/Fine/)
+  // Fine is a green verdict, left off Full (0.11.0): no Hand off either
+  expect(w).not.toMatch(/Hand off|Fine/)
   expect(w).not.toMatch(/auto-compacted/)
   await ui.unmount()
 })
 
 test('desktop: a "<0.01%" label is escaped inside the pill drawing', async ($, on) => {
   const turn = { t: NOW / 1000 - 600, u: 1, h: 0, f: 1, n: 1, subs: 0, out: 10, ctx: 1000, k: 'sonnet', on: { sonnet: 1 }, onf: { sonnet: 1 } }
-  seed(on, viewOf(12, 30, { session: { ...SESSION, compactionsAll: 0, turns: [turn], turnCount: 1 } }), 'mini')
+  // 60% of the context used: Getting long, so Last turn draws its status symbol (0.11.0)
+  seed(on, viewOf(12, 30, { session: { ...SESSION, compactionsAll: 0, turns: [turn], turnCount: 1 }, ctx: { percent: 60, window: 1e6 } }), 'mini')
   const ui = await $.ui.mount(BAND('desktop'))
   const svgs = (await ui.findAll({ type: 'Svg' })) as any[]
   const src = svgs.map(x => String(x.props?.source ?? x.source ?? '')).join('\n')
@@ -442,7 +444,7 @@ for (const range of [7, 30, 90] as const) {
     expect(all).not.toContain('light-dark(')
     expect(all).toContain('@media (prefers-color-scheme:light)')
     // A climb near the limit is a stronger violet, never red (red means a smaller limit).
-    expect(all).not.toMatch(/stroke="#fe5166" stroke-width="1\.5" stroke-linejoin/)
+    expect(all).not.toMatch(/stroke="#fc094c" stroke-width="1\.5" stroke-linejoin/)
     if (range === 7) expect(all).toMatch(/url\(#wClimb\)" fill-opacity="0\.6"/)
     // Work per 1% in units on the left and Opus dollars on the right (700k units = $1.40)
     expect(all).toMatch(/>\$1\.40</)
@@ -948,8 +950,7 @@ for (const surface of ['desktop', 'terminal'] as const) {
     // colour, the same in every theme (as the History pane's), so it is left out.
     const texts = ((await ui.findAll({ type: 'Text' } as any)) as any[]).filter(t => !String(t.text).startsWith('■')).map(t => t.props?.color).filter(Boolean)
     // the terminal's turn strip keeps the Dark violet and grey (a Text can't follow the mode)
-    // and the cache's active blue (CACHE_BLUE): the terminal has no theme key for it
-    const hex = texts.filter((c: string) => c.startsWith('#') && !(surface === 'terminal' && /^#(a38df8|736969|79b4fe)$/.test(c)))
+    const hex = texts.filter((c: string) => c.startsWith('#') && !(surface === 'terminal' && /^#(a38df8|736969)$/.test(c)))
     expect(hex).toEqual([])
     expect(texts).toContain('error') // 88% of 5H: three steps, the top one
     await ui.unmount()
@@ -978,9 +979,9 @@ test('paint turns light-dark() pairs into classes with a Light override', () => 
   expect(paint('<svg><rect fill="#fff"/></svg>')).toBe('<svg><rect fill="#fff"/></svg>')
   // a legend key holds its own two colours
   const sw = swatchSvg('var(--m-fable)')
-  expect(sw).toContain('#eac75e')
-  expect(sw).toContain('fill="#eac75e"')
-  expect(sw).toMatch(/prefers-color-scheme:light\)\{\.qfeac75eeabf31\{fill:#eabf31\}/)
+  expect(sw).toContain('#f0c45e')
+  expect(sw).toContain('fill="#f0c45e"')
+  expect(sw).toMatch(/prefers-color-scheme:light\)\{\.qff0c45ef0bc31\{fill:#f0bc31\}/)
   setLook('onyx')
 })
 
@@ -2086,11 +2087,27 @@ test('typeahead: the rows join the engine\'s own, only for /manapool', async ($,
 // 2026-12-08: the band in a plain terminal.  Pills were coloured brackets
 // around plain words; now the words and brackets take the level colour, bold.
 test('terminal: a pill is its words and brackets in the level colour', async ($, on) => {
-  seed(on, viewOf(12, 30, { session: SESSION }))
+  // 60% of the context used: Getting long (amber)
+  seed(on, viewOf(12, 30, { session: SESSION, ctx: { percent: 60, window: 1e6 } }))
   const ui = await $.ui.mount(BAND('terminal'))
-  const fine = ((await ui.findAll({ type: 'Text' } as any)) as any[]).find(t => t.text === '[Fine]')
-  expect(fine?.props?.color).toBe('success')
-  expect(fine?.props?.weight).toBe('bold')
+  const long = ((await ui.findAll({ type: 'Text' } as any)) as any[]).find(t => t.text === '[Getting long]')
+  expect(long?.props?.color).toBe('warning')
+  expect(long?.props?.weight).toBe('bold')
+  await ui.unmount()
+})
+
+// Desktop Full (0.11.0): a status symbol and the words, no box; Mini keeps its pill.
+test('desktop Full: a row needing a look ends in a status symbol', async ($, on) => {
+  seed(on, viewOf(12, 30, { session: SESSION, ctx: { percent: 60, window: 1e6 } }))
+  const ui = await $.ui.mount(bandAt('desktop', 113))
+  const svgs = (await ui.findAll({ type: 'Svg' } as any)) as any[]
+  const long = svgs.find(x => x.props?.alt === 'Getting long')
+  const src = String(long?.props?.source ?? '')
+  expect(src).toContain('<circle cx="6.5"')
+  expect(src).toContain('text-anchor="end"')
+  expect(src).not.toContain('<rect')
+  // green verdicts are left off
+  expect(svgs.some(x => /^(Keep going|Fine|Usual)$/.test(String(x.props?.alt)))).toBe(false)
   await ui.unmount()
 })
 
@@ -2223,11 +2240,12 @@ test('desktop Mini, narrow: the bars hold just the percent', async ($, on) => {
 // A drawing sits in a box rounded up to whole cells: one a hair over n cells
 // would take n + 1 and leave a gap after it, so the even gaps would not be.
 for (const cols of [72, 87, 113]) {
-  test(`desktop Mini at ${cols} cells: bars and pill fill whole cells`, async ($, on) => {
+  // Last turn is its words (with a symbol when it needs a look) since 0.11.0, not a pill sized to the bars.
+  test(`desktop Mini at ${cols} cells: the bars fill whole cells`, async ($, on) => {
     seed(on, WIDE_VIEW(), 'mini')
     const ui = await $.ui.mount(bandAt('desktop', cols))
-    const svgs = ((await ui.findAll({ type: 'Svg' } as any)) as any[]).filter(x => Number(x.props?.width) > 30)
-    expect(svgs.length).toBeGreaterThanOrEqual(3)
+    const svgs = ((await ui.findAll({ type: 'Svg' } as any)) as any[]).filter(x => Number(x.props?.width) > 30 && /%/.test(String(x.props?.alt)))
+    expect(svgs.length).toBeGreaterThanOrEqual(2)
     for (const x of svgs) {
       const w = Number(x.props?.width)
       expect(Math.ceil(w / 8.8) * 8.8 - w).toBeLessThan(1)
@@ -2257,31 +2275,29 @@ test('desktop Full: Last turn drops its last parts when narrow, keeps them when 
   await ui.unmount()
 })
 
-// The prompt cache: blue while active (the Blue pill level's blue, a step
-// deeper in Light), orange once expired.  Mini and Full match.
+// The prompt cache (0.11.0): green while active, amber once expired, as
+// theme keys on every surface.  Mini and Full match.
 const cacheView = (agoS: number) => viewOf(12, 30, { session: { ...SESSION, compactionsAll: 0, turns: [TURN], turnCount: 1, lastSeen: NOW / 1000 - agoS } })
-for (const size of ['mini', 'full'] as const) {
-  test(`desktop ${size}: an active cache is blue in Dark and Light`, async ($, on) => {
+for (const surface of ['desktop', 'terminal'] as const) for (const size of ['mini', 'full'] as const) {
+  test(`${surface} ${size}: an active cache is green`, async ($, on) => {
     seed(on, cacheView(60), size)
-    const ui = await $.ui.mount(bandAt('desktop', 113))
-    const svg = ((await ui.findAll({ type: 'Svg' } as any)) as any[]).map(x => String(x.props?.source ?? '')).find(s => s.includes('class="c"'))
-    expect(svg).toBeDefined()
-    expect(svg).toContain('.c{fill:#79b4fe}')
-    expect(svg).toMatch(/prefers-color-scheme:light\)\{\.c\{fill:#2f6fd6\}/)
+    const ui = await $.ui.mount(bandAt(surface, 113))
+    if (surface === 'terminal') {
+      const t = ((await ui.findAll({ type: 'Text' } as any)) as any[]).find(x => /^(Active|\d+m|<1m)$/.test(String(x.text)))
+      expect(t?.props?.color).toBe('success')
+    } else {
+      // the desktop draws it, so the Light green can be deeper than the theme's
+      const svg = ((await ui.findAll({ type: 'Svg' } as any)) as any[]).map(x => String(x.props?.source ?? '')).find(x => x.includes('class="c"'))
+      expect(svg).toContain('.c{fill:#35d399}')
+      expect(svg).toMatch(/prefers-color-scheme:light\)\{\.c\{fill:#067a55\}/)
+    }
     await ui.unmount()
   })
-  test(`desktop ${size}: an expired cache is orange`, async ($, on) => {
+  test(`${surface} ${size}: an expired cache is amber`, async ($, on) => {
     seed(on, cacheView(7200), size)
-    const ui = await $.ui.mount(bandAt('desktop', 113))
+    const ui = await $.ui.mount(bandAt(surface, 113))
     const t = ((await ui.findAll({ type: 'Text' } as any)) as any[]).find(x => /^(Expired|Cold|Model changed)$/.test(String(x.text)))
     expect(t?.props?.color).toBe('warning')
-    await ui.unmount()
-  })
-  test(`terminal ${size}: an active cache is blue`, async ($, on) => {
-    seed(on, cacheView(60), size)
-    const ui = await $.ui.mount(bandAt('terminal', 113))
-    const t = ((await ui.findAll({ type: 'Text' } as any)) as any[]).find(x => /^(Active|\d+m|<1m)$/.test(String(x.text)))
-    expect(t?.props?.color).toBe('#79b4fe')
     await ui.unmount()
   })
 }
@@ -2313,11 +2329,13 @@ for (const surface of ['terminal', 'desktop'] as const) {
     await ui.unmount()
   })
 }
-test('a usual session says Usual and names no cause', async ($, on) => {
+// Green verdicts are left off Full (0.11.0): only what needs a look shows.
+test('a usual session leaves Usual off and names no cause', async ($, on) => {
   seed(on, withWhy(WHY_USUAL))
   const ui = await $.ui.mount(BAND('terminal'))
   const w = await words(ui)
-  expect(w).toMatch(/Usual/)
+  expect(w).toMatch(/Per turn/)
+  expect(w).not.toMatch(/Usual|Keep going|Fine/)
   expect(w).not.toMatch(/\+\d+k/)
   await ui.unmount()
 })

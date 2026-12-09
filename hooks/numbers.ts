@@ -165,7 +165,7 @@ export const perTurnPill = (ratio: number | null, why: string, high = WHY_HIGH, 
   ratio === null ? { lvl: 1, label: 'Learning', why }
     : ratio > top ? { lvl: 3, label: `${ratio.toFixed(1)}x usual`, why }
       : ratio > high ? { lvl: 2, label: `${ratio.toFixed(1)}x usual`, why }
-        : { lvl: 0, label: 'Usual', why }
+        : { lvl: 0, label: 'Usual', why, fine: true }
 
 // The band's view of a session's Why.  ctxTok: the context now as Claude Code
 // reports it; the split (as of the newest reply) is scaled to it, so the bar
@@ -233,7 +233,9 @@ export const advisorText = (a: [number, number, number], money: boolean) =>
 // The numbers behind every row, worked out once from the saved view so the
 // band, the /manapool text and the alerts always agree.  Pure: no `$`.
 // ---------------------------------------------------------------------------
-export type Pill = { lvl: number; label: string; why: string }
+// fine: a good verdict that the Full band leaves off (0.11.0), so only what
+// needs a look carries a symbol.  Mini still shows it, as its summary.
+export type Pill = { lvl: number; label: string; why: string; fine?: boolean }
 type Runway = { r: number; text: string; bad: boolean; leftMs: number }
 
 // One window's readings from its newest used limit reset on (all of them if
@@ -389,11 +391,11 @@ export const derive = (v: View, last: number | null, now: number) => {
   let cost: Pill
   const costWhy = `turns cost ${rMed.toFixed(1)}x a new session · hand-off ${turnsTxt(payback)}`
   if (!me) cost = { lvl: 0, label: 'Unpriced', why: `${meName} has no list price yet` }
-  else if (!lt) cost = { lvl: 0, label: 'Keep going', why: 'no finished turn yet' }
+  else if (!lt) cost = { lvl: 0, label: 'Keep going', why: 'no finished turn yet', fine: true }
   else if (payback <= 2 && rMed >= 2.5) cost = { lvl: 3, label: 'Hand off', why: costWhy }
   else if (payback <= 5 && rMed >= 1.5) cost = { lvl: 2, label: 'Consider handoff', why: costWhy }
   else if (idle !== null && !warm && rMed >= 1.3) cost = { lvl: 1, label: 'Good moment to switch', why: 'the prompt cache expired, so the next message here rewrites the whole conversation to cache anyway' }
-  else cost = { lvl: 0, label: 'Keep going', why: costWhy }
+  else cost = { lvl: 0, label: 'Keep going', why: costWhy, fine: true }
 
   // --- Context pill (how long the session is getting): context fill, auto-compact, turn count ---
   const win = v.ctx?.window ?? 0
@@ -410,7 +412,7 @@ export const derive = (v: View, last: number | null, now: number) => {
   let detail: Pill
   if (comp > 0 || (turnsLeft !== null && turnsLeft <= 2)) detail = { lvl: 3, label: 'Hand off', why: detailWhy }
   else if (pctFull >= 50 || (turnsLeft !== null && turnsLeft <= 5)) detail = { lvl: 2, label: 'Getting long', why: detailWhy }
-  else detail = { lvl: 0, label: 'Fine', why: detailWhy }
+  else detail = { lvl: 0, label: 'Fine', why: detailWhy, fine: true }
   const worst = detail.lvl > cost.lvl ? detail : cost
 
   // --- switching models: here (reload this conversation on the other model)

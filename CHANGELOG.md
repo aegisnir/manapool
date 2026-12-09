@@ -2,6 +2,22 @@
 
 All notable changes to Mana Pool.  Versions follow `version` in `.claude-plugin/plugin.json`.  To update: `claude plugin update manapool@aegisnir-plugins` from a shell (or `manapool@manapool` if you installed from the older listing); the new version loads in the next session.
 
+## 0.11.0 (2026-12-09)
+
+A quieter band, and colours that mean the same thing in every look.
+
+- **Status symbols instead of pills.**  On Full, a row that needs a look ends in a symbol in a small circle and its word: ✓ green, ⓘ blue, ▲ amber, ✕ red.  The shape carries the level too, so it reads without colour.  Green states (Keep going, Fine, Usual) are left off, so only what needs a look shows.  Mini's Last turn is plain words, with a symbol only when Cost or Context needs a look.
+- **Runenir's status colours.**  Green `#35d399`, blue `#60a5fa`, amber `#fbbf25` and one red, `#fc094c` (there were two reds).  Smaller limit in History uses the same red, which moves it further from Bigger limit's green for colour-blind readers (dE 9.1 to 13.8).  Light mode gets its own deeper steps of each, so the circles hold on a white background.
+- **Cache** is green while active and amber once expired (was blue and orange).
+- **Bars lifted.**  The meter bars, context bar, status circles and turn strip have a 1 px edge and a soft shadow in both modes, and Light's bar fills are a step deeper.  The 5H bar's right end lines up with the 7D bar's.
+- **Even rows.**  Every labelled row on Full is the same height; a few rows sat taller than the rest.
+- **Colours with a meaning are the same in every look.**  A colour a legend names (models, new work, start-up load, tool results, status) no longer depends on the look, so "the white bars" means one thing whatever look you use.
+  - **New work** (the turn strip and the Re-reading chart) and **climb** (5H windows) are white in Dark and near-black in Light.  They were violet in every look.
+  - **One-colour charts follow the look:** the hours heatmap, Projects, the band's day strip, and the pace lines when a window has no model data (7D pace was grey).  Each look has its own colour; Onyx is slate.
+  - **Model colours** moved onto the Runenir gem hues: Sonnet is sky blue (was periwinkle), Haiku and Fable shift slightly, Opus and Mythos are unchanged.  Checked as a set for colour-blind readers in both modes.
+- **"A run of red" reworded** in the 5H windows chart's help: it means less work on this computer bought each 1%, either a smaller limit or use elsewhere this computer can't see.
+- README and manual updated to match.
+
 ## 0.10.1 (2026-12-08)
 
 - **Fix: dollars on a subscription after a restart.**  A session resumed after restarting the app has a cost but no 5H or 7D reading until its first reply, which is what an API key looks like.  So until that reply the band showed dollars, and the History pane drew Limits and Activity in dollars without the pace and window charts for up to 5 minutes.  Now, while a 7D reading from the last week is on file, the session waits for its reply instead.

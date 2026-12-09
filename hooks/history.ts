@@ -3,7 +3,7 @@
 
 import type { ByTimeCell, HistDay, LedgerRow, Sample, TrendRow, View } from '../types'
 import { LISTW, SPAN, UNITS_PER_USD, WHY_HIGH, WHY_MIN, cap, causesOf, current, derive, dollarTxt, dur, esc, fmt, herePer1, herePts, keyOf, median, pctTxt, quant, usd } from './numbers.js'
-import { AMBER, AMBER_INK, FONT, PART_COLS, PART_OTHER, CARD, DIM, DOWN, EMPTY, GRID, HIST, HOVER_CSS, INK, ME, MODEL_COL, RED, SEVEN, STARTUP, TILE, TOOLRES, UP, duoOf, hexOk, mixV, paint, pair, palette, rgb, shiftEnd, shiftStart, tipOk } from './look.js'
+import { AMBER, AMBER_INK, FONT, PART_COLS, PART_OTHER, CARD, DIM, DOWN, EMPTY, GRID, HIST, HOVER_CSS, INK, ME, MODEL_COL, NEW, RED, SEVEN, STARTUP, TILE, TOOLRES, UP, duoOf, hexOk, mixV, paint, pair, palette, rgb, shiftEnd, shiftStart, tipOk } from './look.js'
 import type { Ok } from './look.js'
 
 // ---------------------------------------------------------------------------
@@ -581,7 +581,7 @@ export const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last
     const curS = (byWin.get(w5.resetsAt) ?? []).filter(s => { const m = (s.at - startOf(w5.resetsAt!)) / 60; return m >= 0 && m <= nowMin }).sort((a, b) => a.at - b.at)
     const cur = curS.map(s => [(s.at - startOf(w5.resetsAt!)) / 60, s.pct] as [number, number])
     const pts: [number, number][] = [[0, 0], ...cur, [nowMin, pctNow]]
-    // in model colours when the readings say which model moved the meter (else one violet line)
+    // in model colours when the readings say which model moved the meter (else one line in the accent)
     const mx5 = modelsOf(curS, w5.tokens.models), ks5 = mx5?.ks ?? null
     out += mx5 ? modelSteps(pts, mx5, sx, sy, base) : oneColour('pl', ME, stepPath(pts, sx, sy))
     const kAt5 = modelAt(ks5, pts)
@@ -755,8 +755,10 @@ export const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last
   let pace7: Chart | null = null
   if (w7?.resetsAt) {
     const H = 124 + AXIS2, x0 = 34, top = 8, base = H - 16 - AXIS2, DAY = 86400
-    // 7D is one colour everywhere (SEVEN), here and behind the 5H windows
-    const C7 = SEVEN
+    // 7D pace takes the look's accent, like 5H pace (dev, 2026-12-09; was
+    // SEVEN grey).  SEVEN stays the "7D" line behind the 5H windows climbs,
+    // where a legend names it, so it is the same in every look.
+    const C7 = ME
     const sx = (dd: number) => x0 + (dd / 7) * (HW - x0 - 4), sy = (p: number) => base - (Math.min(100, p) / 100) * (base - top)
     const byWin = byWindow('seven_day')
     const startOf = (ra: string) => Date.parse(ra) / 1000 - SPAN.seven_day
@@ -798,7 +800,7 @@ export const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last
     const curS7 = ss7.filter(s => { const dd = (s.at - st) / DAY; return dd >= 0 && dd <= nowD }).sort((a, b) => a.at - b.at)
     const cur = curS7.map(s => [(s.at - st) / DAY, s.pct] as [number, number])
     const pts7: [number, number][] = [[0, 0], ...cur, [nowD, pctNow]]
-    // in model colours like 5H pace; the projection and dot stay blue
+    // in model colours like 5H pace; otherwise, and the dot, in the accent
     const mx7 = modelsOf(curS7, w7.tokens.models), ks7 = mx7?.ks ?? null
     out += mx7 ? modelSteps(pts7, mx7, sx, sy, base) : oneColour('p7', C7, stepPath(pts7, sx, sy))
     const kAt7 = modelAt(ks7, pts7)
@@ -910,7 +912,7 @@ export const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last
       // window's full figures, or a finished one's "u" (0.7.16: scan.py sends
       // finished readings slimmed, with each family's work in thousands of
       // units).  A window whose readings have neither (before 0.7.1, over 91
-      // days old, or readings gone) stays violet.
+      // days old, or readings gone) stays the climb colour.
       const mixOf = (w: W5): Mix | null => {
         if (!w.ss.length) return null
         const cum = w.ss.every(s => s.models) ? (s: Sample) => unitsOf(s.models!) : w.ss.every(s => s.u) ? (s: Sample) => s.u! : null
@@ -953,7 +955,7 @@ export const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last
         const lm = v.limitMix?.[w.ra]
         return lm ? Object.entries(lm).map(([m, p]) => [m.toLowerCase(), p] as [string, number]).sort((a, b) => b[1] - a[1]) : []
       }
-      const leadCol = (w: W5) => { const k = sharesOf(w)[0]?.[0]; return k ? modelCol(k) : ME }
+      const leadCol = (w: W5) => { const k = sharesOf(w)[0]?.[0]; return k ? modelCol(k) : NEW }
       const tipShares = (w: W5): TipLine[] => {
         const sh = sharesOf(w)
         if (!sh.length) return w.models.length ? [w.models.join(' + ')] : []
@@ -967,7 +969,7 @@ export const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last
         `<stop offset="${off(syV(med))}" stop-color="${DOWN}" stop-opacity="0.1"/><stop offset="${off(syV(med * (1 - SAT)))}" stop-color="${DOWN}" stop-opacity="${a}"/></linearGradient>`
       let out = `<defs><pattern id="wIdle" width="4" height="4" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="4" stroke="${GRID}" stroke-width="1.5"/></pattern>` +
         `<pattern id="wNone" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="6" stroke="${HIST}" stroke-width="1" stroke-opacity="0.6"/></pattern>` +
-        `<linearGradient id="wClimb" x1="0" x2="0" y1="1" y2="0"><stop offset="0" stop-color="${ME}" stop-opacity="0.2"/><stop offset="1" stop-color="${ME}" stop-opacity="1"/></linearGradient>` +
+        `<linearGradient id="wClimb" x1="0" x2="0" y1="1" y2="0"><stop offset="0" stop-color="${NEW}" stop-opacity="0.2"/><stop offset="1" stop-color="${NEW}" stop-opacity="1"/></linearGradient>` +
         (med ? wave('wFill', 0.8) + wave('wLine', 1) : '') + `</defs>`
       // lanes: grid and labels
       out += pctGrid(x0, syP)
@@ -1051,8 +1053,8 @@ export const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last
             if (endT < t1) out += `<line x1="${sx(endT)}" x2="${sx(endT)}" y1="${syP(ptsW[ptsW.length - 1]![1])}" y2="${syP(0)}" stroke="${modelCol(lastModel(mx.ks))}" stroke-width="1.5"/>`
             mx.ks.forEach(k => seen.add(k))
           } else {
-            out += `<path d="${d} V${syP(0)} Z" fill="url(#wClimb)" fill-opacity="${climbOp(w.peak)}"/><path d="${d}${endT < t1 ? ` V${syP(0)}` : ''}" fill="none" stroke="${ME}" stroke-width="1.5" stroke-linejoin="round"/>`
-            seen.add('violet')
+            out += `<path d="${d} V${syP(0)} Z" fill="url(#wClimb)" fill-opacity="${climbOp(w.peak)}"/><path d="${d}${endT < t1 ? ` V${syP(0)}` : ''}" fill="none" stroke="${NEW}" stroke-width="1.5" stroke-linejoin="round"/>`
+            seen.add('climb')
           }
           const cx = sx((a + endT) / 2)
           if (w.per1 > 0 && med) { pts.push([cx, syV(w.per1), w.sure]); dots += dot(cx, w.per1, w.sure) }
@@ -1101,7 +1103,7 @@ export const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last
                 : `<rect x="${bx}" y="${y + 1}" width="${bw}" height="${Math.max(0.5, h - 1)}" fill="${modelCol(m)}" fill-opacity="${climbOp(pk)}"/>`
               seen.add(m)
             })
-          } else { out += upBar(bx, syP(pk), bw, hAll, ME, +climbOp(pk)); seen.add('violet') }
+          } else { out += upBar(bx, syP(pk), bw, hAll, NEW, +climbOp(pk)); seen.add('climb') }
           const vals = ws.filter(w => w.per1 > 0).map(w => w.per1)
           if (vals.length && med) {
             const m = median(vals), cx = x + cw / 2, sure = ws.some(w => w.sure && w.per1 > 0)
@@ -1158,9 +1160,9 @@ export const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last
       windows = {
         svg: svgDoc(H, out), alt: `${inR.length} 5H windows over ${range} days${hot ? `, ${hot} reached 90%` : ''}${med ? `, usual ${fmt(med)} work units per 1%` : ''}`,
         right, rightBad: right.startsWith('Down'),
-        legend: [...[...LEGEND_ORDER, ...[...seen].filter(k => k !== 'else' && k !== 'violet' && !LEGEND_ORDER.includes(k))].filter(k => seen.has(k)).map(k => ({ name: nameOf(k), col: modelCol(k) })),
+        legend: [...[...LEGEND_ORDER, ...[...seen].filter(k => k !== 'else' && k !== 'climb' && !LEGEND_ORDER.includes(k))].filter(k => seen.has(k)).map(k => ({ name: nameOf(k), col: modelCol(k) })),
           ...(seen.has('else') ? [{ name: nameOf('else'), col: modelCol('else') }] : []),
-          ...(seen.has('violet') ? [{ name: range === 7 ? 'Window climb' : 'Highest climb that day', col: ME }] : []), ...(p7.length ? [{ name: '7D', col: SEVEN }] : []),
+          ...(seen.has('climb') ? [{ name: range === 7 ? 'Window climb' : 'Highest climb that day', col: NEW }] : []), ...(p7.length ? [{ name: '7D', col: SEVEN }] : []),
           { name: 'Bigger limit', col: UP, glyph: '●' }, { name: 'Smaller limit', col: DOWN, glyph: '●' }, { name: 'Under 15% used', col: DIM, glyph: '○' },
           ...(range === 7 ? [] : [{ name: 'Range that day', col: DIM, glyph: '│' }]),
           ...(med ? [{ name: `Usual ${fmt(med)}`, col: DIM, glyph: '┄' }, { name: 'Normal ±10%', col: mixV(CARD, HIST, 0.5) }] : []),
@@ -1359,7 +1361,7 @@ export const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last
     const max = niceMax(val(Math.max(...totals, 0)) * 1.05)
     const sy = (x: number) => (x / max) * (base - top)
     const sx = (HW - x0) / keys.length, gap = sx > 6 ? 2 : 1, bw = Math.max(1, sx - gap)
-    let out = `<defs>${gradDef('rn', ME, true)}</defs>` + [0, max / 2, max].map(t => gridLine(x0, base - sy(t), tick(t))).join(''), hv = ''
+    let out = `<defs>${gradDef('rn', NEW, true)}</defs>` + [0, max / 2, max].map(t => gridLine(x0, base - sy(t), tick(t))).join(''), hv = ''
     for (const [a, z] of hoverSpans(keys.length)) {
       const cx = x0 + ((a + z + 1) / 2) * sx
       const name = spanName(a, z)
@@ -1381,7 +1383,7 @@ export const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last
     if (T > 0) {
       reread = {
         svg: svgDoc(H, out), alt: `${Math.round((R / T) * 100)}% of work re-reading the conversation over ${range} days`, right: `${Math.round((R / T) * 100)}% of work`,
-        legend: [{ name: 'Re-reading the conversation', col: HIST }, { name: 'New work', col: ME }],
+        legend: [{ name: 'Re-reading the conversation', col: HIST }, { name: 'New work', col: NEW }],
       }
     }
   }
