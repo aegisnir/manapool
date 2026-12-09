@@ -893,7 +893,8 @@ for (const surface of ['desktop', 'terminal'] as const) {
     // colour, the same in every theme (as the History pane's), so it is left out.
     const texts = ((await ui.findAll({ type: 'Text' } as any)) as any[]).filter(t => !String(t.text).startsWith('■')).map(t => t.props?.color).filter(Boolean)
     // the terminal's turn strip keeps the Dark violet and grey (a Text can't follow the mode)
-    const hex = texts.filter((c: string) => c.startsWith('#') && !(surface === 'terminal' && /^#(a38df8|736969)$/.test(c)))
+    // and the cache's active blue (CACHE_BLUE): the terminal has no theme key for it
+    const hex = texts.filter((c: string) => c.startsWith('#') && !(surface === 'terminal' && /^#(a38df8|736969|79b4fe)$/.test(c)))
     expect(hex).toEqual([])
     expect(texts).toContain('error') // 88% of 5H: three steps, the top one
     await ui.unmount()
@@ -2162,3 +2163,32 @@ test('desktop Full: Last turn drops its last parts when narrow, keeps them when 
   expect(w).not.toMatch(/hand-off/)
   await ui.unmount()
 })
+
+// The prompt cache: blue while active (the Blue pill level's blue, a step
+// deeper in Light), orange once expired.  Mini and Full match.
+const cacheView = (agoS: number) => viewOf(12, 30, { session: { ...SESSION, compactionsAll: 0, turns: [TURN], turnCount: 1, lastSeen: NOW / 1000 - agoS } })
+for (const size of ['mini', 'full'] as const) {
+  test(`desktop ${size}: an active cache is blue in Dark and Light`, async ($, on) => {
+    seed(on, cacheView(60), size)
+    const ui = await $.ui.mount(bandAt('desktop', 113))
+    const svg = ((await ui.findAll({ type: 'Svg' } as any)) as any[]).map(x => String(x.props?.source ?? '')).find(s => s.includes('class="c"'))
+    expect(svg).toBeDefined()
+    expect(svg).toContain('.c{fill:#79b4fe}')
+    expect(svg).toMatch(/prefers-color-scheme:light\)\{\.c\{fill:#2f6fd6\}/)
+    await ui.unmount()
+  })
+  test(`desktop ${size}: an expired cache is orange`, async ($, on) => {
+    seed(on, cacheView(7200), size)
+    const ui = await $.ui.mount(bandAt('desktop', 113))
+    const t = ((await ui.findAll({ type: 'Text' } as any)) as any[]).find(x => /^(Expired|Cold|Model changed)$/.test(String(x.text)))
+    expect(t?.props?.color).toBe('warning')
+    await ui.unmount()
+  })
+  test(`terminal ${size}: an active cache is blue`, async ($, on) => {
+    seed(on, cacheView(60), size)
+    const ui = await $.ui.mount(bandAt('terminal', 113))
+    const t = ((await ui.findAll({ type: 'Text' } as any)) as any[]).find(x => /^(Active|\d+m|<1m)$/.test(String(x.text)))
+    expect(t?.props?.color).toBe('#79b4fe')
+    await ui.unmount()
+  })
+}

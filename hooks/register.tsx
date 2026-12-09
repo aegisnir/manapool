@@ -4,7 +4,7 @@ import type { Register } from 'claude-code'
 import type { Check, Drill, LedgerRow, Money, Sample, Sess, SessRow, Session, View, Win } from '../types'
 import { CMD, KEEP_SESSION_MS, MAX_LEDGER, MAX_SESSIONS, NO_TOKENS, SPAN, TTL_MS, UNITS_PER_USD, WALL_MS, cap, clock, derive, dollarTxt, dur, esc, fmt, historyReply, median, pctTxt, priceGap, sinceReset, summaryText } from './numbers.js'
 import type { Pill } from './numbers.js'
-import { DEFAULT_LOOK, HIST, INK, LOOKS, LOOK_NAMES, LVL, LVL_KEY, ME, MODEL_COL, SEP, SPIN_SVG, SURFACE, SWITCH_ON, darkOf, switchSvg, hexOk, lookFromScene, lookOf, mix, palette, setLook, shiftEnd, shiftStart, swatchSvg, tipOk, toLook, toneKey } from './look.js'
+import { CACHE_BLUE, DEFAULT_LOOK, HIST, INK, LOOKS, LOOK_NAMES, LVL, LVL_KEY, ME, MODEL_COL, SEP, SPIN_SVG, SURFACE, SWITCH_ON, darkOf, switchSvg, hexOk, lookFromScene, lookOf, mix, palette, setLook, shiftEnd, shiftStart, swatchSvg, tipOk, toLook, toneKey } from './look.js'
 import type { LookName } from './look.js'
 import { historyView, keyOfDay } from './history.js'
 import type { Chart, HistRange } from './history.js'
@@ -1244,6 +1244,22 @@ export const register: Register = on => {
       return <Text key={uid} color={key} weight="bold">[{p.label}]</Text>
     }
 
+    // The prompt cache's words: blue while it is active, orange ('warning')
+    // once it has expired or the model changed (the next message pays to
+    // re-cache).  Red stays for real trouble.  A Text colour can't follow
+    // Light and Dark, and a theme key can be themed another colour, so the
+    // desktop draws the blue words as a small SVG whose colour follows the
+    // mode; the terminal gets the Dark blue as hex.
+    const cacheWord = (t: string, k: string, warm: boolean) => {
+      if (!warm) return <Text key={k} size="footnote" tabular color="warning">{t}</Text>
+      if (!Svg) return <Text key={k} size="footnote" tabular color={CACHE_BLUE[0]}>{t}</Text>
+      const W = Math.ceil(t.length * 6.6) + 1, H = 16
+      const src = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}">` +
+        `<style>.c{fill:${CACHE_BLUE[0]}}@media (prefers-color-scheme:light){.c{fill:${CACHE_BLUE[1]}}}</style>` +
+        `<text class="c" x="0" y="12" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif" font-size="12" font-variant-numeric="tabular-nums">${esc(t)}</text></svg>`
+      return <Svg key={k} source={src} alt={t} width={W} height={H} />
+    }
+
     // MINI: one line.  Bars, the 5H runway when it runs out, the last turn, the worst pill.
     if (m === 'mini') {
       // One scale for the whole line: every label and value is footnote size
@@ -1378,7 +1394,7 @@ export const register: Register = on => {
         d.idle !== null && fit.cache ? (
           <Box key="cache" marginLeft={ml} flexShrink={0} alignItems="center">
             <Text {...lab} wrap="truncate">Cache </Text>
-            <Text {...ft} color={d.warm ? 'warning' : 'suggestion'}>{cacheTxt}</Text>
+            {cacheWord(cacheTxt, 'cacheMini', d.warm)}
           </Box>
         ) : null,
       ]
@@ -1662,24 +1678,23 @@ export const register: Register = on => {
           <Box flexShrink={0} marginLeft={1}>{pill(d.detail, 'detail', false, 16, 0, true)}</Box>
         </Box>
 
-        {/* Prompt cache clock and what its expiry costs. */}
-        <Box>
-          {Lab('Cache')}
-          <Text wrap="truncate">
-            <Text size="footnote" color={d.idle === null ? 'subtle' : d.warm ? 'warning' : 'suggestion'}>{d.idle === null ? 'No reply yet' : d.warm ? 'Active' : d.otherModel ? 'Model changed' : 'Expired'}</Text>
-            <Text {...lab}>
-              {(() => {
-                // The status word, then its clauses, dropped from the end to fit.
-                const status = d.idle === null ? 'No reply yet' : d.warm ? 'Active' : d.otherModel ? 'Model changed' : 'Expired'
-                const rest = d.idle === null ? [] : d.warm
-                  ? [` · expires in ${dur(d.ttl - d.idle)}`, ` · after that, ${d.reloadU === null ? 're-cache unpriced' : `next message costs +${P(d.reloadU)} to re-cache`}`]
-                  : [` · next message ${d.reloadU === null ? `re-caches ${fmt(d.ctxTok)} (unpriced)` : `costs +${P(d.reloadU)} to re-cache ${fmt(d.ctxTok)}`}`, ` · a new session caches ${fmt(d.base + d.ho.extra)}`]
-                const parts = [status, ...rest]
-                return parts.slice(1, fitParts(parts, rowRoom())).join('')
-              })()}
-            </Text>
-          </Text>
-        </Box>
+        {/* Prompt cache clock and what its expiry costs: the status word
+            (blue while active, orange once expired), then its clauses,
+            dropped from the end to fit. */}
+        {(() => {
+          const status = d.idle === null ? 'No reply yet' : d.warm ? 'Active' : d.otherModel ? 'Model changed' : 'Expired'
+          const rest = d.idle === null ? [] : d.warm
+            ? [` · expires in ${dur(d.ttl - d.idle)}`, ` · after that, ${d.reloadU === null ? 're-cache unpriced' : `next message costs +${P(d.reloadU)} to re-cache`}`]
+            : [` · next message ${d.reloadU === null ? `re-caches ${fmt(d.ctxTok)} (unpriced)` : `costs +${P(d.reloadU)} to re-cache ${fmt(d.ctxTok)}`}`, ` · a new session caches ${fmt(d.base + d.ho.extra)}`]
+          const parts = [status, ...rest]
+          return (
+            <Box alignItems="center">
+              {Lab('Cache')}
+              {d.idle === null ? <Text size="footnote" color="subtle">{status}</Text> : cacheWord(status, 'cacheFull', d.warm)}
+              <Box flexShrink={1} minWidth={0}><Text {...lab} wrap="truncate">{parts.slice(1, fitParts(parts, rowRoom())).join('')}</Text></Box>
+            </Box>
+          )
+        })()}
 
         {/* Limit check: how much work 1% of 5H buys now against your usual. */}
         {/* Elsewhere shows whenever above 0: here, after the comparison, or
