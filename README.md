@@ -65,7 +65,7 @@ A **History** pane (the ⊞ button on the band, ▤ in a terminal, or `/manapool
 | Daily | Work per day, stacked by model, in % of 7D.  Hatched on top: elsewhere. |
 | 5H pace | This window against your usual windows, coloured by model, with a projection to 100%. |
 | 7D pace | This week against an even pace to 100% at reset and against last week (your usual weeks, once there are 3), with a projection.  Until 4 weeks are measured, past weeks are estimated from your history, marked `~`. |
-| 5H windows | Every 5-hour window on a timeline: how far it climbed, and below it how big the limit was.  Green above usual, red below.  A run of red is a shrinking limit.  Size is measured as work per 1%, so windows that never reached 100% still count.  The right scale shows it as dollars at Opus API prices. |
+| 5H windows | Every 5-hour window on a timeline: how far it climbed, and below it how big the limit was.  Green above usual, red below.  A run of red means less work on this computer bought each 1% (a smaller limit, or use elsewhere this computer can't see).  Size is measured as work per 1%, so windows that never reached 100% still count.  The right scale shows it as dollars at Opus API prices. |
 | Limit by time | How big the limit is by weekday and 4-hour block.  Shows whether it's bigger at night or on weekends.  A slot needs 3+ days of data before it's coloured in. |
 
 **Activity**

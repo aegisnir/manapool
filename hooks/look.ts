@@ -50,7 +50,10 @@ export const SURFACE = '#262626'
 // Words outside the SVGs use the app theme's own colours (theme keys, 0.9.0),
 // so they follow Light and Dark and any theme; these hex values stay for
 // marks inside the SVGs and for the terminal.
-export const RED = '#f8707a'
+// Status colours (0.11.0) are Runenir's design-system status tokens as they
+// stand: success, info, warning, and status-error, its one red, for every red
+// mark.  Red words use danger-text (#fe5166), the same hue lightened.
+export const RED = '#fc094c'
 // Inside an SVG every colour that changes with the mode (or the look) is a
 // CSS variable, defined once per SVG by PALETTE_CSS (below) with a Light
 // override.  Probe v2 (2026-12-02) showed `fill="var(--x)"` and
@@ -108,15 +111,19 @@ export const switchSvg = (on: boolean, fill: string, from?: boolean) => {
 // Runenir's badge rule: the level sits in the pill's tint and edge, and the
 // words are main text (APCA Lc 87 to 89 in Dark, 78 to 82 in Light, where
 // coloured words were 43 to 66).
-export const LVL = ['#35d399', '#79b4fe', '#fbbf25', '#f8707a']
+// Runenir status: success, info, warning, error.  Colour-blind separation of
+// every pair dE 10.6 or more (protan, green to amber), normal vision 21+.
+// Light (0.11.0): Runenir has no light values, so the same hues are a step
+// darker until a status circle reads on a white band (APCA Lc 47 to 64, was
+// 26 to 36 for green and amber); each circle's mark keeps APCA Lc 49+.
+// The red needs no change: Lc 64 on white.  [Dark, Light]
+const LVL_DUO: [string, string][] = [['#35d399', '#00b17c'], ['#60a5fa', '#5a9ff3'], ['#fbbf25', '#ce9a06'], [RED, RED]]
+export const LVL = LVL_DUO.map((_, i) => `var(--lv${i})`)
+// The prompt cache while active, as words: [Dark, Light] (0.11.0).
+export const CACHE_GREEN: [string, string] = [LVL_DUO[0]![0], '#067a55']
 // The same levels for words outside an SVG (the terminal's pill brackets):
 // the app theme's colours, so they follow Light and Dark.
 export const LVL_KEY = ['success', 'suggestion', 'warning', 'error'] as const
-// The prompt cache while it is active: the Blue pill level's blue, a step
-// deeper in Light so it reads as words (APCA Lc 57 on the Dark band, 73 on
-// white).  Not the 'suggestion' theme key: Claude Code's themes draw that
-// lavender, which read as violet.  [Dark, Light]
-export const CACHE_BLUE: [string, string] = [LVL[1]!, '#2f6fd6']
 // A percent's colour as words: three steps of the theme's own colours (0.9.0).
 // The bar beside it keeps the smooth red-to-green tone (tone(), above).
 export const toneKey = (consumed: number) => (consumed >= 85 ? 'error' : consumed >= 60 ? 'warning' : 'success')
@@ -139,9 +146,10 @@ export const GRID = 'var(--grid)'
 export const INK = 'var(--ink)'
 export const EMPTY = 'var(--empty)' // a heatmap cell with no work, one step above the card
 // Bigger and smaller limit in the History pane (0.7.8): Runenir's success green
-// and red text colour.  Colour-blind separation dE 9.1 (deutan), above the 8
-// floor.  The same in both modes (checked on the light cards too).
-export const UP = '#35d399', DOWN = '#fe5166'
+// and its one red (0.11.0; was the red words colour).  Colour-blind
+// separation dE 13.8 (deutan), above the 8 floor (was 9.1).  The same in both
+// modes (checked on the light cards too).
+export const UP = LVL_DUO[0]![0], DOWN = RED
 // Past the usual range in the Per turn trend (0.10.0): the band's amber pill
 // as a bar, and as text (the ▲ past the scale) a darker amber in Light.
 // The type every drawn label uses (the system's own UI font), as an SVG attribute.
@@ -272,6 +280,7 @@ export const setLook = (n: LookName) => {
   const entries: [string, [string, string]][] = [
     ...ROLE_VARS.map((k, i): [string, [string, string]] => [k, [dark[i]!, light[i]!]]),
     ['me', ME_DUO],
+    ...LVL_DUO.map((v, i): [string, [string, string]] => [`lv${i}`, v]),
     ...Object.entries(MODEL_DUO).map(([k, v]): [string, [string, string]] => [`m-${k}`, v]),
   ]
   DUO = Object.fromEntries(entries)

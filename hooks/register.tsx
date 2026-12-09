@@ -4,8 +4,8 @@ import type { Register } from 'claude-code'
 import type { Check, Drill, LedgerRow, Money, Sample, Sess, SessRow, SessWhy, Session, View, Win } from '../types'
 import { CMD, KEEP_SESSION_MS, MAX_LEDGER, MAX_SESSIONS, NO_TOKENS, SPAN, TTL_MS, UNITS_PER_USD, WALL_MS, advisorText, cap, clock, derive, dollarTxt, dur, esc, fmt, historyReply, median, pctTxt, priceGap, sinceReset, summaryText, whyView } from './numbers.js'
 import type { Pill } from './numbers.js'
-import { CACHE_BLUE, DEFAULT_LOOK, FONT, HIST, INK, LOOKS, LOOK_NAMES, LVL, LVL_KEY, ME, MODEL_COL, SEP, SPIN_SVG, STARTUP, SURFACE, SWITCH_ON, TOOLRES, darkOf, hexOk, lookFromScene, lookOf, mix, paint, palette, setLook, shiftEnd, shiftStart, swatchSvg, switchSvg, tipOk, toLook, toneKey } from './look.js'
-import type { LookName } from './look.js'
+import { CACHE_GREEN, DEFAULT_LOOK, pair, FONT, HIST, INK, LOOKS, LOOK_NAMES, LVL, LVL_KEY, ME, MODEL_COL, SEP, SPIN_SVG, STARTUP, SURFACE, SWITCH_ON, TOOLRES, darkOf, hexOk, lookFromScene, lookOf, mix, paint, palette, setLook, shiftEnd, shiftStart, swatchSvg, switchSvg, tipOk, toLook, toneKey } from './look.js'
+import type { LookName, Ok } from './look.js'
 import { historyView, keyOfDay } from './history.js'
 import type { Chart, HistRange } from './history.js'
 import { manualText } from './manual.js'
@@ -1175,26 +1175,58 @@ export const register: Register = on => {
     // SVGs draw the track as the tip colour at 24% (TRACK), see-through, so
     // it sits on the band's ground in Light and Dark alike; the terminal's
     // flat track is mixed toward SURFACE, as before.
+    // Light (0.11.0): the fill a step deeper, so it stands off the pale
+    // band.  Less so near the top of the scale, so dark words on the red end
+    // keep APCA Lc 47+ (a full step took them to 41).  from/to carry a
+    // light-dark() pair that paint() turns into a class.
     const meter = (frac: number) => {
       const f = Math.max(0, Math.min(1, frac)), tip = tipOk(f * 100)
-      return { f, tip: hexOk(tip), from: hexOk(shiftStart(tip)), to: hexOk(shiftEnd(tip)), track: mix(SURFACE, hexOk(tip), 0.24) }
+      const dl = -0.05 * Math.max(0, Math.min(1, (95 - f * 100) / 25))
+      const deep = (c: Ok): Ok => [c[0] + dl, c[1], c[2]]
+      return {
+        f, tip: hexOk(tip), track: mix(SURFACE, hexOk(tip), 0.24),
+        from: pair(hexOk(shiftStart(tip)), hexOk(deep(shiftStart(tip)))),
+        to: pair(hexOk(shiftEnd(tip)), hexOk(deep(shiftEnd(tip)))),
+        edge: pair(hexOk(tip), hexOk([tip[0] - 0.15, tip[1], tip[2]])),
+      }
     }
     const TRACK = 0.24
+    // The bars' lift (0.11.0): a 1 px edge (Runenir's badge edge) and a soft
+    // drop shadow, so the track doesn't melt into the band.  Both modes, so
+    // Light and Dark read as one set: Dark's edge is the bar's own colour at
+    // 40% and its shadow deeper (a light shadow vanishes on a dark band);
+    // Light's edge is a darker shade at 45%.  The SVG gets the same LIFT px
+    // above and below for the shadow, so the bar stays centred on its line
+    // (3 below and 1 above set it 1 px high beside its words).
+    // .en: a neutral edge for shapes of several colours (the context bar)
+    // or one solid colour (a status circle), where an edge in the shape's
+    // own colour would not show: white in Dark, black in Light, faint.
+    const LIFT_CSS = `<style>.ed{stroke-opacity:.4}.en{stroke:#fff;stroke-opacity:.14}.fs{flood-opacity:.45}` +
+      `@media (prefers-color-scheme:light){.ed{stroke-opacity:.45}.en{stroke:#000;stroke-opacity:.16}.fs{flood-opacity:.18}}</style>`
+    const shadowDef = (id: string) =>
+      `<filter id="${id}" x="-10%" y="-40%" width="120%" height="200%"><feDropShadow class="fs" dx="0" dy="1" stdDeviation="1" flood-color="#000"/></filter>`
+    const LIFT_T = 3, LIFT_B = 3
+    const lift = (uid: string, W: number, H: number, edge: string) => ({
+      css: LIFT_CSS,
+      defs: shadowDef(`${uid}sh`),
+      edge: `<rect class="ed" x="0.5" y="0.5" width="${W - 1}" height="${H - 1}" rx="${(H - 1) / 2}" fill="none" stroke="${edge}"/>`,
+    })
     // A usage bar: rounded gradient on graphical surfaces, flat blocks in a terminal.
     const bar = (frac: number, W: number, H: number, uid: string) => {
-      const { f, tip, from, to, track } = meter(frac)
+      const { f, tip, from, to, track, edge } = meter(frac)
       if (Svg) {
         const px = f <= 0 ? 0 : Math.max(H, f * W)
-        const src = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}">` +
-          `<defs><linearGradient id="${uid}" x1="0" x2="1" y1="0" y2="0"><stop offset="0" stop-color="${from}"/><stop offset="1" stop-color="${to}"/></linearGradient></defs>` +
-          `<rect width="${W}" height="${H}" rx="${H / 2}" fill="${tip}" fill-opacity="${TRACK}"/>` +
-          (px > 0 ? `<rect width="${px}" height="${H}" rx="${H / 2}" fill="url(#${uid})"/>` : '') + `</svg>`
-        return <Svg source={src} alt={`${Math.round(f * 100)}%`} width={W} height={H} />
+        const lf = lift(uid, W, H, edge), SH = H + LIFT_T + LIFT_B
+        const src = paint(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 ${-LIFT_T} ${W} ${SH}" width="${W}" height="${SH}">${lf.css}` +
+          `<defs><linearGradient id="${uid}" x1="0" x2="1" y1="0" y2="0"><stop offset="0" stop-color="${from}"/><stop offset="1" stop-color="${to}"/></linearGradient>${lf.defs}</defs>` +
+          `<g filter="url(#${uid}sh)"><rect width="${W}" height="${H}" rx="${H / 2}" fill="${tip}" fill-opacity="${TRACK}"/>` +
+          (px > 0 ? `<rect width="${px}" height="${H}" rx="${H / 2}" fill="url(#${uid})"/>` : '') + `</g>${lf.edge}</svg>`)
+        return <Svg source={src} alt={`${Math.round(f * 100)}%`} width={W} height={SH} />
       }
       const K = 20, pct = Math.round(f * 100), slices = []
       for (let i = 0; i < K; i++) {
         const width = Math.round((pct * (i + 1)) / K) - Math.round((pct * i) / K)
-        if (width > 0) slices.push(<Box key={i} width={`${width}%`} height={1} backgroundColor={mix(from, to, i / (K - 1))} />)
+        if (width > 0) slices.push(<Box key={i} width={`${width}%`} height={1} backgroundColor={mix(darkOf(from), darkOf(to), i / (K - 1))} />)
       }
       return (
         <Box width="100%" height={1}>
@@ -1207,19 +1239,20 @@ export const register: Register = on => {
     // text over the fill, light over the empty track: 5.5:1 or better in every
     // colour).  The terminal has no Svg: there it is the flat bar plus the number.
     const barIn = (frac: number, label: string, W: number, H: number, uid: string) => {
-      const { f, tip, from, to } = meter(frac)
+      const { f, tip, from, to, edge } = meter(frac)
       if (!Svg) return <Box flexShrink={0}><Box width={8}>{bar(f, W, H, uid)}</Box><Text size="footnote" tabular color={toneKey(f * 100)}> {label}</Text></Box>
       const px = f <= 0 ? 0 : Math.max(H / 2, f * W)
       const ty = Math.round(H / 2 + 4)
       const txt = (fill: string, clip: string) =>
         `<text x="${W / 2}" y="${ty}" text-anchor="middle" ${FONT} font-size="12" font-weight="500" fill="${fill}" clip-path="url(#${clip})">${esc(label)}</text>`
-      const src = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}">${palette()}` +
-        `<defs><linearGradient id="${uid}g" x1="0" x2="1" y1="0" y2="0"><stop offset="0" stop-color="${from}"/><stop offset="1" stop-color="${to}"/></linearGradient>` +
+      const lf = lift(uid, W, H, edge), SH = H + LIFT_T + LIFT_B
+      const src = paint(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 ${-LIFT_T} ${W} ${SH}" width="${W}" height="${SH}">${palette()}${lf.css}` +
+        `<defs><linearGradient id="${uid}g" x1="0" x2="1" y1="0" y2="0"><stop offset="0" stop-color="${from}"/><stop offset="1" stop-color="${to}"/></linearGradient>${lf.defs}` +
         `<clipPath id="${uid}r"><rect width="${W}" height="${H}" rx="${H / 2}"/></clipPath>` +
         `<clipPath id="${uid}f"><rect width="${px}" height="${H}"/></clipPath><clipPath id="${uid}e"><rect x="${px}" width="${Math.max(0, W - px)}" height="${H}"/></clipPath></defs>` +
-        `<g clip-path="url(#${uid}r)"><rect width="${W}" height="${H}" fill="${tip}" fill-opacity="${TRACK}"/>${px > 0 ? `<rect width="${px}" height="${H}" fill="url(#${uid}g)"/>` : ''}</g>` +
-        txt('#1d1d1d', `${uid}f`) + txt(INK, `${uid}e`) + `</svg>`
-      return <Box width={Math.ceil(W / 8.8)} flexShrink={0}><Svg source={src} alt={label} width={W} height={H} /></Box>
+        `<g filter="url(#${uid}sh)"><g clip-path="url(#${uid}r)"><rect width="${W}" height="${H}" fill="${tip}" fill-opacity="${TRACK}"/>${px > 0 ? `<rect width="${px}" height="${H}" fill="url(#${uid}g)"/>` : ''}</g></g>${lf.edge}` +
+        txt('#1d1d1d', `${uid}f`) + txt(INK, `${uid}e`) + `</svg>`)
+      return <Box width={Math.ceil(W / 8.8)} flexShrink={0}><Svg source={src} alt={label} width={W} height={SH} /></Box>
     }
 
     // The 5H ring: the meter as a 16 px donut.  Mini draws it in place of the
@@ -1233,7 +1266,9 @@ export const register: Register = on => {
     // APCA: dark ink on the start-up rose Lc 55+, white on grey and on the
     // tool-results rose Lc 69+).  A name that doesn't fit is left out; the
     // bar's alt text always carries all of them.
-    const stackBar = (vals: number[], cols_: string[], W: number, H: number, uid: string, alt: string, names: string[] = [], inks: string[] = []) => {
+    // pad: px of empty space above and below (desktop), so the bar doesn't
+    // touch the rows around it; a text row would be far too much (sep()).
+    const stackBar = (vals: number[], cols_: string[], W: number, H: number, uid: string, alt: string, names: string[] = [], inks: string[] = [], pad = 0) => {
       const tot = vals.reduce((a, b) => a + b, 0)
       if (Svg) {
         let x = 0
@@ -1251,9 +1286,12 @@ export const register: Register = on => {
           x += w_
           return r
         }).join('')
-        const src = paint(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}">${palette()}` +
-          `<defs><clipPath id="${uid}"><rect width="${W}" height="${H}" rx="${H / 2}"/></clipPath></defs><g clip-path="url(#${uid})" ${FONT}>${segs}</g></svg>`)
-        return <Svg source={src} alt={alt} width={W} height={H} />
+        const SH = H + 2 * pad
+        const src = paint(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${SH}" width="${W}" height="${SH}">${palette()}` +
+          `${LIFT_CSS}<defs><clipPath id="${uid}"><rect width="${W}" height="${H}" rx="${H / 2}"/></clipPath>${shadowDef(`${uid}sh`)}</defs>` +
+          `<g transform="translate(0 ${pad})"><g filter="url(#${uid}sh)"><g clip-path="url(#${uid})" ${FONT}>${segs}</g></g>` +
+          `<rect class="en" x="0.5" y="0.5" width="${W - 1}" height="${H - 1}" rx="${(H - 1) / 2}" fill="none"/></g></svg>`)
+        return <Svg source={src} alt={alt} width={W} height={SH} />
       }
       // Whole percents (a Box takes no fractions), rounded on the running
       // total so the segments always add up to 100.
@@ -1293,8 +1331,46 @@ export const register: Register = on => {
     // W: a fixed width (Mini's pill matches its bars); otherwise sized to the label.
     // right: the pill ends at its box's right edge (its box is rounded up to
     // whole cells, so a left-aligned pill would stop a few pixels short).
+    // A status symbol's mark, drawn in a 13 px circle, by level: 0 green
+    // check, 1 blue "i", 2 amber triangle in dark ink; 3 red cross in white
+    // (APCA Lc 70, where dark ink on Runenir's red was 37), as Apple's own
+    // red symbols carry a white mark.
+    const SYM = [
+      '<path d="M3.7 6.8 5.7 8.8 9.4 4.6" fill="none" stroke="#1d1d1d" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>',
+      '<circle cx="6.5" cy="3.9" r="1" fill="#1d1d1d"/><path d="M6.5 6v3.4" stroke="#1d1d1d" stroke-width="1.7" stroke-linecap="round"/>',
+      '<path d="M6.5 3.6 9.3 8.6H3.7Z" fill="#1d1d1d" stroke="#1d1d1d" stroke-width="0.8" stroke-linejoin="round"/>',
+      '<path d="M4.4 4.4 8.6 8.6M8.6 4.4 4.4 8.6" stroke="#fff" stroke-width="1.7" stroke-linecap="round"/>',
+    ]
+    // How wide 12 px system type draws a label, by kind of character (an SVG
+    // can't measure its own text).  The words end at the symbol's right edge,
+    // so the right edges line up with the bars; erring wide only widens the
+    // gap after the circle, never runs the words into it.  The 8% on top:
+    // measured in a browser, this table ran up to 6% short on long lowercase
+    // labels ("Good moment to switch"), which ran the words into the circle.
+    const textPx = (label: string) => {
+      let w = 0
+      for (const ch of label) w += /[ijlt.,:'·!| ]/.test(ch) ? 3.4 : /[fr]/.test(ch) ? 4.2 : /[mwMW]/.test(ch) ? 9.6 : /[A-Z]/.test(ch) ? 7.6 : 6.6
+      return Math.ceil(w * 1.08)
+    }
+    const symPx = (label: string) => textPx(label) + 18 // 13 px circle, a 5 px gap at least
     const pill = (p: Pill, uid: string, outline = false, H = 20, W = 0, right = false) => {
       const col = LVL[p.lvl] ?? LVL[0]! // a level is always 0 to 3
+      // Full's rows (0.11.0): a status symbol and the words, no box.  The
+      // boxed pill touched the bar under it and was the heaviest thing on the
+      // band.  The mark inside the circle repeats the level as a shape (check,
+      // info, triangle, cross), so it reads without colour, as Apple's own
+      // status symbols do; the words stay main text.  Mini keeps its pill,
+      // sized to match its bars.
+      if (Svg && !outline && !W) {
+        const wpx = symPx(p.label)
+        const cy = H / 2, ty = Math.round(H / 2 + 4)
+        const src = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${wpx} ${H}" width="${wpx}" height="${H}">${palette()}` +
+          `${LIFT_CSS}<defs>${shadowDef(`${uid}sh`)}</defs>` +
+          `<circle cx="6.5" cy="${cy}" r="6.5" fill="${col}" filter="url(#${uid}sh)"/><circle class="en" cx="6.5" cy="${cy}" r="6" fill="none"/>` +
+          `<g transform="translate(0 ${cy - 6.5})">${SYM[p.lvl] ?? SYM[0]}</g>` +
+          `<text x="${wpx}" y="${ty}" text-anchor="end" ${FONT} font-size="12" fill="${INK}">${esc(p.label)}</text></svg>`
+        return <Box key={uid} width={Math.ceil(wpx / 8.8)} flexShrink={0} justifyContent={right ? 'flex-end' : 'flex-start'}><Svg source={src} alt={p.label} width={wpx} height={H} /></Box>
+      }
       if (Svg) {
         const wpx = W || Math.round(p.label.length * 6.9 + 22)
         const ty = Math.round(H / 2 + 4) // text baseline, centred for 12 px type
@@ -1316,20 +1392,22 @@ export const register: Register = on => {
       return <Text key={uid} color={key} weight="bold">[{p.label}]</Text>
     }
 
-    // The prompt cache's words: blue while it is active, orange ('warning')
+    // The prompt cache's words: green while it is active, amber ('warning')
     // once it has expired or the model changed (the next message pays to
-    // re-cache).  Red stays for real trouble.  A Text colour can't follow
-    // Light and Dark, and a theme key can be themed another colour, so the
-    // desktop draws the blue words as a small SVG whose colour follows the
-    // mode; the terminal gets the Dark blue as hex.
+    // re-cache).  Status colours only (0.11.0; was blue and amber).  The
+    // theme's own green is too pale to read as words on the Light band, so
+    // the desktop draws the green word as a small SVG whose colour follows
+    // the mode: Runenir's success green in Dark (APCA Lc 63), a deeper green
+    // in Light (Lc 62 to 73 across the looks).  Amber and the terminal use
+    // theme keys, so they follow Light, Dark and the person's terminal theme.
     const cacheWord = (t: string, k: string, warm: boolean) => {
-      if (!warm) return <Text key={k} size="footnote" tabular color="warning">{t}</Text>
-      if (!Svg) return <Text key={k} size="footnote" tabular color={CACHE_BLUE[0]}>{t}</Text>
-      // Generous: an SVG clips what overflows, and "59m" lost its m at 6.6 px a character.
-      const W = Math.ceil(t.length * 7.6) + 2, H = 16
+      if (!warm || !Svg) return <Text key={k} size="footnote" tabular color={warm ? 'success' : 'warning'}>{t}</Text>
+      // Sized by textPx (0.11.0): 7.6 px a character left a gap after
+      // "Active" before the dot; textPx errs wide too, so "59m" keeps its m.
+      const W = textPx(t) + 1, H = 16
       const src = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}">` +
-        `<style>.c{fill:${CACHE_BLUE[0]}}@media (prefers-color-scheme:light){.c{fill:${CACHE_BLUE[1]}}}</style>` +
-        `<text class="c" x="0" y="12" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif" font-size="12" font-variant-numeric="tabular-nums">${esc(t)}</text></svg>`
+        `<style>.c{fill:${CACHE_GREEN[0]}}@media (prefers-color-scheme:light){.c{fill:${CACHE_GREEN[1]}}}</style>` +
+        `<text class="c" x="0" y="12" ${FONT} font-size="12" font-variant-numeric="tabular-nums">${esc(t)}</text></svg>`
       return <Svg key={k} source={src} alt={t} width={W} height={H} />
     }
 
@@ -1361,9 +1439,11 @@ export const register: Register = on => {
       // drops Cache.
       const MIN_BAR_CELLS = 6
       const lastLabel = d.lt ? `${d.amt(d.ltCost)} · ${d.ratio.toFixed(1)}x` : ''
-      // The pill at its least: its words (12 px, about 6.3 px a character) and
-      // 8 px each side.  pill() centres the words in whatever width it is given.
-      const pillMin = Math.max(cellsOf(lastLabel.length * 6.3 + 16), cellsOf(72))
+      // Last turn (0.11.0): its words with a status symbol, as on Full, when
+      // the worse of Cost and Context needs a look; the words alone when
+      // both are fine.  Was a boxed pill stretched to the bars' width.
+      const lastCalm = d.worst.lvl === 0
+      const pillMin = Svg ? cellsOf(lastCalm ? textPx(lastLabel) : symPx(lastLabel)) : 0
       const barCells = Svg ? MIN_BAR_CELLS : Math.ceil(MINI_W / 8.8)
       let pillCells = Svg ? pillMin : Math.ceil(MINI_W / 8.8)
       const ringMode = !!Svg && !!rw5?.bad
@@ -1414,7 +1494,6 @@ export const register: Register = on => {
       const inBar = (t: string) => t.length * 6.6 + 16 // px a label needs inside a bar (12 px medium type)
       let barPx = MINI_W
       if (Svg) {
-        if (fit.last && need() + cellsOf(MINI_W) - pillCells <= room) pillCells = Math.max(pillCells, cellsOf(MINI_W))
         const spare = Math.max(0, Math.floor(room - need()))
         const shareCells = barCells + (barWins.length ? Math.floor(spare / barWins.length) : 0)
         const fullCells = Math.max(barCells, ...barWins.map(w => cellsOf(inBar(barText(w)[0]!))))
@@ -1459,7 +1538,9 @@ export const register: Register = on => {
         d.lt && fit.last ? (
           <Box key="last" marginLeft={ml} flexShrink={0} alignItems="center">
             <Text {...lab} wrap="truncate">Last turn </Text>
-            {pill({ ...d.worst, label: lastLabel }, 'mini', true, 16, Svg ? pxOf(pillCells) : MINI_W)}
+            {!Svg ? pill({ ...d.worst, label: lastLabel }, 'mini', true, 16, MINI_W)
+              : lastCalm ? <Text {...ft}>{lastLabel}</Text>
+                : pill({ ...d.worst, label: lastLabel }, 'mini', false, 16)}
           </Box>
         ) : null,
         // Prompt cache clock: minutes until it expires (after that the next
@@ -1509,7 +1590,16 @@ export const register: Register = on => {
     // One text size for every row (footnote, as in Mini): labels grey, values
     // plain or coloured.  Mixed sizes made each row a different height.
     const LABW = 14 // label column, in cells
-    const Lab = (t: string) => <Box width={LABW} flexShrink={0}><Text {...lab}>{t}</Text></Box>
+    // Every labelled row is ROW_H px tall at least (0.11.0): a row grew to
+    // fit whatever it held (a 16 px symbol, the cache word, the turn strip),
+    // so rows with one sat 1 to 4 px further apart than rows of words alone.
+    // An invisible strut in the label column sets them all alike, and
+    // nothing a row holds is taller.  A row's words must also sit in a
+    // footnote-size Text all the way out: an unsized outer Text took the
+    // body line height, 2 to 4 px taller (Last turn, Limit check, Resets).
+    const ROW_H = 16
+    const STRUT = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 ${ROW_H}" width="1" height="${ROW_H}"></svg>`
+    const Lab = (t: string) => <Box width={LABW} flexShrink={0}><Text {...lab}>{t}</Text>{Svg ? <Svg source={STRUT} alt="" width={1} height={ROW_H} /> : null}</Box>
     const share = d.ses?.share1h
     const paceTxt = (w: Win, r: number) => (r <= 0 ? '' : w.kind === 'five_hour' ? `pace ~${r.toFixed(1)}%/h` : `pace ~${(r * 24).toFixed(1)}%/day`)
 
@@ -1525,7 +1615,7 @@ export const register: Register = on => {
       if (all.length === 0) return null
       const since = d.w5?.resetsAt ? Date.parse(d.w5.resetsAt) / 1000 - SPAN.five_hour : 0
       const top = Math.max(...all.map(t => t.u), 1)
-      const BW = 6, GAP = 2, HT = 16
+      const BW = 6, GAP = 2, HT = 12 // 12 + 2 px each side for the shadow = ROW_H
       const markAt = all.findIndex(t => t.t >= since)
       const hasMark = markAt > 0
       const wpx = all.length * (BW + GAP) + (hasMark ? 5 : 0)
@@ -1541,8 +1631,12 @@ export const register: Register = on => {
             (hist > 0 ? `<rect x="${x}" y="${HT - hist}" width="${BW}" height="${hist}" fill="${HIST}"/>` : '') + `</g>`
           x += BW + GAP
         })
-        const src = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${wpx} ${HT}" width="${wpx}" height="${HT}">${palette()}${body}</svg>`
-        return <Box width={Math.ceil(wpx / 8.8) + 1} flexShrink={0}><Svg source={src} alt={`${all.length} turns, newest on the right`} width={wpx} height={HT} /></Box>
+        // The bars' lift (0.11.0), as the meters: a soft shadow, with room
+        // above and below alike so the strip stays centred on its line.
+        const SH = HT + 4
+        const src = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 -2 ${wpx} ${SH}" width="${wpx}" height="${SH}">${palette()}${LIFT_CSS}` +
+          `<defs>${shadowDef('stripsh')}</defs><g filter="url(#stripsh)">${body}</g></svg>`
+        return <Box width={Math.ceil(wpx / 8.8) + 1} flexShrink={0}><Svg source={src} alt={`${all.length} turns, newest on the right`} width={wpx} height={SH} /></Box>
       }
       const BL = '▁▂▃▄▅▆▇█'
       return <Text>{all.map((t, i) => <Text key={i} color={darkOf(t.h > t.u / 2 ? HIST : ME)} dimColor={t.t < since}>{BL[Math.min(7, Math.floor((t.u / top) * 7.99))]}</Text>)}<Text> </Text></Text>
@@ -1574,6 +1668,9 @@ export const register: Register = on => {
     // each the band's full width.
     const stack = CW < 52
     const MW = stack ? CW : Math.floor((CW - 3) / 2)
+    // The second meter takes the rest (0.11.0): with an odd width, both at MW
+    // left it a cell short of every other right edge.
+    const mwOf = (wi: number) => (stack || wi === 0 ? MW : CW - MW - 3)
     // One model column in the Other models table: the columns share what the
     // label column leaves, so the table ends at the meters' right edge.
     const COLW = Math.max(10, Math.floor((CW - LABW) / Math.max(1, d.switchRows.length)))
@@ -1588,8 +1685,10 @@ export const register: Register = on => {
     }
     // A Full row's pill, in cells (pill() sizes it to its words), and the room
     // a row's words have beside the label column and that pill.
-    const pillCells = (p: Pill) => (Svg ? Math.ceil((p.label.length * 6.9 + 22) / 8.8) : p.label.length + 2)
-    const rowRoom = (p?: Pill | null) => CW - LABW - (p ? pillCells(p) + 1 : 0)
+    // A fine verdict takes no room: the Full band leaves it off (0.11.0).
+    const showPill = (p?: Pill | null) => (p && !p.fine ? p : null)
+    const pillCells = (p: Pill) => (Svg ? Math.ceil(symPx(p.label) / 8.8) : p.label.length + 2)
+    const rowRoom = (p?: Pill | null) => CW - LABW - (showPill(p) ? pillCells(p!) + 1 : 0)
     // Turns: the strip and the legend keep their size; the words drop their
     // last parts to fit beside them.
     const turnsWords = (() => {
@@ -1644,7 +1743,7 @@ export const register: Register = on => {
         {v.money ? (
           <Box marginTop="sm">
             {Lab('Session')}
-            <Text wrap="truncate">
+            <Text size="footnote" wrap="truncate">
               <Text size="footnote" weight="medium" tabular>{sesTxt}</Text>
               {v.money.today !== undefined ? <Text {...lab}> · today ~{dollarTxt(v.money.today)} (all sessions)</Text> : null}
               {priceGap(v.money) ? <Text size="footnote" color="warning"> · {priceGap(v.money)}</Text> : null}
@@ -1656,7 +1755,8 @@ export const register: Register = on => {
           {wins.map((w, wi) => {
             const rw = d.runway(w)
             const est = d.est(w)
-            // The line above the bar must fit MW cells on one line.  Drop the
+            const mw = mwOf(wi)
+            // The line above the bar must fit mw cells on one line.  Drop the
             // pace first, then shorten "resets in" (or, when it would run
             // out, drop the reset time and keep "runs out in").
             const resetTxt = w.resetsAt ? dur(Date.parse(w.resetsAt) - now) : '?'
@@ -1665,14 +1765,14 @@ export const register: Register = on => {
             const rightOpts = rw.bad
               ? [`${rw.text} · resets in ${resetTxt}`, `${rw.text} · resets ${resetTxt}`, rw.text]
               : [`resets in ${resetTxt}`, `resets ${resetTxt}`]
-            const showPace = !!paceS && leftW + tw(paceS) + 1 + tw(rightOpts[0]!) <= MW
-            const rightTxt = rightOpts.find(t => leftW + 1 + tw(t) <= MW) ?? rightOpts[rightOpts.length - 1]
+            const showPace = !!paceS && leftW + tw(paceS) + 1 + tw(rightOpts[0]!) <= mw
+            const rightTxt = rightOpts.find(t => leftW + 1 + tw(t) <= mw) ?? rightOpts[rightOpts.length - 1]
             // Desktop and phone: the whole line sits inside the bar (as in Mini),
             // which saves a row.  It shortens to fit: pace goes first, then
             // "resets in" becomes "resets", then the reset time goes.
             if (Svg) {
               const tagW = tw(`${tag(w)} `) + 1
-              const Wpx = Math.round((MW - tagW) * 8.8)
+              const Wpx = Math.round((mw - tagW) * 8.8)
               const fits = (t: string) => t.length * 6.6 + 16 <= Wpx // 12 px medium type
               const pct = `${est === w.pct ? '' : '~'}${est.toFixed(2)}%`
               const opts = rw.bad
@@ -1680,14 +1780,14 @@ export const register: Register = on => {
                 : [`${pct}${paceS} · resets in ${resetTxt}`, `${pct} · resets in ${resetTxt}`, `${pct} · resets ${resetTxt}`, pct]
               const label = opts.find(fits) ?? opts[opts.length - 1]!
               return (
-                <Box key={w.kind} flexShrink={0} width={MW} marginRight={wi === 0 && !stack ? 3 : 0} alignItems="center">
+                <Box key={w.kind} flexShrink={0} width={mw} marginRight={wi === 0 && !stack ? 3 : 0} alignItems="center">
                   <Box width={tagW} flexShrink={0}><Text {...lab}>{tag(w)}</Text></Box>
                   {barIn(est / 100, label, Wpx, 18, `g${w.kind}`)}
                 </Box>
               )
             }
             return (
-              <Box key={w.kind} flexDirection="column" flexShrink={0} width={MW} marginRight={wi === 0 && !stack ? 3 : 0}>
+              <Box key={w.kind} flexDirection="column" flexShrink={0} width={mw} marginRight={wi === 0 && !stack ? 3 : 0}>
                 {/* One line above the bar: percent and pace; reset time on the right.
                     Only when it would run out first does the right side turn red
                     and say so (pace is dropped then, to make room). */}
@@ -1706,7 +1806,7 @@ export const register: Register = on => {
                       : <Text {...lab} wrap="truncate">{rightTxt}</Text>}
                   </Box>
                 </Box>
-                {bar(est / 100, Math.round(MW * 8.8), 12, `g${w.kind}`)}
+                {bar(est / 100, Math.round(mw * 8.8), 12, `g${w.kind}`)}
               </Box>
             )
           })}
@@ -1726,7 +1826,7 @@ export const register: Register = on => {
               ]
               const n = fitParts(ltParts, rowRoom(d.cost))
               return (
-                <Text wrap="truncate">
+                <Text size="footnote" wrap="truncate">
                   <Text size="footnote" tabular>{d.amt(d.ltCost)}</Text>
                   {/* Next turn: what the next turn here should cost (last 3 turns). */}
                   <Text {...lab}>{v.money ? '' : ' of 5H'}{n > 1 ? ltParts[1] : ''}{n > 2 ? ` · new session ~${P(d.lt!.f)} (` : ''}</Text>
@@ -1736,7 +1836,7 @@ export const register: Register = on => {
               )
             })() : <Text {...lab}>no finished turn yet</Text>}
           </Box>
-          <Box flexShrink={0} marginLeft={1}>{pill(d.cost, 'cost', false, 16, 0, true)}</Box>
+          {showPill(d.cost) ? <Box flexShrink={0} marginLeft={1}>{pill(d.cost, 'cost', false, 16, 0, true)}</Box> : null}
         </Box>
 
         {/* Turns: the strip, then this session's turns and its share of 5H since the window began. */}
@@ -1759,7 +1859,7 @@ export const register: Register = on => {
               return parts.slice(0, fitParts(parts, rowRoom(d.detail))).join('')
             })()}</Text>
           </Box>
-          <Box flexShrink={0} marginLeft={1}>{pill(d.detail, 'detail', false, 16, 0, true)}</Box>
+          {showPill(d.detail) ? <Box flexShrink={0} marginLeft={1}>{pill(d.detail, 'detail', false, 16, 0, true)}</Box> : null}
         </Box>
         {/* Under it, what fills the context (0.10.0): the start-up load sent
             before any work, the conversation, and tool results. */}
@@ -1771,7 +1871,7 @@ export const register: Register = on => {
               {stackBar(wv.split, [STARTUP, HIST, TOOLRES], Math.round((CW - LABW) * 8.8), 16, 'ctxsplit',
                 `Start-up ${fmt(wv.split[0])}, conversation ${fmt(wv.split[1])}, tool results ${fmt(wv.split[2])}`,
                 [`Start-up ${fmt(wv.split[0])}`, `Conversation ${fmt(wv.split[1])}`, `Tools ${fmt(wv.split[2])}`],
-                ['#1d1d1d', '#fff', '#fff'])}
+                ['#1d1d1d', '#fff', '#fff'], 3)}
             </Box>
           </Box>
         ) : null}
@@ -1784,7 +1884,7 @@ export const register: Register = on => {
               {Lab('Per turn')}
               <Text {...lab} wrap="truncate">{wv.text}</Text>
             </Box>
-            <Box flexShrink={0} marginLeft={1}>{pill(wv.pill, 'why', false, 16, 0, true)}</Box>
+            {showPill(wv.pill) ? <Box flexShrink={0} marginLeft={1}>{pill(wv.pill, 'why', false, 16, 0, true)}</Box> : null}
           </Box>
         ) : null}
 
@@ -1798,7 +1898,7 @@ export const register: Register = on => {
         ) : null}
 
         {/* Prompt cache clock and what its expiry costs: the status word
-            (blue while active, orange once expired), then its clauses,
+            (green while active, amber once expired), then its clauses,
             dropped from the end to fit. */}
         {(() => {
           const status = d.idle === null ? 'No reply yet' : d.warm ? 'Active' : d.otherModel ? 'Model changed' : 'Expired'
@@ -1821,10 +1921,10 @@ export const register: Register = on => {
         {showChk || (chk?.outside ?? 0) > 0 ? (
           <Box>
             {Lab('Limit check')}
-            <Text wrap="truncate">
+            <Text size="footnote" wrap="truncate">
               {!showChk ? null : chkLow
                 ? <Text size="footnote" color="error">1% of 5H buys {chkCmp}</Text>
-                : <Text><Text size="footnote">normal</Text><Text {...lab}> · 1% of 5H buys {chkCmp}</Text></Text>}
+                : <Text size="footnote"><Text size="footnote">normal</Text><Text {...lab}> · 1% of 5H buys {chkCmp}</Text></Text>}
               {(chk?.outside ?? 0) > 0 ? <Text size="footnote" color="error">{showChk ? ' · ' : ''}{chk!.outside}% elsewhere</Text> : null}
             </Text>
           </Box>
@@ -1836,7 +1936,7 @@ export const register: Register = on => {
           <Box justifyContent="space-between">
             <Box flexShrink={1} minWidth={0}>
               {Lab('Resets')}
-              <Text wrap="truncate"><Text size="footnote">{xRow.lead}</Text><Text {...lab}>{(() => {
+              <Text size="footnote" wrap="truncate"><Text size="footnote">{xRow.lead}</Text><Text {...lab}>{(() => {
                 const parts = [xRow.lead, ...xRow.rest.split(' · ').filter(Boolean).map(t => ` · ${t}`)]
                 return parts.slice(1, fitParts(parts, rowRoom(xRow.pill))).join('')
               })()}</Text></Text>
