@@ -13,6 +13,9 @@ import { applyUse, bandRow, creditsCommand, dueReminders, loadExtras, parseWhen,
 import { dataStatus } from '../hooks/manual.js'
 
 const NOW = Date.now()
+// The calendar day n days before NOW, at noon.  NOW - n * 86400e3 lands a day
+// late in the last hour before midnight when the clocks went back in between.
+const dayBack = (n: number) => { const d = new Date(NOW); return new Date(d.getFullYear(), d.getMonth(), d.getDate() - n, 12) }
 const iso = (ms: number) => new Date(ms).toISOString()
 const tok = { input: 0, output: 0, cache_write: 0, cache_read: 0, messages: 0, units: 0, listUnits: 0, models: {} }
 
@@ -262,7 +265,7 @@ const est7 = (ds: number, opts: { pct?: number; measured?: number; work?: (i: nu
   const ra7 = iso(NOW + 3 * 86400e3), pct = opts.pct ?? 20, pad = (n: number) => String(n).padStart(2, '0')
   const days: Record<string, unknown> = {}
   for (let i = 0; i <= ds; i++) {
-    const d = new Date(NOW - i * 86400e3), u = (opts.work ?? (() => 1e6))(i), h = Array(24).fill(0)
+    const d = dayBack(i), u = (opts.work ?? (() => 1e6))(i), h = Array(24).fill(0)
     h[12] = u
     const read = opts.elsewhere && i < 4 ? { e: opts.elsewhere, s: 1 } : {}
     days[`${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`] = { m: { opus: u }, p: { x: u }, h, r: 0, n: 1, ...read }
@@ -1376,7 +1379,7 @@ test('API key: detection, pairing and the switch back to the meter', async ($, o
 // ---------------- History drill-down and Hide Names ----------------
 const dayKeyOf = (ms: number) => { const d = new Date(ms); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}` }
 const TODAY = dayKeyOf(NOW)
-const YESTERDAY = dayKeyOf(NOW - 86400e3)
+const YESTERDAY = dayKeyOf(+dayBack(1))
 const R7 = iso(NOW + 3 * 86400e3)
 // A 7D reading: 100,000 list units bought 10%, so 10,000 units per 1%.  Fable
 // weighs 2x.  Today: three projects; yesterday: work, but its logs are gone.
@@ -1396,7 +1399,7 @@ const drillRows = (): any[] => [
   ['s-fab', TODAY, 'acme-internal', t0 + 60, t0 + 600, 5, 2, { fable: 5000 }, 0],
   ['s-small', TODAY, 'secret-client', t0 + 120, t0 + 125, 1, 1, { opus: 10000 }, 0],
 ]
-const sessOf = (rows: any[], range = 7) => ({ from: dayKeyOf(NOW - (range - 1) * 86400e3), to: TODAY, at: NOW, rows })
+const sessOf = (rows: any[], range = 7) => ({ from: dayKeyOf(+dayBack(range - 1)), to: TODAY, at: NOW, rows })
 const svgText = async (ui: any) => ((await ui.findAll({ type: 'Svg' })) as any[]).map(x => String(x.props?.source ?? x.source ?? '') + ' ' + String(x.props?.alt ?? '')).join('\n')
 
 test('Hide Names: Projects shows Project 1, 2 by work, never the names', async ($, on) => {
@@ -1469,7 +1472,7 @@ test('Drill-down: a day with work but no logs left says so', async ($, on) => {
 })
 
 test('Drill-down: a quiet day says No sessions', async ($, on) => {
-  const ui = await openHistory($, on, drillView(), 7, [], { drill: ['drill-1', { day: dayKeyOf(NOW - 3 * 86400e3), project: '' }], sess: ['sess-1', sessOf(drillRows())] })
+  const ui = await openHistory($, on, drillView(), 7, [], { drill: ['drill-1', { day: dayKeyOf(+dayBack(3)), project: '' }], sess: ['sess-1', sessOf(drillRows())] })
   expect(await words(ui)).toMatch(/No sessions\./)
   await ui.unmount()
 })
@@ -1532,13 +1535,13 @@ test('/manapool names hide and show set Hide Names', async ($, on) => {
 const busy90 = () => {
   const days: Record<string, unknown> = {}, rows: any[] = []
   for (let d = 0; d < 90; d++) {
-    const k = dayKeyOf(NOW - d * 86400e3), p = `proj-${d % 80}`
+    const k = dayKeyOf(+dayBack(d)), p = `proj-${d % 80}`
     days[k] = { m: { opus: 1000 - d * 10 }, p: { [p]: 1000 - d * 10 }, h: Array(24).fill(0), r: 0, n: 1 }
     rows.push([`s-${d}`, k, p, t0 - d * 86400, t0 - d * 86400 + 60, 1, 1, { opus: 1000 - d * 10 }, 0])
   }
   return { view: { ...drillView(), history: { full: true, days } }, rows }
 }
-const oldDay = dayKeyOf(NOW - 85 * 86400e3), oldMonth = oldDay.slice(0, 7)
+const oldDay = dayKeyOf(+dayBack(85)), oldMonth = oldDay.slice(0, 7)
 const options = (s: any) => (s.props?.options ?? s.options) as { value: string; label: string }[]
 const menus = async (ui: any) => Object.fromEntries(((await ui.findAll({ type: 'Select' })) as any[]).map(s => [s.props?.label ?? s.label, s]))
 for (const drill of [null, { day: oldDay, project: 'proj-79' }, { day: '', month: oldMonth, project: '' }]) {
@@ -1607,7 +1610,7 @@ test('Drill-down at 7D: no Month menu, the Day menu lists the days', async ($, o
 })
 
 test('drillList: a month keeps only its days, and adds up to them', () => {
-  const k = (d: number) => dayKeyOf(NOW - d * 86400e3)
+  const k = (d: number) => dayKeyOf(+dayBack(d))
   const keys = Array.from({ length: 90 }, (_, i) => k(89 - i))
   const rows: any[] = keys.map((day, i) => [`s${i}`, day, 'p', 0, 60, 1, 1, { opus: 100 }, 0])
   const scale = { keys, per7: 0, weight: () => 1, dayWork: {}, name: (p: string) => p }
