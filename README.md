@@ -46,7 +46,7 @@ In the desktop app, Full looks best with **Settings → Appearance → Transcrip
 |-----|-------|
 | 7D / 5H | How much of each limit is used, your pace, and when it resets.  Says **runs out in** when it would hit 100% first.  In Mini, a limit that would run out turns into a ring with its percent and **out in** beside it. |
 | Last turn | What your last message and its full reply cost (subagents included) in % of 5H, what the next turn should cost, what it would cost in a new session, and after how many turns a hand-off pays for itself. |
-| Turns | One bar per turn: grey for re-reading, violet for new work. |
+| Turns | One bar per turn: grey for re-reading, white for new work (black in Light mode). |
 | Context | How big the conversation is, how fast it grows per turn, and turns left until Claude Code summarizes it automatically (auto-compact).  A bar under it splits the context into **start-up** (what a session sends before any work: tools, system prompt, MCP servers, skills, CLAUDE.md), **conversation** and **tool results**. |
 | Per turn | This session's work per turn against your usual (the middle of your newest 30 sessions from the last 30 days), and what makes the difference: a bigger start-up and the MCP server behind it, a long context, tool results, cache misses, subagents or thinking.  Green within your usual range, amber past it, red past 9 in 10 sessions. |
 | Advisor | Only when the session used the advisor: its calls and tokens, kept out of the work count (in one account's logs it did not move the 5H meter; see the manual).  In API-key mode, its share of the session's cost. |

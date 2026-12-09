@@ -4,7 +4,7 @@ import type { Register } from 'claude-code'
 import type { Check, Drill, LedgerRow, Money, Sample, Sess, SessRow, SessWhy, Session, View, Win } from '../types'
 import { CMD, KEEP_SESSION_MS, MAX_LEDGER, MAX_SESSIONS, NO_TOKENS, SPAN, TTL_MS, UNITS_PER_USD, WALL_MS, advisorText, cap, clock, derive, dollarTxt, dur, esc, fmt, historyReply, median, pctTxt, priceGap, sinceReset, summaryText, whyView } from './numbers.js'
 import type { Pill } from './numbers.js'
-import { CACHE_GREEN, DEFAULT_LOOK, pair, FONT, HIST, INK, LOOKS, LOOK_NAMES, LVL, LVL_KEY, ME, MODEL_COL, SEP, SPIN_SVG, STARTUP, SURFACE, SWITCH_ON, TOOLRES, darkOf, hexOk, lookFromScene, lookOf, mix, paint, palette, setLook, shiftEnd, shiftStart, swatchSvg, switchSvg, tipOk, toLook, toneKey } from './look.js'
+import { CACHE_GREEN, DEFAULT_LOOK, pair, FONT, HIST, INK, LOOKS, LOOK_NAMES, LVL, LVL_KEY, ME, MODEL_COL, NEW, SEP, SPIN_SVG, STARTUP, SURFACE, SWITCH_ON, TOOLRES, darkOf, hexOk, lookFromScene, lookOf, mix, paint, palette, setLook, shiftEnd, shiftStart, swatchSvg, switchSvg, tipOk, toLook, toneKey } from './look.js'
 import type { LookName, Ok } from './look.js'
 import { historyView, keyOfDay } from './history.js'
 import type { Chart, HistRange } from './history.js'
@@ -1609,7 +1609,7 @@ export const register: Register = on => {
       ? <Svg key={k} source={swatchSvg(col)} alt="" width={11} height={13} />
       : <Text key={k} size="footnote" color={darkOf(col)}>■</Text>
     // The turn strip, one text row high: whole session, the 5H window start
-    // marked, older turns dimmed.  Grey = re-reading history, violet = new work.
+    // marked, older turns dimmed.  Grey = re-reading history, white (near-black in Light) = new work.
     const strip = () => {
       const all = d.turns.slice(-60)
       if (all.length === 0) return null
@@ -1627,7 +1627,7 @@ export const register: Register = on => {
           const hist = Math.min(tot, (t.h / top) * HT)
           const op = t.live ? 0.55 : t.t < since ? 0.4 : 1
           body += `<clipPath id="c${i}"><rect x="${x}" y="${HT - tot}" width="${BW}" height="${tot}" rx="2"/></clipPath>` +
-            `<g clip-path="url(#c${i})" opacity="${op}"><rect x="${x}" y="${HT - tot}" width="${BW}" height="${tot}" fill="${ME}"/>` +
+            `<g clip-path="url(#c${i})" opacity="${op}"><rect x="${x}" y="${HT - tot}" width="${BW}" height="${tot}" fill="${NEW}"/>` +
             (hist > 0 ? `<rect x="${x}" y="${HT - hist}" width="${BW}" height="${hist}" fill="${HIST}"/>` : '') + `</g>`
           x += BW + GAP
         })
@@ -1639,7 +1639,7 @@ export const register: Register = on => {
         return <Box width={Math.ceil(wpx / 8.8) + 1} flexShrink={0}><Svg source={src} alt={`${all.length} turns, newest on the right`} width={wpx} height={SH} /></Box>
       }
       const BL = '▁▂▃▄▅▆▇█'
-      return <Text>{all.map((t, i) => <Text key={i} color={darkOf(t.h > t.u / 2 ? HIST : ME)} dimColor={t.t < since}>{BL[Math.min(7, Math.floor((t.u / top) * 7.99))]}</Text>)}<Text> </Text></Text>
+      return <Text>{all.map((t, i) => <Text key={i} color={darkOf(t.h > t.u / 2 ? HIST : NEW)} dimColor={t.t < since}>{BL[Math.min(7, Math.floor((t.u / top) * 7.99))]}</Text>)}<Text> </Text></Text>
     }
 
     const chk = v.check
@@ -1847,7 +1847,7 @@ export const register: Register = on => {
             <Text {...lab} wrap="truncate">{turnsWords}</Text>
           </Box>
           {/* The legend keeps its size; the turn count on the left shortens instead. */}
-          <Box flexShrink={0} marginLeft={1} alignItems="center">{key(HIST, 'k1')}<Text {...lab}> re-reading  </Text>{key(ME, 'k2')}<Text {...lab}> new work</Text></Box>
+          <Box flexShrink={0} marginLeft={1} alignItems="center">{key(HIST, 'k1')}<Text {...lab}> re-reading  </Text>{key(NEW, 'k2')}<Text {...lab}> new work</Text></Box>
         </Box>
 
         {/* Context: size, % used, growth and auto-compact, with the Context pill. */}

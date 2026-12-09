@@ -979,9 +979,9 @@ test('paint turns light-dark() pairs into classes with a Light override', () => 
   expect(paint('<svg><rect fill="#fff"/></svg>')).toBe('<svg><rect fill="#fff"/></svg>')
   // a legend key holds its own two colours
   const sw = swatchSvg('var(--m-fable)')
-  expect(sw).toContain('#eac75e')
-  expect(sw).toContain('fill="#eac75e"')
-  expect(sw).toMatch(/prefers-color-scheme:light\)\{\.qfeac75eeabf31\{fill:#eabf31\}/)
+  expect(sw).toContain('#f0c45e')
+  expect(sw).toContain('fill="#f0c45e"')
+  expect(sw).toMatch(/prefers-color-scheme:light\)\{\.qff0c45ef0bc31\{fill:#f0bc31\}/)
   setLook('onyx')
 })
 
