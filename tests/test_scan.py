@@ -688,6 +688,52 @@ else:
     check("DST: the next day is covered", d["_history"]["days"].get("2026-11-02", {}).get("n"), 1)
     shutil.rmtree(home)
 
+    # 29b. The hour the clocks go back (1 AM on 1 Nov 2026 in New York) happens
+    #      twice.  h[1] holds both passes; x says how much came in the second
+    #      (200 units at the first 1:30 AM, 100 at the second).  The day before
+    #      gets no x.
+    S = lambda *a, fold=0: datetime(*a, tzinfo=ny, fold=fold).timestamp()
+    home = home_with({})
+    dd = os.path.join(home, "data")
+    write(home, "f.jsonl", [asst(S(2026, 10, 31, 12), "f0", "claude-sonnet-5-5", i=100),
+                            asst(S(2026, 11, 1, 1, 30), "f1", "claude-sonnet-5-5", i=200),
+                            asst(S(2026, 11, 1, 1, 30, fold=1), "f2", "claude-sonnet-5-5", i=100)], S(2026, 11, 1, 3))
+    env_ny = env_home(home, TZ="America/New_York")
+    d = run_ny([S(2026, 10, 30), f"--now={S(2026, 11, 1, 4)}", f"--data-dir={dd}"])
+    nov1 = d["_history"]["days"].get("2026-11-01", {})
+    check("DST: both passes of 1 AM in h[1]", (nov1.get("h") or [0, 0])[1], 300)
+    check("DST: the second pass in x", nov1.get("x"), [1, 100])
+    check("DST: no x on an ordinary day", "x" in d["_history"]["days"].get("2026-10-31", {}), False)
+    shutil.rmtree(home)
+
+    # 29c. A day kept before x existed is filled in once.  history.json holds
+    #      1 Nov with 300 units at 1 AM and no x, older than the scan reaches:
+    #      the scan says the history isn't full, the backfill adds x from the
+    #      transcript (h untouched), and the history is full again.  A stored
+    #      fall-back day whose transcripts are gone gets [hour, 0]: done.
+    home = home_with({})
+    dd = os.path.join(home, "data")
+    os.makedirs(dd)
+    h1 = [0] * 24
+    h1[1] = 300
+    stored = {"m": {"sonnet": 300}, "p": {"x": 300}, "h": h1, "r": 0, "n": 2}
+    with open(os.path.join(dd, "history.json"), "w") as f:
+        json.dump({"v": 1, "full": True, "days": {"2026-11-01": stored, "2025-11-02": dict(stored)}}, f)
+    write(home, "f.jsonl", [asst(S(2026, 11, 1, 1, 30), "f1", "claude-sonnet-5-5", i=200),
+                            asst(S(2026, 11, 1, 1, 30, fold=1), "f2", "claude-sonnet-5-5", i=100)], S(2026, 11, 1, 3))
+    env_ny = env_home(home, TZ="America/New_York")
+    later = S(2026, 11, 5, 12)
+    d = run_ny([later - 3600, f"--now={later}", f"--data-dir={dd}"])
+    check("DST repair: a stored day without x leaves the history not full", d["_history"]["full"], False)
+    run_ny(["--backfill", f"--data-dir={dd}", f"--now={later}"])
+    got = json.load(open(os.path.join(dd, "history.json")))["days"]
+    check("DST repair: x from the transcript", got["2026-11-01"].get("x"), [1, 100])
+    check("DST repair: h is left as it was", got["2026-11-01"]["h"][1], 300)
+    check("DST repair: transcripts gone, marked done", got["2025-11-02"].get("x"), [1, 0])
+    d = run_ny([later - 3600, f"--now={later}", f"--data-dir={dd}"])
+    check("DST repair: full again after the backfill", d["_history"]["full"], True)
+    shutil.rmtree(home)
+
     # ---------------- limit by time (the History pane) ----------------
     # 30. Kept ticks only (no transcripts).  Monday 9 AM ticks hold 1,000 units per
     #     1%, Saturday 9 AM ticks 2,000.  Left out: a tick crossing noon (two

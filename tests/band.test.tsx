@@ -7,7 +7,7 @@ import type { Mounted } from 'claude-code/testing'
 import { lookFromScene, lookOf, mixV, paint, setLook, swatchSvg } from '../hooks/look.js'
 import { advisorText, dur, historyReply, sinceReset } from '../hooks/numbers.js'
 import { DRILL_ROWS, drillCsv, drillList, drillWhy } from '../hooks/drill.js'
-import { historyView, keyOfDay } from '../hooks/history.js'
+import { dayHours, historyView, keyOfDay } from '../hooks/history.js'
 import { rowsFor } from '../hooks/typeahead.js'
 import { applyUse, bandRow, creditsCommand, dueReminders, loadExtras, parseWhen, resetsCommand, seenUse, useOne } from '../hooks/extras.js'
 import { dataStatus } from '../hooks/manual.js'
@@ -255,13 +255,17 @@ test('History: a Fable day shows at its weighed share of 7D', async ($, on) => {
 // So 1% of 7D holds 200,000 units (4 noons / 20) and every past week comes to
 // 35%.  ds: how many days of history; work(i): the work i days ago.
 // late: the measured weeks' first reading comes this many days in, at 15%.
-const est7 = (ds: number, opts: { pct?: number; measured?: number; work?: (i: number) => number; late?: number } = {}) => {
+// elsewhere: this week's days (read by the meter) also carry this much use
+// elsewhere each.  moved: one measured week on an older reset grid, ending
+// this many days before last week's end (the reset time moved since).
+const est7 = (ds: number, opts: { pct?: number; measured?: number; work?: (i: number) => number; late?: number; elsewhere?: number; moved?: number } = {}) => {
   const ra7 = iso(NOW + 3 * 86400e3), pct = opts.pct ?? 20, pad = (n: number) => String(n).padStart(2, '0')
   const days: Record<string, unknown> = {}
   for (let i = 0; i <= ds; i++) {
     const d = new Date(NOW - i * 86400e3), u = (opts.work ?? (() => 1e6))(i), h = Array(24).fill(0)
     h[12] = u
-    days[`${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`] = { m: { opus: u }, p: { x: u }, h, r: 0, n: 1 }
+    const read = opts.elsewhere && i < 4 ? { e: opts.elsewhere, s: 1 } : {}
+    days[`${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`] = { m: { opus: u }, p: { x: u }, h, r: 0, n: 1, ...read }
   }
   // measured past weeks: a reading an hour in, and 35% an hour before the end
   const samples: any[] = [{ at: NOW / 1000 - 1, kind: 'seven_day', pct, resetsAt: ra7 }]
@@ -269,6 +273,10 @@ const est7 = (ds: number, opts: { pct?: number; measured?: number; work?: (i: nu
     const end = (NOW + 3 * 86400e3 - k * 7 * 86400e3) / 1000, ra = iso(end * 1000)
     const first = opts.late ? { at: end - 7 * 86400 + opts.late * 86400, pct: 15 } : { at: end - 7 * 86400 + 3600, pct: 1 }
     samples.push({ ...first, kind: 'seven_day', resetsAt: ra }, { at: end - 3600, kind: 'seven_day', pct: 35, resetsAt: ra })
+  }
+  if (opts.moved) {
+    const end = (NOW + 3 * 86400e3 - 7 * 86400e3 - opts.moved * 86400e3) / 1000, ra = iso(end * 1000)
+    samples.push({ at: end - 7 * 86400 + 3600, kind: 'seven_day', pct: 1, resetsAt: ra }, { at: end - 3600, kind: 'seven_day', pct: 35, resetsAt: ra })
   }
   return viewOf(12, pct, { wins: [{ kind: 'seven_day', pct, resetsAt: ra7, tokens: tok }], samples, history: { full: true, days } })
 }
@@ -326,6 +334,49 @@ for (const [name, view] of LATE_CASES) {
     await ui.unmount()
   })
 }
+
+// Use elsewhere: this week's days were read by the meter and carry 250,000
+// units elsewhere each (a fifth of their work), so 1% holds 250,000.  The
+// past weeks have no readings, so their work is scaled up by the same fifth:
+// still 35% (without it, 28%).
+test('7D pace: estimated weeks are scaled for use elsewhere', async ($, on) => {
+  const ui = await openHistory($, on, est7(40, { elsewhere: 250000 }))
+  const all = await histText(ui)
+  expect(all).toContain('Usual range: middle half of 4 weeks, 4 estimated')
+  expect(all).toContain('Usual range ~35 to 35%')
+  await ui.unmount()
+})
+
+// The reset time moved: one measured week sits on an older grid, ending 9
+// days ago.  The stretch between the grids (shorter than a week) is skipped,
+// and older weeks step back from that reset: 3 estimated.  Before 2026-12 no
+// week before the move was estimated, so there was no usual range.
+test('7D pace: after the reset time moved, older weeks follow the old grid', async ($, on) => {
+  const ui = await openHistory($, on, est7(40, { moved: 2 }))
+  const all = await histText(ui)
+  expect(all).toContain('Usual range: middle half of 4 weeks, 3 estimated')
+  await ui.unmount()
+})
+
+// The hour the clocks go back: x moves its second pass an hour later.
+test('History: the repeated fall-back hour is split between its passes', () => {
+  const h = Array(24).fill(0)
+  h[12] = 1000
+  const noon = new Date(2026, 5, 10, 12).getTime() / 1000 + 1800
+  expect(dayHours('2026-06-10', { h })).toEqual([[noon, 1000]])
+  expect(dayHours('2026-06-10', { h, x: [12, 300] })).toEqual([[noon, 700], [noon + 3600, 300]])
+  // elsewhere follows the day's work, in the same split
+  expect(dayHours('2026-06-10', { h, e: 500, x: [12, 300] })).toEqual([[noon, 1050], [noon + 3600, 450]])
+  // Where 1 Nov 2026 is 25 hours long (New York time), the two passes of
+  // 1 AM land at 1:30 EDT and 1:30 EST, whichever pass the runtime gives a
+  // clock time that happens twice.
+  if (new Date(2026, 10, 2).getTime() - new Date(2026, 10, 1).getTime() === 25 * 3600e3) {
+    const h1 = Array(24).fill(0)
+    h1[1] = 300
+    expect(dayHours('2026-11-01', { h: h1, x: [1, 100] }).map(([t]) => new Date(t * 1000).toISOString()))
+      .toEqual(['2026-11-01T05:30:00.000Z', '2026-11-01T06:30:00.000Z'])
+  }
+})
 
 // Estimates need whole weeks of history (the first day may be partly
 // covered), and skip a week that did almost nothing.

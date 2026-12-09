@@ -100,11 +100,14 @@ export type Score = {
 // elsewhere (e): meter movement with no local work behind it, in list units;
 // meter readings that day (s; none = elsewhere not measured); and, when use
 // from an earlier day was caught that day, when it started (es, epoch seconds).
+// x: on the day the clocks go back, [the hour that happens twice, the work of
+// its second pass].  h[that hour] holds both passes; x says how much came an
+// hour later (scan.py fallback_hour).  Absent on other days and on older files.
 // Trends (0.10.0; see scan.py "Trends"): tv once looked at; w, one row per
 // session that worked that day; su, the start-up of the sessions that began
 // that day; sp, its optional parts by name.
 export type HistDay = {
-  m: Record<string, number>; p: Record<string, number>; h: number[]; r: number; n: number; e?: number; s?: number; es?: number
+  m: Record<string, number>; p: Record<string, number>; h: number[]; r: number; n: number; e?: number; s?: number; es?: number; x?: [number, number]
   tv?: number; w?: TrendRow[]; su?: [number, number | null, number]; sp?: Record<string, number>
 }
 // [session id's first 8 characters, work units, turns, start-up tokens,
