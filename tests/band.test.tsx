@@ -1298,6 +1298,44 @@ test('API key: a reload stays in dollars', async ($, on) => {
   expect(written.some(v => /Waiting for the first reply/.test(String(v.error)))).toBe(false)
 })
 
+// A subscription session resumed after a restart: /cost above 0 and no
+// reading until its first reply, like an API key after a reload.  A 7D
+// window saved from a subscription reading is still running, so it waits
+// for the reply instead of drawing dollars (and handing them to History).
+test('subscription: a resumed session waits for its reading, no dollars', async ($, on) => {
+  const views: any[] = [], hists: any[] = []
+  on('process.run', (_: unknown, e: any) => {
+    const argv = [...(e.argv ?? [])] as string[]
+    if (argv.includes('-c')) return { value: { exitCode: 0, stdout: '3', stderr: '' } } as any
+    return { value: { exitCode: 0, stdout: JSON.stringify({ _samples: [], _check: null, _session: SESSION }), stderr: '' } } as any
+  })
+  on('command.register', () => ({ value: { command: 'manapool' } }))
+  on('session.start', (_: unknown, e: any) => ({ cwd: e.cwd }))
+  on('session.id', () => ({ value: 'test-session' }))
+  on('session.usage', () => ({ value: { startedAt: Date.now() - 600e3, rateLimits: [], cost: { usd: 0.07 } } }) as any)
+  on('session.model', () => ({ value: 'claude-sonnet-5-5' }))
+  on('fs.read', () => ({ value: '{"version":"0.0.0"}' }))
+  const saved = { wins: [{ kind: 'seven_day', pct: 20, resetsAt: iso(NOW + 3 * 86400e3), tokens: {} }], samples: [], updatedAt: 0 }
+  on('store.get', (_: unknown, e: any) => ({ value: e?.key === 'last' ? saved : undefined }))
+  on('store.set', () => ({ value: undefined }))
+  on('store.keys', () => ({ value: [] }))
+  on('store.delete', () => ({ value: undefined }))
+  on('clock.now', () => ({ value: Date.now() }))
+  on('clock.sleep', () => ({ value: undefined }))
+  on('clock.every', () => ({ value: undefined }))
+  on('state.set', (_: unknown, e: any) => {
+    if (e.key === 'view') views.push(e.value?.value)
+    if (e.key === 'hist') hists.push(e.value?.value)
+    return { value: { isSet: true, version: 2 } }
+  })
+  seed(on, { wins: [], samples: [], updatedAt: 0 })
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true } as any)
+  await wait(400)
+  expect(views.filter(Boolean).some(v => v.money)).toBe(false)
+  expect(hists.filter(Boolean).some(v => v.money)).toBe(false)
+  expect(views.filter(Boolean).some(v => /Waiting for the first reply/.test(String(v.error)))).toBe(true)
+})
+
 // API-key mode end to end: no reading and nothing paid says "Waiting for
 // the first reply"; a turn that /cost charged switches to dollars, with the scan run at
 // list prices and that turn's cost paired to the scan's turn; a reading
