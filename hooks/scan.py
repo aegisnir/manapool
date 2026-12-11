@@ -651,7 +651,7 @@ oldest = max(oldest, now - 29 * 86400)
 # Without a data folder (tests, --export) it simply reads everything.
 # ---------------------------------------------------------------------------
 CACHE_FILE = os.path.join(data_dir, "scan-cache.json") if data_dir else ""
-CACHE_V = 6   # bump when the record layout below changes: forces a full re-read (4: start-up parts, context split; 5: advisor calls; 6: a reply's context, thinking)
+CACHE_V = 7   # bump when the record layout below changes: forces a full re-read (4: start-up parts, context split; 5: advisor calls; 6: a reply's context, thinking; 7: unreadable replies)
 HEAD = 4096   # bytes fingerprinted at the start of each file
 
 
@@ -748,13 +748,16 @@ def parse(lines, prev=None):
              of which 5-minute, cache read, key].  The advisor (a stronger
              model the session consults) is logged only inside the reply's
              usage.iterations, and the reply's own totals leave it out.
+    bad:     replies whose line is not valid JSON, so their tokens are left
+             out.  Only complete lines get here (the caller stops at the last
+             newline), so a reply still being written is never one of them.
     prev: the file's record so far, when reading on from where the last scan
     stopped (su and cx carry on from it)."""
     prev = prev or {}
     su = prev.get("su") or {"b": {}, "lab": {}, "names": {}, "tok": 0, "t": 0, "shape": 0}
     su = {**su, "b": dict(su["b"]), "lab": dict(su["lab"]), "names": {k: list(v) for k, v in su.get("names", {}).items()}}
     cx = list(prev.get("cx") or [0, 0])
-    rec = {"calls": [], "prompts": [], "compact": [], "cwd": "", "su": su, "cx": cx, "adv": []}
+    rec = {"calls": [], "prompts": [], "compact": [], "cwd": "", "su": su, "cx": cx, "adv": [], "bad": 0}
     for line in lines:
         if not rec["cwd"] and '"cwd":"' in line:
             m_ = CWD_RE.search(line)
@@ -847,6 +850,10 @@ def parse(lines, prev=None):
         try:
             d = json.loads(line)
         except Exception:
+            # A damaged reply: its tokens can't be read, so count it, and Data
+            # status says how many were left out instead of the totals quietly
+            # reading low.
+            rec["bad"] += 1
             continue
         m = d.get("message") or {}
         u = m.get("usage")
@@ -1522,6 +1529,7 @@ for path in glob.glob(os.path.join(ROOT, "**", "*.jsonl"), recursive=True):
                 e[k_] = e.get(k_, []) + rec[k_]
             e["su"], e["cx"] = rec["su"], rec["cx"]
             e["cwd"] = e.get("cwd") or rec["cwd"]
+            e["bad"] = e.get("bad", 0) + rec["bad"]
             e["off"] += end
             e["hlen"] = min(HEAD, e["off"])
             e["head"] = head_hash(fh, e["hlen"])
@@ -1549,6 +1557,7 @@ all_prompts = [] # every session's own messages (turn counts per window)
 compactions = [] # this session's compactions: (time, tokens before, trigger)
 auto = []        # (time, tokens before) of auto-compacts anywhere (the real trigger point)
 unpriced = {}    # model id -> calls: models the price table does not know, left out
+unreadable = 0   # replies left out because their log line is damaged (parse's bad)
 main_path = ""
 sub_dir = f"{os.sep}{session_id}{os.sep}subagents{os.sep}" if session_id else None
 last_main = None  # newest main-thread assistant record in this session
@@ -1584,6 +1593,11 @@ for path, e in entries.items():
             auto.append((t, pre))
         if is_main:
             compactions.append((t, pre, trig))
+    # shortcut: counted per log line, so a damaged copy of a reply that was
+    # also logged whole (streamed in parts, or copied into a fork) counts too
+    # and the figure can read high.  Upgrade if damaged lines ever show up
+    # often enough to matter.
+    unreadable += e.get("bad", 0)
     m_ = metas_.setdefault(sid, {"su": None, "cx": [0, 0], "subs": 0})
     if f"{os.sep}subagents{os.sep}" in path:
         m_["subs"] += 1
@@ -2956,6 +2970,7 @@ if SAMPLES_FILE:
                        else slim(s) for s in samples] if SAMPLES_FILE else samples
 
 out["_unpriced"] = unpriced  # model id -> calls left out (not in the price table)
+out["_unreadable"] = unreadable  # replies left out: damaged log lines (Data status)
 out["_history"] = {"full": _hfull, "days": {k: _hdays[k] for k in sorted(_hdays)[-HIST_SEND:]}}
 # the oldest day kept (up to 400 days back), for the manual's Data status: only 92 are sent
 if _hdays:

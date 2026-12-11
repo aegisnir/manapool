@@ -47,13 +47,18 @@ export const SURFACE = '#262626'
 // Colours: Runenir's hues (the shared -nir UI library) at the lightness and
 // saturation Mana Pool always used, so nothing got brighter or louder.  Greys
 // carry Runenir's faint violet cast; the accent, blue and red are Runenir's.
-// Words outside the SVGs use the app theme's own colours (theme keys, 0.9.0),
-// so they follow Light and Dark and any theme; these hex values stay for
-// marks inside the SVGs and for the terminal.
+// Plain words outside the SVGs use the app theme's own colours (theme keys,
+// 0.9.0), so they follow Light and Dark and any theme.  Status words don't:
+// see WORD below.
 // Status colours (0.11.0) are Runenir's design-system status tokens as they
 // stand: success, info, warning, and status-error, its one red, for every red
-// mark.  Red words use danger-text (#fe5166), the same hue lightened.
+// mark.  Red words use danger-text, the same hue lightened (DANGER_TEXT).
 export const RED = '#fc094c'
+// Runenir's danger-text: every red word on the desktop, in both modes.
+// The one red can't be a word (APCA Lc 36 on the dark grounds); this can:
+// Lc 40 to 44 on the dark grounds (Runenir keeps it there, level with
+// Apple's red; a red can't reach Lc 60 and stay red), 55 to 58 in Light.
+export const DANGER_TEXT = '#fe5166'
 // Inside an SVG every colour that changes with the mode (or the look) is a
 // CSS variable, defined once per SVG by PALETTE_CSS (below) with a Light
 // override.  Probe v2 (2026-12-02) showed `fill="var(--x)"` and
@@ -120,22 +125,52 @@ export const switchSvg = (on: boolean, fill: string, from?: boolean) => {
 // The red needs no change: Lc 64 on white.  [Dark, Light]
 const LVL_DUO: [string, string][] = [['#35d399', '#00b17c'], ['#60a5fa', '#5a9ff3'], ['#fbbf25', '#ce9a06'], [RED, RED]]
 export const LVL = LVL_DUO.map((_, i) => `var(--lv${i})`)
-// The prompt cache while active, as words: [Dark, Light] (0.11.0).
-export const CACHE_GREEN: [string, string] = [LVL_DUO[0]![0], '#067a55']
-// The same levels for words outside an SVG (the terminal's pill brackets):
-// the app theme's colours, so they follow Light and Dark.
+// The status symbols' circles (0.11.1, picked 2026-12-10): Runenir's status
+// colours exactly, the same in both modes, each with a glow in its own colour
+// rather than a shadow and edge (statusSymbol in register.tsx).  Level order.
+export const STATUS = LVL_DUO.map(([d]) => d)
+// Status words (picked 2026-12-10): Runenir's status tokens in Dark; in
+// Light, the same hue darkened just enough to pass APCA Lc 60 (the floor for
+// text this size) on every look's darkest Light surface: Lc 60 to 62, where
+// the tokens themselves were Lc 10 to 41.  Each status word carries its
+// status symbol too (statusWord in register.tsx).  On the dark grounds:
+// green Lc 62 to 66, amber 70 to 74, red (DANGER_TEXT) 40 to 44.
+// The terminal keeps the theme's own green, amber and red, which follow the
+// person's terminal theme.
+// [Dark, Light], as LVL_DUO: drawn into an image (statusWord in
+// register.tsx), which follows the app's mode; a Text colour can't.
+export const WORD = {
+  success: [LVL_DUO[0]![0], '#00724e'],
+  warning: [LVL_DUO[2]![0], '#805f06'],
+  error: [DANGER_TEXT, '#bf0037'],
+} as const
+export type WordLevel = keyof typeof WORD
+// The same levels for words outside an SVG (the terminal's pill brackets).
 export const LVL_KEY = ['success', 'suggestion', 'warning', 'error'] as const
-// A percent's colour as words: three steps of the theme's own colours (0.9.0).
+// A percent's colour as words: three status steps (0.9.0), as status words
+// without the symbol (statusWord in register.tsx; WORD).
 // The bar beside it keeps the smooth red-to-green tone (tone(), above).
 export const toneKey = (consumed: number) => (consumed >= 85 ? 'error' : consumed >= 60 ? 'warning' : 'success')
 // What fills the context (0.10.0): the start-up load and tool results, in
-// the band's Context bar and the History pane's Start-up load chart; the
-// conversation between them is HIST grey.  A rose ramp, a hue no model uses.
+// the History pane's Start-up load chart (the band's Context bar has its own
+// plums, CTX_COLS below).  A rose ramp, a hue no model uses.
 // Checked with the dataviz validator against the greys beside them:
 // colour-blind dE 11.4+ in Dark, 15.6+ in Light (Light's first rose, #f2a5cb,
 // was 7.0 from grey for deutan readers, under the 8 floor).
 export const STARTUP = 'light-dark(#f0a0c8,#e58cbc)' // Dark, Light (the form pair() makes; pair is defined further down)
 export const TOOLRES = 'light-dark(#d24f8c,#9c2a63)'
+// The band's Context bar: start-up, conversation, tool results.  One plum
+// (OKLCH hue 350, low chroma) at three lightness steps, quiet start-up (the
+// fixed overhead) to strong tools (the part that grows).  No greys, so no
+// segment reads as the Turns legend's re-reading grey or new-work white;
+// picked over the rose (too loud) in manapool-mockups/context-bar-inline.html.
+// The History pane keeps STARTUP and TOOLRES.  Dataviz validator, adjacent
+// segments: normal vision dE 17.1 in both modes, colour-blind 16.9 Light,
+// 16.2 Dark.  Start-up sits under 3:1 against the card, so the bar keeps its
+// edge.  Names inside (APCA Lc): Light 75, 60, 89; Dark 99, 82, 62, with
+// CTX_INKS below.
+export const CTX_COLS = ['light-dark(#4a373f,#e1c9d4)', 'light-dark(#836070,#b48fa0)', 'light-dark(#d3a5ba,#7d4b64)'] // Dark, Light
+export const CTX_INKS = ['light-dark(#ffffff,#222222)', '#ffffff', 'light-dark(#0b0b0b,#ffffff)']
 // 7D in the History pane (0.7.15): a dark grey, behind the 5H climbs and on
 // 7D pace.  Was COLD's blue, too close to Sonnet's.  Behind the climbs it is
 // only context (7D pace above is the real chart), so it stays quiet.  Checked

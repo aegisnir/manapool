@@ -188,6 +188,7 @@ export type View = {
   check?: Check | null
   ledgerCount?: number
   unpriced?: Record<string, number>  // model id -> calls left out: not in the price table
+  unreadable?: number                // replies left out: their log line is damaged (scan.py _unreadable)
   history?: History                  // the last 92 days, for the History pane
   byTime?: ByTime | null             // limit size by weekday and time of day
   money?: Money                      // API-key mode: costs in dollars (no limit meter)

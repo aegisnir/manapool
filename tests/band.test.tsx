@@ -58,7 +58,17 @@ test('the band draws', async ($, on) => {
 })
 
 // Every Text the band drew, joined, so a test can look for words anywhere.
-const words = async (ui: any) => ((await ui.findAll({ type: 'Text' })) as any[]).map(t => t.text).join(' | ')
+// Every word on screen: Text runs, then words drawn as images (status words
+// on the desktop, by their alt text).
+const words = async (ui: any) => [
+  ...((await ui.findAll({ type: 'Text' })) as any[]).map(t => t.text),
+  ...((await ui.findAll({ type: 'Svg' })) as any[]).map(x => x.props?.alt).filter(Boolean),
+].join(' | ')
+// A status word drawn as an image: its source, by the word.
+const wordSvg = async (ui: any, re: RegExp) =>
+  String((((await ui.findAll({ type: 'Svg' } as any)) as any[]).find(x => re.test(String(x.props?.alt ?? '')))?.props?.source) ?? '')
+// The Dark and Light fill an image word carries.
+const fills = (dark: string, light: string) => `.w{fill:${dark}}@media (prefers-color-scheme:light){.w{fill:${light}}}`
 const CHECK = { per1: null, pct: 4, herePct: 1, lo: null, hi: null, n: 0, weights: 'list', outside: 3 }
 const SESSION = {
   since5h: { input: 0, output: 0, cache_write: 0, cache_read: 0, messages: 0, units: 0 }, allOn: {},
@@ -943,7 +953,10 @@ test('colour: the History charts carry the Light palette', async ($, on) => {
 })
 
 for (const surface of ['desktop', 'terminal'] as const) {
-  test(`colour: band words use the theme colours, not hex (${surface})`, async ($, on) => {
+  // Status words: on the desktop they are images in Runenir's status colours
+  // (red words its danger-text) in Dark, a step darker in Light, so no Text
+  // carries a status colour there; the terminal keeps the theme's keys.
+  test(`colour: band words use the theme colours, red words danger-text on the desktop (${surface})`, async ($, on) => {
     seedState(on, { view: ['view-3', viewOf(88, 30, { check: CHECK, session: SESSION })], look: ['look-1', 'ruby'] })
     const ui = await $.ui.mount(BAND(surface))
     // A model's ■ key in the terminal's Other models row is the model's own
@@ -952,10 +965,25 @@ for (const surface of ['desktop', 'terminal'] as const) {
     // the terminal's turn strip keeps the Dark violet and grey (a Text can't follow the mode)
     const hex = texts.filter((c: string) => c.startsWith('#') && !(surface === 'terminal' && /^#(a38df8|736969)$/.test(c)))
     expect(hex).toEqual([])
-    expect(texts).toContain('error') // 88% of 5H: three steps, the top one
+    if (surface === 'terminal') expect(texts).toContain('error') // 88% of 5H: three steps, the top one
+    else {
+      expect(texts).not.toContain('error')
+      const svgs = ((await ui.findAll({ type: 'Svg' } as any)) as any[]).map(x => String(x.props?.source ?? ''))
+      expect(svgs.some(x => x.includes(fills('#fe5166', '#bf0037')))).toBe(true)
+    }
     await ui.unmount()
   })
 }
+
+// A chart's red heading ("Runs out in", "Limit reached") is the
+// one red word, not the theme's red.
+test('colour: History 5H pace heading in danger-text when it runs out', async ($, on) => {
+  const ui = await openHistory($, on, viewOf(100, 30))
+  const src = await wordSvg(ui, /^(Limit reached|Runs out in)/)
+  expect(src).toContain(fills('#fe5166', '#bf0037'))
+  expect(src).toContain('M4.4 4.4 8.6 8.6M8.6 4.4 4.4 8.6') // the cross symbol in front
+  await ui.unmount()
+})
 
 test('colour: band SVGs follow the mode', async ($, on) => {
   seedState(on, { view: ['view-3', viewOf(12, 30, { check: CHECK, session: SESSION })], look: ['look-1', 'ruby'] })
@@ -1040,7 +1068,7 @@ const statusFit = (score: Record<string, unknown>) => ({
 test('the manual shows Data status with the accuracy check', async ($, on) => {
   const fit = statusFit({ level: 'high', n: 30, need: 10, of: 30, miss: 0.0688, list: 0.3253, better: 28 })
   const history = { full: true, from: '2026-09-08', days: { '2026-11-01': { m: {}, p: {}, h: [], r: 0, n: 0 }, '2026-12-08': { m: {}, p: {}, h: [], r: 0, n: 0 } } }
-  seed(on, viewOf(12, 30, { check: CHECK, session: SESSION, fit, samples: STATUS_SAMPLES, history, unpriced: { 'claude-mythos-preview': 12 } }))
+  seed(on, viewOf(12, 30, { check: CHECK, session: SESSION, fit, samples: STATUS_SAMPLES, history, unpriced: { 'claude-mythos-preview': 12 }, unreadable: 3 }))
   on('store.get', () => ({ value: [] }))
   const ui = await $.ui.mount({ plugin: 'manapool', component: 'Pane', requestId: 'manapool', surface: 'desktop',
     props: { title: 'Mana Pool', isFocused: false, bodyColumns: 60, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} } } as any)
@@ -1054,6 +1082,7 @@ test('the manual shows Data status with the accuracy check', async ($, on) => {
   expect(all).toMatch(/\| Weights from \| 101 windows, \w{3} \d+ to \w{3} \d+ \|/)
   expect(all).toContain('| History | Sep 8 to Dec 8 |')
   expect(all).toContain('| Unpriced models | claude-mythos-preview, 12 calls (last 29 days) |')
+  expect(all).toContain('| Unreadable replies | 3 (last 29 days) |')
   // listed once, in Data status: the old "Not priced" line is gone
   expect(all).not.toContain('**Not priced:**')
   // Data status sits just before the weights it vouches for
@@ -1079,6 +1108,7 @@ test('Data status: learning, same as list, low and no 5H meter', () => {
   expect(low).toContain('| Accuracy | **Low** |')
   expect(low).toContain('| Better in | 11 of 30 windows |')
   expect(low).toContain('| Unpriced models | None (last 29 days) |')
+  expect(low).toContain('| Unreadable replies | None (last 29 days) |')
   // only 7D readings: no 5H meter, so no weights and no accuracy check
   const none = at({ level: 'none', n: 0, need: 10, of: 30 }, { samples: [{ at: SEC - 120, kind: 'seven_day', pct: 41 }] })
   expect(none).toContain('| Accuracy | **No 5H meter** |')
@@ -1802,9 +1832,13 @@ test('extras: a saved list with bad entries keeps only the good ones', () => {
     { id: 2, kind: 'reset', type: 'weekly', count: 1, expires: T0 },  // no such type
     { id: 3, kind: 'reset', type: 'full', count: 0, expires: T0 },    // none left
     { id: 4, kind: 'credit', amount: 5, expires: 'soon' },
+    { id: 5, kind: 'credit', expires: T0 },                          // no amount: not shown as $0.00
+    { id: 6, kind: 'credit', amount: '5', expires: T0 },             // amount not a number
+    { id: 7, kind: 'credit', amount: 5, every: 'year', expires: T0 }, // no such repeat
+    { id: 8, kind: 'credit', amount: 0.5, every: 'month', name: 'API credits', expires: T0 },
     null, 'x',
   ], used: { at: 'x' } })
-  expect(x.list.map(e => e.id)).toEqual([1])
+  expect(x.list.map(e => e.id)).toEqual([1, 8])
   expect(x.used).toBeUndefined()
   expect(loadExtras('junk')).toEqual({ list: [] })
 })
@@ -2103,8 +2137,16 @@ test('desktop Full: a row needing a look ends in a status symbol', async ($, on)
   const svgs = (await ui.findAll({ type: 'Svg' } as any)) as any[]
   const long = svgs.find(x => x.props?.alt === 'Getting long')
   const src = String(long?.props?.source ?? '')
-  expect(src).toContain('<circle cx="6.5"')
+  // Runenir's amber circle with a glow in its own colour, no shadow or edge
+  expect(src).toContain('r="6.5" fill="#fbbf25"')
+  expect(src).toContain('radialGradient')
+  expect(src).not.toContain('class="en"')
+  expect(src).not.toContain('feDropShadow')
   expect(src).toContain('text-anchor="end"')
+  // the words are amber too, as every status word is: Runenir's in Dark, a step darker in Light
+  expect(src).toContain('.pw{fill:#fbbf25}')
+  expect(src).toContain('.pw{fill:#805f06}')
+  expect(src).toContain('class="pw"')
   expect(src).not.toContain('<rect')
   // green verdicts are left off
   expect(svgs.some(x => /^(Keep going|Fine|Usual)$/.test(String(x.props?.alt)))).toBe(false)
@@ -2275,8 +2317,10 @@ test('desktop Full: Last turn drops its last parts when narrow, keeps them when 
   await ui.unmount()
 })
 
-// The prompt cache (0.11.0): green while active, amber once expired, as
-// theme keys on every surface.  Mini and Full match.
+// The prompt cache (0.11.0): green while active, amber once expired.
+// Status words: on the desktop Runenir's green and amber, with the status
+// symbol before the word (check, triangle); the terminal uses the theme's
+// keys.  Mini and Full match.
 const cacheView = (agoS: number) => viewOf(12, 30, { session: { ...SESSION, compactionsAll: 0, turns: [TURN], turnCount: 1, lastSeen: NOW / 1000 - agoS } })
 for (const surface of ['desktop', 'terminal'] as const) for (const size of ['mini', 'full'] as const) {
   test(`${surface} ${size}: an active cache is green`, async ($, on) => {
@@ -2286,18 +2330,25 @@ for (const surface of ['desktop', 'terminal'] as const) for (const size of ['min
       const t = ((await ui.findAll({ type: 'Text' } as any)) as any[]).find(x => /^(Active|\d+m|<1m)$/.test(String(x.text)))
       expect(t?.props?.color).toBe('success')
     } else {
-      // the desktop draws it, so the Light green can be deeper than the theme's
-      const svg = ((await ui.findAll({ type: 'Svg' } as any)) as any[]).map(x => String(x.props?.source ?? '')).find(x => x.includes('class="c"'))
-      expect(svg).toContain('.c{fill:#35d399}')
-      expect(svg).toMatch(/prefers-color-scheme:light\)\{\.c\{fill:#067a55\}/)
+      // one image: the symbol, then the word in its Dark and Light colour
+      const src = await wordSvg(ui, /^(Active|\d+m|<1m)$/)
+      expect(src).toContain(fills('#35d399', '#00724e'))
+      expect(src.includes('M3.65 6.6 5.65 8.6 9.35 4.4')).toBe(true) // the check symbol
     }
     await ui.unmount()
   })
   test(`${surface} ${size}: an expired cache is amber`, async ($, on) => {
     seed(on, cacheView(7200), size)
     const ui = await $.ui.mount(bandAt(surface, 113))
-    const t = ((await ui.findAll({ type: 'Text' } as any)) as any[]).find(x => /^(Expired|Cold|Model changed)$/.test(String(x.text)))
-    expect(t?.props?.color).toBe('warning')
+    if (surface === 'terminal') {
+      const t = ((await ui.findAll({ type: 'Text' } as any)) as any[]).find(x => /^(Expired|Cold|Model changed)$/.test(String(x.text)))
+      expect(t?.props?.color).toBe('warning')
+    } else {
+      // one image: the symbol, then the word in its Dark and Light colour
+      const src = await wordSvg(ui, /^(Expired|Cold|Model changed)$/)
+      expect(src).toContain(fills('#fbbf25', '#805f06'))
+      expect(src.includes('M6.5 3.9 9.3 8.9H3.7Z')).toBe(true) // the triangle symbol
+    }
     await ui.unmount()
   })
 }
@@ -2324,8 +2375,8 @@ for (const surface of ['terminal', 'desktop'] as const) {
     expect(w).toMatch(/Per turn/)
     expect(w).toMatch(/start-up \+55k \(Firecrawl MCP\)/)
     expect(w).toMatch(/3\.0x usual/)
-    // named inside the context bar (the terminal's text, the desktop's picture)
-    expect(w).toMatch(surface === 'terminal' ? /Tools 58k/ : /tool results 58k/)
+    // the tools cause, in the row (and in the desktop bar's alt text)
+    expect(w).toMatch(/tool results 58k/)
     await ui.unmount()
   })
 }
@@ -2337,6 +2388,37 @@ test('a usual session leaves Usual off and names no cause', async ($, on) => {
   expect(w).toMatch(/Per turn/)
   expect(w).not.toMatch(/Usual|Keep going|Fine/)
   expect(w).not.toMatch(/\+\d+k/)
+  await ui.unmount()
+})
+// Per turn doesn't repeat the Context bar: with no cause it compares the
+// turns with usual, and names start-up only while the bar is hidden.
+for (const surface of ['terminal', 'desktop'] as const) {
+  test(`${surface}: Per turn leaves the bar's sizes to the bar`, async ($, on) => {
+    seed(on, withWhy(WHY_USUAL))
+    const ui = await $.ui.mount(BAND(surface))
+    const alts = ((await ui.findAll({ type: 'Svg' })) as any[]).map(x => String(x.props?.alt ?? x.alt ?? '')).join(' | ')
+    const w = await words(ui)
+    expect(w).toMatch(/1\.0x usual · within usual range/)
+    expect(w).not.toMatch(/start-up 41k · /)
+    // the bar is there (scaled to the 185k context): the desktop's picture,
+    // the terminal's start-up cells (too short for the names to fit)
+    if (surface === 'desktop') expect(alts).toMatch(/Start-up 112k, conversation 52k, tool results 22k/)
+    else expect(((await ui.findAll({ type: 'Box' } as any)) as any[]).some(x => x.props?.backgroundColor === '#4a373f')).toBe(true)
+    await ui.unmount()
+  })
+}
+test('turn 1 (all start-up): no Context bar, and Per turn names start-up', async ($, on) => {
+  seed(on, withWhy({ ...WHY_USUAL, split: [41000, 300, 0] }))
+  const ui = await $.ui.mount(BAND('desktop'))
+  const alts = ((await ui.findAll({ type: 'Svg' })) as any[]).map(x => String(x.props?.alt ?? x.alt ?? '')).join(' | ')
+  expect(alts).not.toMatch(/Start-up .*conversation/)
+  expect(await words(ui)).toMatch(/start-up 41k · 1\.0x usual/)
+  await ui.unmount()
+})
+test('past the usual range with no single cause says so', async ($, on) => {
+  seed(on, withWhy({ ...WHY_USUAL, perTurn: 150000 }))
+  const ui = await $.ui.mount(BAND('terminal'))
+  expect(await words(ui)).toMatch(/no single cause/)
   await ui.unmount()
 })
 test('under 5 sessions to compare: Learning', async ($, on) => {
@@ -2579,4 +2661,17 @@ test('History view Cost: narrow, and with Hide Names', async ($, on) => {
   expect(buttons).toContain('MCP 1')
   expect(w).toMatch(/First seen.*Nov|First seen.*Dec|First seen.*Oct/s)
   expect(all).not.toContain('Firecrawl')
+})
+
+// A long error stays a Text in the band's ink, so it can wrap; the red ✕ in
+// front carries the colour (status words are images, which can't wrap).
+test('desktop: an error is ink text with the red cross in front', async ($, on) => {
+  seed(on, { ...viewOf(12, 30), error: 'Could not read the transcripts folder' } as any)
+  const ui = await $.ui.mount(BAND('desktop'))
+  const t = ((await ui.findAll({ type: 'Text' } as any)) as any[]).find(x => String(x.text).startsWith('Could not read'))
+  expect(t).toBeTruthy()
+  expect(t?.props?.color).toBeUndefined()
+  const svgs = ((await ui.findAll({ type: 'Svg' } as any)) as any[]).map(x => String(x.props?.source ?? ''))
+  expect(svgs.some(x => x.includes('M4.4 4.4 8.6 8.6M8.6 4.4 4.4 8.6'))).toBe(true)
+  await ui.unmount()
 })
