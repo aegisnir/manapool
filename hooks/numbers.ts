@@ -172,6 +172,7 @@ export const perTurnPill = (ratio: number | null, why: string, high = WHY_HIGH, 
 // and the Context row agree.
 export type WhyView = {
   split: [number, number, number] | null  // start-up, conversation, tool results (tokens)
+  bar: boolean                            // the Context row draws the split as a bar
   text: string                            // the Per turn row
   pill: Pill
   top: string | null                      // the optional part furthest over its usual
@@ -207,7 +208,17 @@ export const whyView = (w: Why, ctxTok: number): WhyView => {
           : k === 'recache' ? `${w.recaches} cache misses`
             : k === 'subagents' ? `${w.subagents} subagents`
               : `thinking ${thinkTxt(nums)}`)
-  const text = bits.length ? bits.join(' · ') : [`start-up ${fmt(w.startup)}`, split ? `tool results ${fmt(tr)}` : ''].filter(Boolean).join(' · ')
+  // The bar shows only when there is more than start-up to see: while the
+  // conversation and tool results are under 2% of the context (turn 1 is all
+  // start-up), it would be one colour and a sliver.
+  const bar = !!split && split[0] + split[1] + split[2] > 0 && (split[1] + split[2]) / (split[0] + split[1] + split[2]) >= 0.02
+  // With no cause to name, the row says how the turns compare with usual,
+  // not the sizes the Context bar already names.  Start-up stays
+  // only while the bar is hidden, so it is shown once either way.
+  const range = ratio === null ? 'usual after 5 sessions'
+    : ratio > high ? 'no single cause'
+      : `${ratio.toFixed(1)}x usual · within usual range`
+  const text = bits.length ? bits.join(' · ') : [bar ? '' : `start-up ${fmt(w.startup)}`, range].filter(Boolean).join(' · ')
   const why = ratio === null
     ? `${fmt(w.perTurn ?? 0)} work units a turn; a usual needs 5 earlier sessions to compare with`
     : `${ratio.toFixed(1)}x the usual work per turn (median of ${w.n} sessions)` +
@@ -216,7 +227,7 @@ export const whyView = (w: Why, ctxTok: number): WhyView => {
       (w.recaches ? `; ${w.recaches} cache miss${w.recaches === 1 ? '' : 'es'}` : '') +
       (w.subagents ? `; ${w.subagents} subagent${w.subagents === 1 ? '' : 's'}` : '') +
       (w.think ? `; thinking ${Math.round(w.think * 100)}% of the work` : '')
-  return { split, text, pill: perTurnPill(ratio, why, high, top), top: topPart }
+  return { split, bar, text, pill: perTurnPill(ratio, why, high, top), top: topPart }
 }
 
 // The Advisor row: calls the session made to the advisor (a stronger model

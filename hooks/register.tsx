@@ -4,8 +4,8 @@ import type { Register } from 'claude-code'
 import type { Check, Drill, LedgerRow, Money, Sample, Sess, SessRow, SessWhy, Session, View, Win } from '../types'
 import { CMD, KEEP_SESSION_MS, MAX_LEDGER, MAX_SESSIONS, NO_TOKENS, SPAN, TTL_MS, UNITS_PER_USD, WALL_MS, advisorText, cap, clock, derive, dollarTxt, dur, esc, fmt, historyReply, median, pctTxt, priceGap, sinceReset, summaryText, whyView } from './numbers.js'
 import type { Pill } from './numbers.js'
-import { CACHE_GREEN, DEFAULT_LOOK, pair, FONT, HIST, INK, LOOKS, LOOK_NAMES, LVL, LVL_KEY, ME, MODEL_COL, NEW, SEP, SPIN_SVG, STARTUP, SURFACE, SWITCH_ON, TOOLRES, darkOf, hexOk, lookFromScene, lookOf, mix, paint, palette, setLook, shiftEnd, shiftStart, swatchSvg, switchSvg, tipOk, toLook, toneKey } from './look.js'
-import type { LookName, Ok } from './look.js'
+import { STATUS, WORD, CTX_COLS, CTX_INKS, DEFAULT_LOOK, pair, FONT, HIST, INK, LOOKS, LOOK_NAMES, LVL, LVL_KEY, ME, MODEL_COL, NEW, SEP, SPIN_SVG, SURFACE, SWITCH_ON, darkOf, hexOk, lookFromScene, lookOf, mix, paint, palette, setLook, shiftEnd, shiftStart, swatchSvg, switchSvg, tipOk, toLook, toneKey } from './look.js'
+import type { LookName, Ok, WordLevel } from './look.js'
 import { historyView, keyOfDay } from './history.js'
 import type { Chart, HistRange } from './history.js'
 import { manualText } from './manual.js'
@@ -16,7 +16,144 @@ import { applyUse, bandRow, creditsCommand, dueReminders, loadExtras, pruneExtra
 
 // The side pane's id.
 const PANE = 'manapool'
-const BUILD = '2026-12-08.2' // bump on each edit: the store's `loaded` key shows which build is running
+
+// How wide 12 px system type draws a label (an SVG can't measure its own
+// text, and nothing in a mod can).  Each character's advance in SF Pro at
+// 12 px, regular then medium, measured in a browser on macOS (2026-12-10);
+// a character not in the table counts as a wide one.  2% on top for
+// rounding and kerning (checked against the browser: every status word
+// fits, with 1 to 5 px to spare).  Segoe UI and Roboto mostly draw
+// narrower than SF Pro.  Erring wide only widens a gap.
+// tabular: every digit as wide as the widest, as tabular-nums draws them.
+const W_CHARS = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~·…×–—≈"
+const W_REG = [3.38,3.73,5.73,7.56,7.56,11.1,8.54,3.56,4.58,4.58,5.66,7.56,3.56,5.66,3.56,3.66,7.56,5.57,7.24,7.52,7.72,7.42,7.64,6.83,7.66,7.64,3.56,3.56,7.56,7.56,7.56,6.15,11.02,8.09,7.89,8.59,8.72,7.15,6.87,8.96,8.91,3.21,6.46,7.9,6.81,10.49,8.91,9.26,7.62,9.26,7.84,7.65,7.61,8.85,8.09,11.61,8.14,7.86,7.94,4.58,3.66,4.58,7.56,7,6,6.62,7.37,6.71,7.37,6.86,4.34,7.31,7.06,2.96,2.96,6.52,3.04,10.44,7,7.09,7.32,7.31,4.57,6.28,4.36,7,6.5,9.29,6.29,6.52,6.47,4.58,3.11,4.58,7.56,3.56,9.66,7.56,7,10.49,7.56]
+const W_MED = [3.28,3.91,6.09,7.72,7.72,11.54,8.67,3.77,4.77,4.77,5.71,7.72,3.77,5.71,3.77,3.77,7.78,5.76,7.4,7.69,7.9,7.6,7.83,6.97,7.89,7.83,3.77,3.77,7.72,7.72,7.72,6.33,11.05,8.32,8.03,8.69,8.8,7.25,6.97,9.01,9.07,3.42,6.71,8.11,6.92,10.62,9.01,9.32,7.78,9.32,8,7.8,7.71,8.94,8.27,11.78,8.35,8.07,8,4.77,3.77,4.77,7.72,7.18,6,6.77,7.52,6.83,7.52,6.97,4.53,7.46,7.24,3.12,3.12,6.75,3.21,10.69,7.18,7.21,7.47,7.46,4.79,6.45,4.56,7.18,6.67,9.59,6.52,6.73,6.58,4.77,3.27,4.77,7.72,3.77,10.25,7.72,7.18,10.62,7.72]
+const textPx = (label: string, medium = false, tabular = false) => {
+  const t = medium ? W_MED : W_REG
+  const digit = medium ? 7.9 : 7.72
+  let w = 0
+  for (const ch of label) {
+    const i = W_CHARS.indexOf(ch)
+    w += tabular && ch >= '0' && ch <= '9' ? digit : i < 0 ? 11 : t[i]!
+  }
+  return Math.ceil(w * 1.02)
+}
+
+// Status circles share a lift with the band's bars: a soft drop shadow and
+// a faint edge.  Dark's shadow is deeper (a light one vanishes on a dark
+// band).  .ed: an edge in the shape's own colour, at 40% (45% in Light).
+// .en: a neutral edge for shapes of several colours (the context bar) or one
+// solid colour (a status circle), where an edge in the shape's own colour
+// would not show: white in Dark, black in Light, faint.
+const LIFT_CSS = `<style>.ed{stroke-opacity:.4}.en{stroke:#fff;stroke-opacity:.14}.fs{flood-opacity:.45}` +
+  `@media (prefers-color-scheme:light){.ed{stroke-opacity:.45}.en{stroke:#000;stroke-opacity:.16}.fs{flood-opacity:.18}}</style>`
+const shadowDef = (id: string) =>
+  `<filter id="${id}" x="-10%" y="-40%" width="120%" height="200%"><feDropShadow class="fs" dx="0" dy="1" stdDeviation="1" flood-color="#000"/></filter>`
+// A status symbol's mark, drawn in a 13 px circle, by level: 0 green
+// check, 1 blue "i", 2 amber triangle in dark ink; 3 red cross in white
+// (APCA Lc 70, where dark ink on Runenir's red was 37), as Apple's own
+// red symbols carry a white mark.  Each mark is centred by eye: the check
+// sits 0.2 px above its box's middle, the triangle 0.3 px below.
+const SYM = [
+  '<path d="M3.65 6.6 5.65 8.6 9.35 4.4" fill="none" stroke="#1d1d1d" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>',
+  '<circle cx="6.5" cy="3.9" r="1" fill="#1d1d1d"/><path d="M6.5 6v3.4" stroke="#1d1d1d" stroke-width="1.7" stroke-linecap="round"/>',
+  '<path d="M6.5 3.9 9.3 8.9H3.7Z" fill="#1d1d1d" stroke="#1d1d1d" stroke-width="0.8" stroke-linejoin="round"/>',
+  '<path d="M4.4 4.4 8.6 8.6M8.6 4.4 4.4 8.6" stroke="#fff" stroke-width="1.7" stroke-linecap="round"/>',
+]
+// A status word's level, as the symbols number them.
+const LVL_OF: Record<WordLevel, number> = { success: 0, warning: 2, error: 3 }
+// The other way: a pill level's status-word colours [Dark, Light], none for blue (1).
+const WORD_AT: Partial<Record<number, readonly [string, string]>> = { 0: WORD.success, 2: WORD.warning, 3: WORD.error }
+// A status symbol: the 13 px circle in Runenir's status colour (STATUS, the
+// same in both modes), its mark, and a glow in its own colour: Runenir's
+// NSFW switch glow (55%), scaled for a 13 px circle.  No shadow and no edge
+// (Ben turned both down, 2026-12-10; the black edge made the red read darker
+// than #fc094c).
+// An SVG here is drawn as an image, so anything past its box is cut off.  A
+// blur filter's glow reaches ~10 px and would end in a hard line at the top
+// and bottom of a 20 px row, so the glow is a radial fade that reaches
+// exactly SYM_R from the centre and is gone at the box's edge.
+// cx, cy: the circle's centre; r: the glow's reach, at most the distance
+// to the box's nearest edge (SYM_R in a 20 px row, less in a shorter one).
+const SYM_R = 10
+const statusSymbol = (lvl: number, uid: string, cx: number, cy: number, r = SYM_R) => {
+  const col = STATUS[lvl] ?? STATUS[0]!
+  const at = (px: number) => (px / r).toFixed(3) // a radius as the gradient's offset
+  return `<defs><radialGradient id="${uid}g"><stop offset="${at(6.5)}" stop-color="${col}" stop-opacity="0.55"/>` +
+    `<stop offset="${at((6.5 + r) / 2)}" stop-color="${col}" stop-opacity="0.2"/><stop offset="1" stop-color="${col}" stop-opacity="0"/></radialGradient></defs>` +
+    `<circle cx="${cx}" cy="${cy}" r="${r}" fill="url(#${uid}g)"/><circle cx="${cx}" cy="${cy}" r="6.5" fill="${col}"/>` +
+    `<g transform="translate(${cx - 6.5} ${cy - 6.5})">${SYM[lvl] ?? SYM[0]}</g>`
+}
+// The status symbol before a status word, as tall as a band row (16 px,
+// as Full's symbol rows), so the glow reaches 1.5 px past the circle there.
+// shortcut: the glow wants 20 px rows (SYM_R); raise ICON_H and the rows'
+// 16 to 20 once a taller band is agreed.
+const ICON_H = 16, ICON_W = 21 // whole pixels, so the app never scales it: the circle, then a 4.5 px gap
+const symIcon = (lvl: number, uid: string) =>
+  `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${ICON_W} ${ICON_H}" width="${ICON_W}" height="${ICON_H}">` +
+  `${statusSymbol(lvl, uid, SYM_R, ICON_H / 2, Math.min(SYM_R, ICON_H / 2))}</svg>`
+
+// A status word: green, amber or red words in Runenir's status colours in
+// Dark, a step darker in Light (WORD in look.ts).
+// - The desktop and phone draw the word as an image, with its status symbol
+//   in front.  A Text colour is one value (the app turned down a CSS
+//   light-dark() pair and drew plain ink, 2026-12-10), but an image follows
+//   the app's mode through prefers-color-scheme, as the bars do.  The cost:
+//   an image word can't be selected or wrap, and its width is worked out
+//   here (textPx).  `icon: false` leaves the symbol off: a percent, whose bar
+//   beside it carries the level.  `maxPx` cuts the word with an ellipsis to
+//   fit that width, symbol included.
+// - `message`: a long text that may wrap or be cut (an error).  It stays a
+//   Text in the band's own ink with the symbol in front, as Apple shows a
+//   long error: the symbol carries the colour.
+// - The terminal: a Text in the theme's key, no symbol (it follows the
+//   person's terminal theme).
+// el: the surface's Text, Svg and Box (Svg undefined on the terminal).
+type WordOpts = {
+  key?: string; weight?: 'medium'; tabular?: boolean; dim?: boolean
+  icon?: boolean; size?: 'footnote' | 'caption'
+  maxPx?: number                    // the most room the image may take
+  message?: 'wrap' | 'truncate'     // a long text: ink Text with the symbol
+}
+const wordImg = (l: WordLevel, t: string, o: WordOpts) => {
+  const icon = o.icon !== false, medium = o.weight === 'medium', x0 = icon ? ICON_W : 0
+  const fit = (s: string) => x0 + textPx(s, medium, o.tabular)
+  let txt = t
+  if (o.maxPx !== undefined && fit(txt) > o.maxPx) {
+    // Drop characters until the cut word and its ellipsis fit.
+    while (txt.length > 1 && fit(`${txt.trimEnd()}…`) > o.maxPx) txt = txt.slice(0, -1)
+    txt = `${txt.trimEnd()}…`
+  }
+  const w = fit(txt), [dark, light] = WORD[l], uid = `sw${o.key ?? ''}${LVL_OF[l]}`
+  return {
+    w, txt,
+    src: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${ICON_H}" width="${w}" height="${ICON_H}">` +
+      `<style>.w{fill:${dark}}@media (prefers-color-scheme:light){.w{fill:${light}}}</style>` +
+      (icon ? statusSymbol(LVL_OF[l], uid, SYM_R, ICON_H / 2, Math.min(SYM_R, ICON_H / 2)) : '') +
+      `<text class="w" x="${x0}" y="${Math.round(ICON_H / 2 + 4)}" ${FONT} font-size="12"` +
+      `${medium ? ' font-weight="500"' : ''}${o.tabular ? ' style="font-variant-numeric:tabular-nums"' : ''}` +
+      `${o.dim ? ' opacity="0.6"' : ''}>${esc(txt)}</text></svg>`,
+  }
+}
+const statusWord = (el: { Text: any; Svg: any; Box: any }, l: WordLevel, t: string, o: WordOpts = {}) => {
+  const { Text, Svg, Box } = el
+  if (!Svg) {
+    return <Text key={o.key} size={o.size ?? 'footnote'} weight={o.weight} tabular={o.tabular} dimColor={o.dim} color={l}
+      wrap={o.message === 'truncate' ? 'truncate' : undefined}>{t}</Text>
+  }
+  if (o.message) {
+    const uid = `sw${o.key ?? ''}${LVL_OF[l]}`
+    return (
+      <Box key={o.key} flexShrink={1} minWidth={0} alignItems={o.message === 'wrap' ? 'flex-start' : 'center'}>
+        <Box flexShrink={0}><Svg source={symIcon(LVL_OF[l], uid)} alt="" width={ICON_W} height={ICON_H} /></Box>
+        <Text size={o.size ?? 'footnote'} wrap={o.message === 'truncate' ? 'truncate' : undefined}>{t}</Text>
+      </Box>
+    )
+  }
+  const img = wordImg(l, t, o)
+  return <Box key={o.key} flexShrink={0}><Svg source={img.src} alt={img.txt} width={img.w} height={ICON_H} /></Box>
+}
+const BUILD = '2026-12-10.4' // bump on each edit: the store's `loaded` key shows which build is running
 const view = atom({ plugin: 'manapool', key: 'view' } as const, null, { shape: 'view-3' })
 const mode = atom({ plugin: 'manapool', key: 'mode' } as const, 'full', { shape: 'mode-3' })
 const lastReply = atom({ plugin: 'manapool', key: 'lastReply' } as const, null, { shape: 'last-3' })
@@ -575,7 +712,7 @@ export const register: Register = on => {
       wins: [], samples: [], updatedAt: Math.floor(nowMs / 1000), ctx, model, money,
       compactAt: compactOff ? undefined : compactAt || sums._compactAt || undefined,
       session: ses, weights: sums._weights, long: sums._long, handoff: sums._handoff,
-      fit: sums._fit, check: null, unpriced: sums._unpriced, history: sums._history,
+      fit: sums._fit, check: null, unpriced: sums._unpriced, unreadable: sums._unreadable, history: sums._history,
     }
     return { nv, sums }
   }
@@ -717,7 +854,7 @@ export const register: Register = on => {
         compactAt: compactOff ? undefined : compactAt || sums._compactAt || undefined,
         session: sums._session ?? undefined, weights: sums._weights, long: sums._long, handoff: sums._handoff,
         fit: sums._fit, check: sums._check as Check | null, ledgerCount: ledger.length,
-        unpriced: sums._unpriced, history: sums._history, byTime: sums._byTime ?? undefined, limitSize: sums._limitSize ?? undefined, limitMix: sums._limitMix ?? undefined,
+        unpriced: sums._unpriced, unreadable: sums._unreadable, history: sums._history, byTime: sums._byTime ?? undefined, limitSize: sums._limitSize ?? undefined, limitMix: sums._limitMix ?? undefined,
       }
       await finish(io, nv, sums, nowMs, true)
     } catch (err) {
@@ -1106,7 +1243,10 @@ export const register: Register = on => {
       if (!v.refreshing && v.error) return (
         <Box paddingX={1}>
           <Text size="body" weight="semibold">Mana Pool</Text>
-          <Text size="caption" color={v.error === WAITING ? 'subtle' : 'error'} wrap="truncate">  {v.error.slice(0, 160)}</Text>
+          <Text size="caption">  </Text>
+          {v.error === WAITING
+            ? <Text size="caption" color="subtle" wrap="truncate">{v.error.slice(0, 160)}</Text>
+            : statusWord({ Text, Svg, Box }, 'error', v.error.slice(0, 160), { key: 'err0', size: 'caption', message: 'truncate' })}
         </Box>
       )
       if (!v.refreshing) return next(e)
@@ -1169,6 +1309,11 @@ export const register: Register = on => {
     // would otherwise push the buttons off the right edge or wrap a row.
     const cols = (e.props.bodyColumns as number) || 90
     const tw = (s: string) => s.length * (Svg ? 0.72 : 1) // measured: 6.3 px a character at footnote size on the desktop
+    // A status word's cells: on the desktop an image of fixed width (its
+    // symbol and textPx), which can't give way, so the fit sums take its
+    // real size; a Text on the terminal.
+    const wordCells = (t: string, o: { icon?: boolean; medium?: boolean; tabular?: boolean } = {}) =>
+      Svg ? ((o.icon === false ? 0 : ICON_W) + textPx(t, o.medium, o.tabular)) / 8.8 : tw(t) // fractional, as tw()
     const ICONS_W = 11 // the three icon buttons and the 1-cell gaps between them (about 100 px on the desktop)
 
     // A meter's colours: the gradient's two ends and the empty track, by how full it is.
@@ -1201,10 +1346,7 @@ export const register: Register = on => {
     // .en: a neutral edge for shapes of several colours (the context bar)
     // or one solid colour (a status circle), where an edge in the shape's
     // own colour would not show: white in Dark, black in Light, faint.
-    const LIFT_CSS = `<style>.ed{stroke-opacity:.4}.en{stroke:#fff;stroke-opacity:.14}.fs{flood-opacity:.45}` +
-      `@media (prefers-color-scheme:light){.ed{stroke-opacity:.45}.en{stroke:#000;stroke-opacity:.16}.fs{flood-opacity:.18}}</style>`
-    const shadowDef = (id: string) =>
-      `<filter id="${id}" x="-10%" y="-40%" width="120%" height="200%"><feDropShadow class="fs" dx="0" dy="1" stdDeviation="1" flood-color="#000"/></filter>`
+    // LIFT_CSS and shadowDef: top of the file (status symbols share them).
     const LIFT_T = 3, LIFT_B = 3
     const lift = (uid: string, W: number, H: number, edge: string) => ({
       css: LIFT_CSS,
@@ -1258,14 +1400,13 @@ export const register: Register = on => {
     // The 5H ring: the meter as a 16 px donut.  Mini draws it in place of the
     // bar while the limit would run out, so the percent and "out in" fit
     // beside it in about the space the bar alone took.
-    // The Context bar (0.10.0): what fills the context, one segment per part,
-    // across a full-width track.  Desktop and phone: an SVG (paint() gives
-    // each colour its Light value); the terminal: coloured cells, as bar().
+    // The Context bar (0.10.0): what fills the context, one segment per part.
+    // Desktop and phone: an SVG (paint() gives each colour its Light value);
+    // the terminal: coloured cells, as bar(), filling the Box it sits in.
     // A bar split into segments, each named inside itself when the name fits
     // (names: the words; inks: their colour on that segment, checked with
-    // APCA: dark ink on the start-up rose Lc 55+, white on grey and on the
-    // tool-results rose Lc 69+).  A name that doesn't fit is left out; the
-    // bar's alt text always carries all of them.
+    // APCA, see CTX_COLS in look.ts).  A name that doesn't fit is left out;
+    // the bar's alt text always carries all of them.
     // pad: px of empty space above and below (desktop), so the bar doesn't
     // touch the rows around it; a text row would be far too much (sep()).
     const stackBar = (vals: number[], cols_: string[], W: number, H: number, uid: string, alt: string, names: string[] = [], inks: string[] = [], pad = 0) => {
@@ -1301,11 +1442,14 @@ export const register: Register = on => {
         run += val
         return Math.round((run / (tot || 1)) * 100) - from
       })
+      // A name only where it fits whole, as on the desktop: a short bar cut
+      // "Start-up 96k" down to a stub.  W is in px at 8.8 a cell.
+      const cells = W / 8.8
       return (
         <Box width="100%" height={1}>
           {pcts.map((pc, i) => pc > 0 ? (
             <Box key={i} width={`${pc}%`} height={1} backgroundColor={darkOf(cols_[i]!)} overflow="hidden">
-              {names[i] ? <Text color={darkOf(inks[i] ?? '#fff')} wrap="truncate"> {names[i]}</Text> : null}
+              {names[i] && (pc / 100) * cells >= names[i]!.length + 1 ? <Text color={darkOf(inks[i] ?? '#fff')} wrap="truncate"> {names[i]}</Text> : null}
             </Box>
           ) : null)}
         </Box>
@@ -1331,31 +1475,14 @@ export const register: Register = on => {
     // W: a fixed width (Mini's pill matches its bars); otherwise sized to the label.
     // right: the pill ends at its box's right edge (its box is rounded up to
     // whole cells, so a left-aligned pill would stop a few pixels short).
-    // A status symbol's mark, drawn in a 13 px circle, by level: 0 green
-    // check, 1 blue "i", 2 amber triangle in dark ink; 3 red cross in white
-    // (APCA Lc 70, where dark ink on Runenir's red was 37), as Apple's own
-    // red symbols carry a white mark.
-    const SYM = [
-      '<path d="M3.7 6.8 5.7 8.8 9.4 4.6" fill="none" stroke="#1d1d1d" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>',
-      '<circle cx="6.5" cy="3.9" r="1" fill="#1d1d1d"/><path d="M6.5 6v3.4" stroke="#1d1d1d" stroke-width="1.7" stroke-linecap="round"/>',
-      '<path d="M6.5 3.6 9.3 8.6H3.7Z" fill="#1d1d1d" stroke="#1d1d1d" stroke-width="0.8" stroke-linejoin="round"/>',
-      '<path d="M4.4 4.4 8.6 8.6M8.6 4.4 4.4 8.6" stroke="#fff" stroke-width="1.7" stroke-linecap="round"/>',
-    ]
-    // How wide 12 px system type draws a label, by kind of character (an SVG
-    // can't measure its own text).  The words end at the symbol's right edge,
-    // so the right edges line up with the bars; erring wide only widens the
-    // gap after the circle, never runs the words into it.  The 8% on top:
-    // measured in a browser, this table ran up to 6% short on long lowercase
-    // labels ("Good moment to switch"), which ran the words into the circle.
-    const textPx = (label: string) => {
-      let w = 0
-      for (const ch of label) w += /[ijlt.,:'·!| ]/.test(ch) ? 3.4 : /[fr]/.test(ch) ? 4.2 : /[mwMW]/.test(ch) ? 9.6 : /[A-Z]/.test(ch) ? 7.6 : 6.6
-      return Math.ceil(w * 1.08)
-    }
-    const symPx = (label: string) => textPx(label) + 18 // 13 px circle, a 5 px gap at least
+    // SYM, the status symbols' marks: top of the file.
+    // A status symbol's width: the words (textPx, top of the file) end at its
+    // right edge, so the right edges line up with the bars.
+    const symPx = (label: string) => textPx(label) + 2 * SYM_R + 2 // the symbol and its glow, a 2 px gap at least
     const pill = (p: Pill, uid: string, outline = false, H = 20, W = 0, right = false) => {
       const col = LVL[p.lvl] ?? LVL[0]! // a level is always 0 to 3
-      // Full's rows (0.11.0): a status symbol and the words, no box.  The
+      // Full's rows (0.11.0): a status symbol (statusSymbol, top of the file)
+      // and the words, no box.  The
       // boxed pill touched the bar under it and was the heaviest thing on the
       // band.  The mark inside the circle repeats the level as a shape (check,
       // info, triangle, cross), so it reads without colour, as Apple's own
@@ -1363,12 +1490,18 @@ export const register: Register = on => {
       // sized to match its bars.
       if (Svg && !outline && !W) {
         const wpx = symPx(p.label)
-        const cy = H / 2, ty = Math.round(H / 2 + 4)
-        const src = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${wpx} ${H}" width="${wpx}" height="${H}">${palette()}` +
-          `${LIFT_CSS}<defs>${shadowDef(`${uid}sh`)}</defs>` +
-          `<circle cx="6.5" cy="${cy}" r="6.5" fill="${col}" filter="url(#${uid}sh)"/><circle class="en" cx="6.5" cy="${cy}" r="6" fill="none"/>` +
-          `<g transform="translate(0 ${cy - 6.5})">${SYM[p.lvl] ?? SYM[0]}</g>` +
-          `<text x="${wpx}" y="${ty}" text-anchor="end" ${FONT} font-size="12" fill="${INK}">${esc(p.label)}</text></svg>`
+        const cy = H / 2, ty = Math.round(H / 2 + 4), r = Math.min(SYM_R, H / 2)
+        // The words take their level's status-word colour, as every other
+        // status word does (wordImg, top of the file): green, amber or red,
+        // a step darker in Light.  Blue (Learning) has no status-word colour,
+        // so its words stay main text.
+        const word = WORD_AT[p.lvl]
+        const ink = word
+          ? `<style>.pw{fill:${word[0]}}@media (prefers-color-scheme:light){.pw{fill:${word[1]}}}</style>`
+          : ''
+        const src = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${wpx} ${H}" width="${wpx}" height="${H}">${palette()}${ink}` +
+          statusSymbol(p.lvl, uid, SYM_R, cy, r) +
+          `<text x="${wpx}" y="${ty}" text-anchor="end" ${FONT} font-size="12" ${word ? 'class="pw"' : `fill="${INK}"`}>${esc(p.label)}</text></svg>`
         return <Box key={uid} width={Math.ceil(wpx / 8.8)} flexShrink={0} justifyContent={right ? 'flex-end' : 'flex-start'}><Svg source={src} alt={p.label} width={wpx} height={H} /></Box>
       }
       if (Svg) {
@@ -1392,24 +1525,11 @@ export const register: Register = on => {
       return <Text key={uid} color={key} weight="bold">[{p.label}]</Text>
     }
 
-    // The prompt cache's words: green while it is active, amber ('warning')
-    // once it has expired or the model changed (the next message pays to
-    // re-cache).  Status colours only (0.11.0; was blue and amber).  The
-    // theme's own green is too pale to read as words on the Light band, so
-    // the desktop draws the green word as a small SVG whose colour follows
-    // the mode: Runenir's success green in Dark (APCA Lc 63), a deeper green
-    // in Light (Lc 62 to 73 across the looks).  Amber and the terminal use
-    // theme keys, so they follow Light, Dark and the person's terminal theme.
-    const cacheWord = (t: string, k: string, warm: boolean) => {
-      if (!warm || !Svg) return <Text key={k} size="footnote" tabular color={warm ? 'success' : 'warning'}>{t}</Text>
-      // Sized by textPx (0.11.0): 7.6 px a character left a gap after
-      // "Active" before the dot; textPx errs wide too, so "59m" keeps its m.
-      const W = textPx(t) + 1, H = 16
-      const src = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}">` +
-        `<style>.c{fill:${CACHE_GREEN[0]}}@media (prefers-color-scheme:light){.c{fill:${CACHE_GREEN[1]}}}</style>` +
-        `<text class="c" x="0" y="12" ${FONT} font-size="12" font-variant-numeric="tabular-nums">${esc(t)}</text></svg>`
-      return <Svg key={k} source={src} alt={t} width={W} height={H} />
-    }
+    // The prompt cache's words: green while it is active, amber once it has
+    // expired or the model changed (the next message pays to re-cache).
+    // Status words (statusWord, top of the file).
+    const cacheWord = (t: string, k: string, warm: boolean) =>
+      statusWord({ Text, Svg, Box }, warm ? 'success' : 'warning', t, { key: k, tabular: true })
 
     // MINI: one line.  Bars, the 5H runway when it runs out, the last turn, the worst pill.
     if (m === 'mini') {
@@ -1453,17 +1573,18 @@ export const register: Register = on => {
       // Points of 5H moved elsewhere (cloud, chat, phone): shown whenever above 0.
       const elseN = v.check?.outside ?? 0
       const elseTxt = `${elseN}%`
+      // Status words count at their drawn width (wordCells), symbol included.
       const winCells = (w: Win, short: boolean) => 2 + tw(`${tag(w)} `) + (
         w.kind !== 'five_hour' ? barCells
-          : ringMode ? 2 + tw(`${ringTxt(w)} ·${runTxt(true)}`)
-            : barCells + tw(runTxt(short)))
+          : ringMode ? 2 + wordCells(ringTxt(w), { icon: false, medium: true }) + tw(' · ') + wordCells(runTxt(true).trim(), { tabular: true })
+            : barCells + (rw5?.bad ? tw(' ') + wordCells(runTxt(short).trim(), { tabular: true }) : 0))
       const fit = { cache: d.idle !== null, away: elseN > 0, last: !!d.lt, w7: true, short: false }
       const need = () =>
         tw('Mana Pool') + (v.refreshing ? 3 : 0) + (v.money ? 2 + tw(`Session ${sesTxt}`) : 0) +
         wins.reduce((n, w) => n + (w.kind === 'seven_day' && !fit.w7 ? 0 : winCells(w, fit.short)), 0) +
-        (fit.away ? 2 + tw(`Elsewhere ${elseTxt}`) : 0) +
+        (fit.away ? 2 + tw('Elsewhere ') + wordCells(elseTxt, { tabular: true }) : 0) +
         (fit.last ? 2 + tw('Last turn ') + pillCells : 0) +
-        (fit.cache ? 2 + tw(`Cache ${cacheTxt}`) : 0)
+        (fit.cache ? 2 + tw('Cache ') + wordCells(cacheTxt, { tabular: true }) : 0)
       // One cell spare: the estimate is close, not exact.  The desktop's even
       // row also keeps its least gap (2 cells) before the buttons.
       const room = cols - 2 - ICONS_W - 1 - (Svg ? 2 : 0)
@@ -1519,18 +1640,22 @@ export const register: Register = on => {
             {w.kind === 'five_hour' && ringMode
               ? <Box alignItems="center" flexShrink={0}>
                   {ring(d.est(w) / 100, `r${w.kind}`)}
-                  <Text {...ft} weight="medium" color={toneKey(d.est(w))}> {ringTxt(w)}</Text>
-                  <Text {...ft} color="error"> ·{runTxt(true)}</Text>
+                  <Text {...ft}> </Text>
+                  {statusWord({ Text, Svg, Box }, toneKey(d.est(w)), ringTxt(w), { key: 'ringTxt', weight: 'medium', icon: false })}
+                  <Text {...ft} dimColor> · </Text>
+                  {statusWord({ Text, Svg, Box }, 'error', runTxt(true).trim(), { key: 'ringRun', tabular: true })}
                 </Box>
               : barIn(d.est(w) / 100, Svg ? (barText(w).find(t => inBar(t) <= barPx) ?? `${d.est(w).toFixed(1)}%`) : `${d.est(w).toFixed(1)}%`, barPx, 16, `m${w.kind}`)}
-            {w.kind === 'five_hour' && rw5?.bad && !ringMode ? <Text {...ft} color="error">{runTxt(fit.short)}</Text> : null}
+            {w.kind === 'five_hour' && rw5?.bad && !ringMode
+              ? <Box flexShrink={0}><Text {...ft}> </Text>{statusWord({ Text, Svg, Box }, 'error', runTxt(fit.short).trim(), { key: 'run5', tabular: true })}</Box>
+              : null}
           </Box>
         )),
         // Elsewhere: points of 5H moved with no work on this computer.
         fit.away ? (
           <Box key="away" marginLeft={ml} flexShrink={0} alignItems="center">
             <Text {...lab} wrap="truncate">Elsewhere </Text>
-            <Text {...ft} color="error">{elseTxt}</Text>
+            {statusWord({ Text, Svg, Box }, 'error', elseTxt, { key: 'elseN', tabular: true })}
           </Box>
         ) : null,
         // The last turn: grey label, then a pill coloured by the worse of
@@ -1660,6 +1785,10 @@ export const register: Register = on => {
     // Was capped at 83 cells (two 40-cell meters and a 3-cell gap), which left
     // empty space beside the band when the app's chat column is set to Wide.
     const CW = cols - 2
+    // The room the red "1% of 5H buys" word has: the row beside the label,
+    // less the " · " and Elsewhere word after it when that shows.
+    const chkElseTxt = `${chk?.outside ?? 0}% elsewhere`
+    const chkRoom = (CW - LABW) * 8.8 - ((chk?.outside ?? 0) > 0 ? textPx(' · ') + ICON_W + textPx(chkElseTxt) : 0)
     // Why this session costs what it does (numbers.ts whyView); none before the first reply.
     const wv = d.ses?.why ? whyView(d.ses.why, d.ctxTok) : null
     // The two meter columns share CW with a 3-cell gap, so a narrow band
@@ -1678,9 +1807,11 @@ export const register: Register = on => {
     // fits, instead of ending in "…": how many of `parts` fit in `room` cells.
     // The first part always stays.  wrap="truncate" stays on the rows as a
     // backstop, since the width is an estimate.
-    const fitParts = (parts: string[], room: number) => {
+    // img: the parts are one status word (an image, symbol included).
+    const fitParts = (parts: string[], room: number, img = false) => {
+      const cells = (t: string) => (img ? wordCells(t, { tabular: true }) : tw(t))
       let n = parts.length
-      while (n > 1 && tw(parts.slice(0, n).join('')) > room) n--
+      while (n > 1 && cells(parts.slice(0, n).join('')) > room) n--
       return n
     }
     // A Full row's pill, in cells (pill() sizes it to its words), and the room
@@ -1746,8 +1877,10 @@ export const register: Register = on => {
             <Text size="footnote" wrap="truncate">
               <Text size="footnote" weight="medium" tabular>{sesTxt}</Text>
               {v.money.today !== undefined ? <Text {...lab}> · today ~{dollarTxt(v.money.today)} (all sessions)</Text> : null}
-              {priceGap(v.money) ? <Text size="footnote" color="warning"> · {priceGap(v.money)}</Text> : null}
             </Text>
+            {/* The price note is a status word, so it sits after the run
+                (an SVG can't be inside one); the run before it truncates. */}
+            {priceGap(v.money) ? <Box flexShrink={0}><Text {...lab}> · </Text>{statusWord({ Text, Svg, Box }, 'warning', priceGap(v.money), { key: 'gap' })}</Box> : null}
           </Box>
         ) : null}
         {/* The two meters: how full, when they reset, and whether they last. */}
@@ -1797,12 +1930,12 @@ export const register: Register = on => {
                       terminal, which cannot sit inside a run of text. */}
                   <Box flexShrink={0}>
                     <Text {...lab}>{tag(w)}  </Text>
-                    <Text size="footnote" weight="medium" tabular dimColor={!!v.refreshing} color={toneKey(w.pct)}>{est === w.pct ? '' : '~'}{est.toFixed(2)}%</Text>{spin(`spin-${w.kind}`)}
+                    {statusWord({ Text, Svg, Box }, toneKey(w.pct), `${est === w.pct ? '' : '~'}${est.toFixed(2)}%`, { key: `pct-${w.kind}`, weight: 'medium', tabular: true, dim: !!v.refreshing, icon: false })}{spin(`spin-${w.kind}`)}
                     {showPace ? <Text {...lab}>{paceS}</Text> : null}
                   </Box>
                   <Box flexShrink={1} minWidth={0} justifyContent="flex-end">
                     {rw.bad
-                      ? <Text size="footnote" color="error" wrap="truncate">{rightTxt}</Text>
+                      ? statusWord({ Text, Svg, Box }, 'error', rightTxt ?? '', { key: `right-${w.kind}`, message: 'truncate' })
                       : <Text {...lab} wrap="truncate">{rightTxt}</Text>}
                   </Box>
                 </Box>
@@ -1850,31 +1983,38 @@ export const register: Register = on => {
           <Box flexShrink={0} marginLeft={1} alignItems="center">{key(HIST, 'k1')}<Text {...lab}> re-reading  </Text>{key(NEW, 'k2')}<Text {...lab}> new work</Text></Box>
         </Box>
 
-        {/* Context: size, % used, growth and auto-compact, with the Context pill. */}
-        <Box justifyContent="space-between">
-          <Box flexShrink={1} minWidth={0}>
-            {Lab('Context')}
-            <Text {...lab} wrap="truncate">{(() => {
-              const parts = d.detail.why.split(' · ').map((t, i) => (i ? ` · ${t}` : t))
-              return parts.slice(0, fitParts(parts, rowRoom(d.detail))).join('')
-            })()}</Text>
-          </Box>
-          {showPill(d.detail) ? <Box flexShrink={0} marginLeft={1}>{pill(d.detail, 'detail', false, 16, 0, true)}</Box> : null}
-        </Box>
-        {/* Under it, what fills the context (0.10.0): the start-up load sent
-            before any work, the conversation, and tool results. */}
-        {wv?.split ? (
-          <Box>
-            <Box width={LABW} flexShrink={0} />
-            <Box flexDirection="column" flexGrow={1} flexShrink={1} minWidth={0}>
-              {/* The names sit inside the bar (0.10.0), which saves the legend's row. */}
-              {stackBar(wv.split, [STARTUP, HIST, TOOLRES], Math.round((CW - LABW) * 8.8), 16, 'ctxsplit',
-                `Start-up ${fmt(wv.split[0])}, conversation ${fmt(wv.split[1])}, tool results ${fmt(wv.split[2])}`,
-                [`Start-up ${fmt(wv.split[0])}`, `Conversation ${fmt(wv.split[1])}`, `Tools ${fmt(wv.split[2])}`],
-                ['#1d1d1d', '#fff', '#fff'], 3)}
+        {/* Context: what fills it as a short bar, then size, % used, growth and
+            auto-compact, with the Context pill.  The bar sits where the Turns
+            strip sits above it.  It was its own full-width row until 0.11.0. */}
+        {(() => {
+          const parts = d.detail.why.split(' · ').map((t, i) => (i ? ` · ${t}` : t))
+          // The bar keeps its 16 cells; the words drop their last parts to fit
+          // beside it, as Turns does.  When even two parts wouldn't fit, the
+          // bar goes instead: the words are the row's point.
+          const BARC = 16
+          const room = rowRoom(d.detail)
+          const two = tw(parts.slice(0, 2).join(''))
+          const withBar = !!wv?.bar && room - BARC - 1 >= Math.min(two, tw(parts.join('')))
+          const words = parts.slice(0, fitParts(parts, withBar ? room - BARC - 1 : room)).join('')
+          const sp = wv?.split
+          return (
+            <Box justifyContent="space-between">
+              <Box flexShrink={1} minWidth={0}>
+                {Lab('Context')}
+                {withBar && sp ? (
+                  <Box width={BARC + 1} flexShrink={0} paddingRight={1}>
+                    {stackBar(sp, CTX_COLS, Math.round(BARC * 8.8), 12, 'ctxsplit',
+                      `Start-up ${fmt(sp[0])}, conversation ${fmt(sp[1])}, tool results ${fmt(sp[2])}`,
+                      [`Start-up ${fmt(sp[0])}`, `Conversation ${fmt(sp[1])}`, `Tools ${fmt(sp[2])}`],
+                      CTX_INKS, 2)}
+                  </Box>
+                ) : null}
+                <Text {...lab} wrap="truncate">{words}</Text>
+              </Box>
+              {showPill(d.detail) ? <Box flexShrink={0} marginLeft={1}>{pill(d.detail, 'detail', false, 16, 0, true)}</Box> : null}
             </Box>
-          </Box>
-        ) : null}
+          )
+        })()}
 
         {/* Per turn (0.10.0): this session's work per turn against the usual
             (the median of recent sessions), and what makes the difference. */}
@@ -1921,12 +2061,19 @@ export const register: Register = on => {
         {showChk || (chk?.outside ?? 0) > 0 ? (
           <Box>
             {Lab('Limit check')}
-            <Text size="footnote" wrap="truncate">
-              {!showChk ? null : chkLow
-                ? <Text size="footnote" color="error">1% of 5H buys {chkCmp}</Text>
-                : <Text size="footnote"><Text size="footnote">normal</Text><Text {...lab}> · 1% of 5H buys {chkCmp}</Text></Text>}
-              {(chk?.outside ?? 0) > 0 ? <Text size="footnote" color="error">{showChk ? ' · ' : ''}{chk!.outside}% elsewhere</Text> : null}
-            </Text>
+            {/* Red parts are status words, each with its symbol, so they
+                stand in the row rather than inside one run of text.  An image
+                word can't shrink, so the first is cut to the room left beside
+                the label and the Elsewhere part. */}
+            {!showChk ? null : chkLow
+              ? statusWord({ Text, Svg, Box }, 'error', `1% of 5H buys ${chkCmp}`, { key: 'chkLow', maxPx: chkRoom })
+              : <Text size="footnote" wrap="truncate"><Text size="footnote">normal</Text><Text {...lab}> · 1% of 5H buys {chkCmp}</Text></Text>}
+            {(chk?.outside ?? 0) > 0 ? (
+              <Box flexShrink={0}>
+                {showChk ? <Text {...lab}> · </Text> : null}
+                {statusWord({ Text, Svg, Box }, 'error', `${chk!.outside}% elsewhere`, { key: 'chkElse' })}
+              </Box>
+            ) : null}
           </Box>
         ) : null}
 
@@ -1967,37 +2114,36 @@ export const register: Register = on => {
                 const once = path === 'now' ? r.nowOnce : r.hoOnce
                 const turn = path === 'now' ? r.nowTurn : r.hoTurn
                 const best = r.pick === path
+                // A narrow column keeps the one-time cost and drops ", then …/turn".
+                const parts = [once === null ? 'unpriced' : `+${d.amt(once)}`, `, then ${d.amt(turn)}/turn`]
+                // The cheaper path is a status word (green): an image with its
+                // symbol, measured as drawn.
+                const txt = d.ok ? parts.slice(0, fitParts(parts, COLW - 1, best)).join('') : '—' // the image cuts what's still too wide
                 return (
                   <Box key={r.k} width={COLW} flexShrink={0} paddingRight={1}>
-                    <Text size="footnote" tabular color={best ? 'success' : undefined} dimColor={!best} wrap="truncate">
-                      {(() => {
-                        // A narrow column keeps the one-time cost and drops ", then …/turn".
-                        if (!d.ok) return '—'
-                        const parts = [once === null ? 'unpriced' : `+${d.amt(once)}`, `, then ${d.amt(turn)}/turn`]
-                        return parts.slice(0, fitParts(parts, COLW - 1)).join('')
-                      })()}
-                    </Text>
+                    {best && d.ok ? statusWord({ Text, Svg, Box }, 'success', txt, { tabular: true, maxPx: (COLW - 1) * 8.8 })
+                      : <Text size="footnote" tabular dimColor wrap="truncate">{txt}</Text>}
                   </Box>
                 )
               })}
             </Box>
           ))}
         </Box> : null}
-        {v.error ? <Text size="footnote" color="error">{v.error.slice(0, 160)}</Text> : null}
+        {v.error ? statusWord({ Text, Svg, Box }, 'error', v.error.slice(0, 160), { key: 'err', message: 'wrap' }) : null}
       </Box>
     )
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     started = true
-    const { Box, Text, Markdown } = $.ui.resolve(e) as any
+    const { Box, Text, Svg, Markdown } = $.ui.resolve(e) as any
     const v = await read($, view)
     const last = await lastOf($, v)
     const ledger = ((await $.store.get('ledger').catch(() => [])) ?? []) as LedgerRow[]
     if (!v) return <Text dimColor>Reading transcripts...</Text>
     return (
       <Box flexDirection="column">
-        {v.error && <Text color="red">{v.error}</Text>}
+        {v.error ? statusWord({ Text, Svg, Box }, 'error', v.error, { size: 'footnote', message: 'wrap' }) : null}
         <Markdown text={manualText(v, last, Date.now(), ledger)} />
       </Box>
     )
@@ -2096,7 +2242,9 @@ export const register: Register = on => {
       <Box key={title} flexDirection="column" marginTop={1}>
         <Box justifyContent="space-between">
           <Text size="footnote" weight="semibold">{title}</Text>
-          {c.right ? <Text size="footnote" color={c.rightBad ? 'error' : undefined} dimColor={!c.rightBad}>{c.right}</Text> : null}
+          {!c.right ? null : c.rightBad
+            ? statusWord({ Text, Svg, Box }, 'error', c.right, { key: `bad-${title}` })
+            : <Text size="footnote" dimColor>{c.right}</Text>}
         </Box>
         {fits.has(c) ? <Svg source={c.svg} alt={c.alt} isInteractive {...dims(c.svg)} />
           : <Text size="footnote" dimColor>Too much to draw at this range</Text>}
@@ -2298,10 +2446,10 @@ export const register: Register = on => {
                     {/* A session past the usual range of per turn: how much, and its main cause. */}
                     {heavy ? (
                       <Box marginLeft={oneDay ? 10 : 16}>
-                        <Text size="footnote" wrap="truncate">
-                          <Text size="footnote" color="warning">{w!.ratio!.toFixed(1)}x usual per turn</Text>
-                          {w!.cause ? <Text size="footnote" dimColor> · {w!.cause}</Text> : null}
-                        </Text>
+                        {/* The ratio is a status word (amber), so it stands
+                            before the cause rather than inside its run. */}
+                        <Box flexShrink={0}>{statusWord({ Text, Svg, Box }, 'warning', `${w!.ratio!.toFixed(1)}x usual per turn`, { key: 'ratio' })}</Box>
+                        {w!.cause ? <Text size="footnote" dimColor wrap="truncate"> · {w!.cause}</Text> : null}
                       </Box>
                     ) : null}
                   </Box>

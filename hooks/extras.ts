@@ -25,12 +25,19 @@ const TYPES = ['full', 'fable'] as const
 const typeName = (t: string) => (t === 'fable' ? 'Fable' : 'Full')
 
 // The saved value comes back from the store: check every field before use.
+// A credit needs a real amount (as `credits add` takes it: 0 or more), or a
+// damaged entry would read as $0.00 instead of being dropped.
+const okCredit = (e: Extra) =>
+  typeof e.amount === 'number' && Number.isFinite(e.amount) && e.amount >= 0
+  && (e.name == null || typeof e.name === 'string')
+  && (e.every == null || e.every === 'week' || e.every === 'month')
+const okReset = (e: Extra) => (e.type === 'full' || e.type === 'fable') && typeof e.count === 'number' && e.count > 0
 export const loadExtras = (raw: unknown): Extras => {
   const r = raw as Partial<Extras> | null | undefined
   if (!r || !Array.isArray(r.list)) return { list: [] }
   const list = r.list.filter((e): e is Extra => !!e && typeof e === 'object'
-    && typeof e.id === 'number' && (e.kind === 'reset' || e.kind === 'credit') && Number.isFinite(e.expires)
-    && (e.kind === 'credit' || ((e.type === 'full' || e.type === 'fable') && typeof e.count === 'number' && e.count > 0)))
+    && typeof e.id === 'number' && Number.isFinite(e.expires)
+    && (e.kind === 'credit' ? okCredit(e) : e.kind === 'reset' && okReset(e)))
   const u = r.used
   const t = u?.took
   const took = t && typeof t.id === 'number' && (t.type === 'full' || t.type === 'fable') && Number.isFinite(t.expires) ? t : undefined

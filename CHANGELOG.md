@@ -2,6 +2,17 @@
 
 All notable changes to Mana Pool.  Versions follow `version` in `.claude-plugin/plugin.json`.  To update: `claude plugin update manapool@aegisnir-plugins` from a shell (or `manapool@manapool` if you installed from the older listing); the new version loads in the next session.
 
+## Unreleased
+
+- **One red for words too.**  Red words ("Runs out in", "Limit reached", Elsewhere) were the app theme's red, a second red beside the status red.  On the desktop they're now Runenir's danger-text, `#fe5166`, in Dark.  The terminal keeps its own theme's red.
+- **Status words in Runenir's colours, readable in Light.**  Percents, the cache, the cheaper switch path, "usual per turn", the price note and the verdict at the end of a Full row (Getting long, 5.0x usual) use Runenir's green `#35d399` and amber `#fbbf25` in Dark.  In Light each status colour is the same hue a step darker (green `#00724e`, amber `#805f06`, red `#bf0037`), just enough to read on every look's Light band: Runenir's own were too pale there.  On the desktop and phone a status word is drawn as an image with its symbol, since only an image follows Light and Dark; it can't be selected.  The terminal keeps its own theme's colours.
+- **Errors in plain text with a red ✕.**  A long error message stays ordinary text so it can wrap, with the red ✕ in front carrying the colour.
+- **Status words carry their symbol.**  On the desktop each green, amber or red status word has its ✓ ▲ ✕ symbol in front, so the level reads from the shape too.  Percents don't: the bar beside them already shows it.
+- **Context bar at the start of its row.**  The bar that splits the context into start-up, conversation and tool results moved from under Context to the start of the Context row, in three shades of plum.  It shows once the conversation and tool results reach 2% of the context (the first turn is all start-up), and goes when the row is too narrow.  With no cause to name, Per turn now says how the session compares with usual ("1.1x usual · within usual range", or "no single cause" past it) instead of repeating sizes the bar already shows.
+- **Unreadable replies.**  A reply whose log line is damaged used to drop out of every total without a trace.  `scan.py` now counts them, and the manual's Data status shows **Unreadable replies** for the last 29 days.  The first scan after updating re-reads every log once.
+- **Damaged credits are dropped.**  A saved credit without a real amount (0 or more) used to read as $0.00.  It's now dropped, like a damaged reset.
+- **Status symbols glow.**  Every status circle is Runenir's exact colour in both modes, with a soft glow in its own colour in place of the shadow and edge.  The edge made the red look darker than it is.  The marks sit centred in their circles.
+
 ## 0.11.0 (2026-12-09)
 
 A quieter band, and colours that mean the same thing in every look.
