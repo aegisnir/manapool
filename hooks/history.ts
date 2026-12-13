@@ -184,7 +184,10 @@ export type SuPart = { name: string; label: string; col: string; latest: number;
 // One of the range's costliest sessions: the day it first worked, turns,
 // largest context, work per turn as times usual, the main cause past the
 // usual range ('' within it), and its share of the range's work.
-export type Costly = { day: string; turns: number; peak: number; x: number; cause: string; share: number }
+// x: work per turn against the usual; null for a session with none of your
+// messages in the range (its replies ran on from before it, or it only ran
+// subagents that day), which has no per turn and no cause to name.
+export type Costly = { day: string; turns: number; peak: number; x: number | null; cause: string; share: number }
 type HistView = {
   ok: boolean; full: boolean; unit: string
   tiles: { svg: string; alt: string } | null
@@ -1406,7 +1409,13 @@ export const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last
       sess.set(id, s)
     }
   })
-  const all = [...sess.values()].filter(s => s.n > 0 && s.u > 0)
+  // Per turn needs a turn, so its figures use the sessions that have one.
+  // A session with work but none of your messages in the range still worked:
+  // it stays in Costliest sessions and in the total the shares are taken of.
+  // Before 0.11.2 it was dropped from both, so a big one went unseen and
+  // every other session's share read high.
+  const worked = [...sess.values()].filter(s => s.u > 0)
+  const all = worked.filter(s => s.n > 0)
   const pers = all.map(s => s.u / s.n)
   const usual = pers.length >= WHY_MIN ? median(pers) : 0
   const lo = usual > 0 ? quant(pers, 0.25) / usual : 0
@@ -1723,8 +1732,12 @@ export const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last
     // Costliest sessions (0.10.0): the eight with the most work in the range,
     // their share of it, and the Per turn row's main cause when past the
     // usual range.
-    const totW = all.reduce((a, s) => a + s.u, 0)
-    for (const s of [...all].sort((a, b) => b.u - a.u).slice(0, 8)) {
+    const totW = worked.reduce((a, s) => a + s.u, 0)
+    for (const s of [...worked].sort((a, b) => b.u - a.u).slice(0, 8)) {
+      if (s.n <= 0) {
+        costly.push({ day: keys[s.first]!, turns: 0, peak: s.pk, x: null, cause: '', share: totW > 0 ? s.u / totW : 0 })
+        continue
+      }
       const x = s.u / s.n / usual
       const first = x > high ? causesOf({
         startup: s.su, usualStartup: sus.length >= WHY_MIN ? median(sus) : null, peak: s.pk, usualPeak: pks.length >= WHY_MIN ? median(pks) : null,

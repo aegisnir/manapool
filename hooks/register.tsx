@@ -2644,10 +2644,10 @@ export const register: Register = on => {
                 <Box width={8} flexShrink={0}><Text size="footnote">{shortKey(c.day)}</Text></Box>
                 <Box width={6} flexShrink={0} justifyContent="flex-end"><Text size="footnote" tabular>{c.turns}</Text></Box>
                 <Box width={8} flexShrink={0} justifyContent="flex-end"><Text size="footnote" tabular>{fmt(c.peak)}</Text></Box>
-                <Box width={9} flexShrink={0} justifyContent="flex-end"><Text size="footnote" tabular>{`${c.x >= 10 ? Math.round(c.x) : c.x.toFixed(1)}x`}</Text></Box>
+                <Box width={9} flexShrink={0} justifyContent="flex-end"><Text size="footnote" tabular>{c.x === null ? '–' : `${c.x >= 10 ? Math.round(c.x) : c.x.toFixed(1)}x`}</Text></Box>
                 <Box width={7} flexShrink={0} justifyContent="flex-end"><Text size="footnote" tabular>{`${(c.share * 100).toFixed(c.share < 0.1 ? 1 : 0)}%`}</Text></Box>
                 <Box width={2} flexShrink={0} />
-                <Box flexGrow={1} flexShrink={1} minWidth={0}><Text size="footnote" dimColor={!c.cause} wrap="truncate">{c.cause || 'Within usual range'}</Text></Box>
+                <Box flexGrow={1} flexShrink={1} minWidth={0}><Text size="footnote" dimColor={!c.cause} wrap="truncate">{c.cause || (c.x === null ? '–' : 'Within usual range')}</Text></Box>
               </Box>
             ))}
           </Box>

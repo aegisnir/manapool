@@ -2642,6 +2642,19 @@ test('Context and cost: long sessions, their share, and the costliest list', () 
   expect(hv.costly.length).toBe(8)
   expect(hv.costly[0]?.cause).toBe('Long context')
   expect(hv.costly[0]?.turns).toBe(10)
+  // A session with work but none of your messages in the range (its replies
+  // ran on from before it) is still the costliest, with no per turn and no
+  // cause, and its work is in the total the shares are taken of.
+  const v2: any = { ...withWhy(WHY_USUAL), history: trendDays() }
+  const k2 = Object.keys(v2.history.days).sort().pop()!
+  v2.history.days[k2].w.push(['quiet-1', 500000, 0, 40000, 300000, 0, 0, 0.2, 0.05])
+  v2.history.days[k2].m.opus += 500000
+  const hq = historyView(v2, [], 30, null, NOW, 424, false)
+  expect(hq.costly.length).toBe(8)
+  expect([hq.costly[0]?.turns, hq.costly[0]?.x, hq.costly[0]?.cause]).toEqual([0, null, ''])
+  expect(hq.costly[0]!.share).toBeGreaterThan(0.5)
+  expect(hq.costly[1]!.share).toBeLessThan(hv.costly[0]!.share)  // the others' shares no longer read high
+  expect(hq.perTurn?.right).toBe(hv.perTurn?.right)             // per turn is untouched: it has no turn to count
   for (const w of [424, 890]) for (const r of [7, 30, 90] as const) expect((historyView(v, [], r, null, NOW, w, false).ctxCost?.svg.length ?? 0) < 131072).toBe(true)
 })
 
