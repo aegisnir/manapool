@@ -129,10 +129,15 @@ export type PartShares = {
   subagents: number; writing: number; thinking: number; startup: number; conversation: number; tools: number
   reread: number; mcp: number | null; skills: number | null; claudeMd: number | null
 }
+// A session's work in the range, as its parts add up to it (list units).
+// partShares divides by it, and the Cost view takes each subagent's share of
+// it, so the list under a session and the session's bar say the same.
+export const partsWork = (p: SessParts | undefined) =>
+  (p ? p.sub + p.out + p.th + p.su[0] + p.su[1] + p.cv[0] + p.cv[1] + p.tr[0] + p.tr[1] : 0)
 export const partShares = (p: SessParts | undefined): PartShares | null => {
   if (!p) return null
   const su = p.su[0] + p.su[1], cv = p.cv[0] + p.cv[1], tr = p.tr[0] + p.tr[1]
-  const tot = p.sub + p.out + p.th + su + cv + tr
+  const tot = partsWork(p)
   if (!(tot > 0)) return null
   const of = (i: 0 | 1 | 2) => (p.sup ? (su / tot) * p.sup[i] : null)
   return {

@@ -2830,6 +2830,45 @@ test('History view Cost: session bars once the sessions are read', async ($, on)
   for (const t of ['Share', 'Cause']) expect(w).toContain(t)
 })
 
+// Costliest sessions: a session that ran subagents has the drill-down's line
+// under its row, and a click lists them there.  Shares are of the session's
+// parts and nothing is weighed by model, so the line says what the bar's
+// Subagents part says (A: 500 of 1,000 units).  No line for B (no subagents),
+// C (two sessions share its 8 characters) or D (no logs left).
+test('History view Cost: a click on a session\'s subagents line lists them under its row', async ($, on) => {
+  const { v, k } = barView()
+  const sess = { ...sessOf(barSess(k).rows, 30), parts: barSess(k).parts, agents: {
+    [BAR_A]: [['agent-aaa', 100, 3, t0 + 10, t0 + 70, 'opus', 'agent'], ['agent-bbb', 400, 5, t0 + 20, t0 + 400, 'haiku', 'workflow']],
+    [BAR_C1]: [['agent-ccc', 50, 1, t0, t0 + 5, 'opus', 'agent']],
+  } }
+  const keep: Record<string, [string, unknown]> = { hist: ['hist-1', v], range: ['range-1', 30], hview: ['hview-1', 'cost'], sess: ['sess-1', sess] }
+  // A seeded value stands in only until the mod writes that key, so the click's write is read back.
+  on('state.get', async (_: unknown, e: any, next: any) => {
+    const r: any = await next(e)
+    const kept = keep[e.key]
+    const ver = r?.value?.version ?? r?.version ?? 0
+    return kept && !ver ? { value: { value: { shape: kept[0], value: kept[1] }, version: 0 } } : r
+  })
+  on('store.get', () => ({ value: [] }))
+  const ui: any = await $.ui.mount({ plugin: 'manapool', component: 'Pane', requestId: 'manapool-history', surface: 'desktop',
+    props: { title: 'Mana Pool History', isFocused: false, bodyColumns: 60, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} } } as any)
+  const labels = async () => ((await ui.findAll({ type: 'Button' })) as any[]).map(b => String(b.props?.label ?? b.label ?? ''))
+  expect((await labels()).filter(l => l.includes('of session'))).toEqual(['▸ 2 subagents · 50% of session'])
+  expect(await svgText(ui)).toContain('50% of session · 33% of work')   // the bar's Subagents part, the same share
+  expect(await words(ui)).not.toContain('agent-aaa')
+  await ui.press({ key: `cagents-${BAR_A}` })
+  expect(await labels()).toContain('▾ 2 subagents · 50% of session')
+  const w = await words(ui)
+  expect(w).toContain('Subagent')
+  expect(w.indexOf('Workflow · agent-bbb')).toBeLessThan(w.indexOf('agent-aaa'))  // biggest first
+  // bbb: 40% of the session, and 27% of the range's work (A is two thirds of it); aaa: 10% and 6.7%
+  for (const t of ['40%', '27%', '10%', '6.7%']) expect(w).toContain(t)
+  expect(w).not.toContain('agent-ccc')
+  await ui.press({ key: `cagents-${BAR_A}` })
+  expect(await words(ui)).not.toContain('agent-aaa')
+  await ui.unmount()
+})
+
 // The band fits its slot (0.10.0): Other models shows only when the whole
 // band fits in maxRows, so it never scrolls for it.
 test('band: Other models shows when there is room, and goes when there is not', async ($, on) => {

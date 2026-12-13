@@ -1797,15 +1797,26 @@ export const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last
 // sess: the sessions read for this range (null: not read yet).
 // name: a project folder as shown (Project 1, 2... under Hide Names).
 export type BarSess = Pick<Sess, 'rows' | 'parts' | 'loading' | 'error'> | null
+// History keeps the first 8 characters of a session's id; the sessions read
+// for the range have all of it.  fullIds: each short id's full ids there.
+// fullId: the one session a short id means, null when none was read or two
+// share the 8 characters (the row could be either).
+export const fullIds = (rows: Sess['rows'] | undefined) => {
+  const m = new Map<string, Set<string>>()
+  for (const r of rows ?? []) m.set(r[0].slice(0, 8), (m.get(r[0].slice(0, 8)) ?? new Set<string>()).add(r[0]))
+  return m
+}
+export const fullId = (ids: Map<string, Set<string>>, short: string) => {
+  const s = ids.get(short)
+  return s?.size === 1 ? [...s][0]! : null
+}
 export const costlyBars = (costly: Costly[], sess: BarSess, name: (project: string) => string, range: HistRange, width = 424): Chart | null => {
   if (!costly.length) return null
   HW = Math.max(300, Math.min(1100, Math.floor(width))) - 16 // as historyView sets it
-  // Each 8-character id's full ids in the range, and each session's project
-  // (from its earliest day's row).
-  const full = new Map<string, Set<string>>(), projOf = new Map<string, [string, string]>()
+  // Each 8-character id's full ids in the range (fullIds), and each
+  // session's project (from its earliest day's row).
+  const full = fullIds(sess?.rows), projOf = new Map<string, [string, string]>()
   for (const r of sess?.rows ?? []) {
-    const k = r[0].slice(0, 8)
-    full.set(k, (full.get(k) ?? new Set<string>()).add(r[0]))
     const had = projOf.get(r[0])
     if (!had || r[1] < had[0]) projOf.set(r[0], [r[1], r[2]])
   }
@@ -1827,7 +1838,7 @@ export const costlyBars = (costly: Costly[], sess: BarSess, name: (project: stri
   costly.forEach((c, i) => {
     const y = i * rowH + 4
     const ids = full.get(c.sid)
-    const sid = ids?.size === 1 ? [...ids][0]! : null
+    const sid = fullId(full, c.sid)
     const p = sid ? sess?.parts?.[sid] : undefined
     const sh = partShares(p)
     const proj = sid ? name(projOf.get(sid)![1]) : ''

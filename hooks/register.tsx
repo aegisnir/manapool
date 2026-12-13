@@ -6,11 +6,11 @@ import { CMD, KEEP_SESSION_MS, MAX_LEDGER, MAX_SESSIONS, NO_TOKENS, SPAN, TTL_MS
 import type { Pill } from './numbers.js'
 import { STATUS, WORD, CTX_COLS, CTX_INKS, DEFAULT_LOOK, pair, FONT, HIST, INK, LOOKS, LOOK_NAMES, LVL, LVL_KEY, ME, MODEL_COL, NEW, SEP, SPIN_SVG, SURFACE, SWITCH_ON, darkOf, hexOk, lookFromScene, lookOf, mix, paint, palette, setLook, shiftEnd, shiftStart, swatchSvg, switchSvg, tipOk, toLook, toneKey } from './look.js'
 import type { LookName, Ok, WordLevel } from './look.js'
-import { costlyBars, historyView, keyOfDay, sharePct } from './history.js'
+import { costlyBars, fullId, fullIds, historyView, keyOfDay, sharePct } from './history.js'
 import type { Chart, HistRange } from './history.js'
 import { manualText } from './manual.js'
-import { DRILL_ROWS, agentList, agentsTxt, drillCsv, drillFile, drillList, drillWhy, lengthTxt, shareTxt, startTxt, workTxt } from './drill.js'
-import type { DrillScale } from './drill.js'
+import { AGENT_ROWS, DRILL_ROWS, agentList, agentsTxt, drillCsv, drillFile, drillList, drillWhy, lengthTxt, partsWork, shareTxt, startTxt, workTxt } from './drill.js'
+import type { AgentList, DrillScale } from './drill.js'
 import { TREE, rowsFor } from './typeahead.js'
 import { applyUse, bandRow, creditsCommand, dueReminders, loadExtras, pruneExtras, resetsCommand, seenUse, useText } from './extras.js'
 
@@ -192,6 +192,11 @@ const HIST_EVERY_MS = 5 * 60 * 1000
 // sessions are read from the transcripts when asked, never kept.
 const drillAtom = atom({ plugin: 'manapool', key: 'drill' } as const, null, { shape: 'drill-1' })
 const sessAtom = atom({ plugin: 'manapool', key: 'sess' } as const, null, { shape: 'sess-1' })
+// Costliest sessions (the Cost view): the session whose subagents are listed
+// under its row ('' for none, so one list at a time).  Its own small state:
+// the drill-down keeps its open session in drillAtom, which is null while
+// the charts show.
+const costOpenAtom = atom({ plugin: 'manapool', key: 'costOpen' } as const, '', { shape: 'costopen-1' })
 // Hide Names: projects show as Project 1, 2... in the History pane and its
 // export, for screenshots.  The store keeps it for later sessions.
 const namesAtom = atom({ plugin: 'manapool', key: 'hideNames' } as const, false, { shape: 'names-1' })
@@ -2181,6 +2186,7 @@ export const register: Register = on => {
     const hide = !!(await read($, namesAtom))
     const drill = (await read($, drillAtom)) as Drill | null
     const sess = (await read($, sessAtom)) as Sess | null
+    const costOpen = String((await read($, costOpenAtom)) ?? '')
     const hview = ((await read($, hviewAtom)) ?? 'limits') as HView
     const picked = ((await read($, pickAtom)) ?? null) as string | null
     const chartW = cols > 0 ? cols * 8.8 - 12 : 424
@@ -2288,6 +2294,8 @@ export const register: Register = on => {
     // Costliest sessions as bars: the table's rows, cut into what their work
     // went on once the sessions are read (outlines until then).
     const bars = costlyBars(hv.costly, inSpan, name, range, chartW)
+    // History's short ids, as the sessions read know them (for each row's subagents).
+    const costIds = fullIds(inSpan?.rows)
     // The app refuses the whole pane over a Select with more than 64 options,
     // and 90D can hold 90 days with work.  So past 31 days, days go by month:
     // under Daily, the last 30 days and then one entry per older month; in the
@@ -2338,6 +2346,8 @@ export const register: Register = on => {
     // after that margin was set, so they count against it too.
     const PANE_MAX = 255000, SVG_MAX = 131072
     let used = JSON.stringify([dayMenu, projMenu]).length + 2 * switchSvg(true, SWITCH_ON[theme.look]).length
+    // Costliest sessions with a session's subagents open: a model swatch a row.
+    if (hview === 'cost' && costOpen) used += AGENT_ROWS * swatchSvg(MODEL_COL.other!).length
     const fits = new Set<{ svg: string }>()
     // Only the view on screen counts.  Within it, charts that drew before
     // 0.10.0 come first, so a new one never pushes out an older one.
@@ -2351,6 +2361,45 @@ export const register: Register = on => {
       const keys = (c as Chart | null)?.legend?.reduce((n, it) => n + swatchSvg(it.col, it.glyph).length, 0) ?? 0
       if (c && c.svg.length < SVG_MAX && used + c.svg.length + keys < PANE_MAX) { fits.add(c); used += c.svg.length + keys }
     }
+    // --- A session's subagents, listed under it (the drill-down's sessions,
+    // and Costliest sessions in the Cost view) ---
+    // One cell of a list row: a fixed width in cells, or what is left.
+    const cell = (k: string, w: number | null, txt: string, right = false, dim = false) => (
+      <Box key={k} {...(w ? { width: w, flexShrink: 0 } : { flexGrow: 1, flexShrink: 1 })} justifyContent={right ? 'flex-end' : 'flex-start'}>
+        <Text size="footnote" tabular wrap="truncate-end" dimColor={dim}>{txt}</Text>
+      </Box>
+    )
+    // One subagent: start and length (in the session row's own columns in
+    // the drill-down), then its name, model, share of the session and work.
+    // oneDay: the start is a clock time alone (a list of one day).
+    const agentLine = (k: string, c: { start: string; len: string; label: string; model: string; col?: string; share: string; work: string }, oneDay: boolean, head = false) => (
+      <Box key={k} columnGap={1}>
+        {cell('s', oneDay ? 9 : 15, c.start, false, true)}
+        {cell('l', 7, c.len, false, true)}
+        {cell('a', null, c.label, false, head)}
+        <Box key="m" width={9} flexShrink={0} alignItems="center">
+          {c.col && Svg ? <Svg source={swatchSvg(c.col)} alt="" width={11} height={13} /> : null}
+          {c.col && !Svg ? <Text size="footnote" color={darkOf(c.col)}>■ </Text> : null}
+          <Text size="footnote" dimColor>{c.col && Svg ? ' ' : ''}{c.model}</Text>
+        </Box>
+        {cell('h', 5, c.share, true, true)}
+        {cell('w', 7, c.work, true, head)}
+      </Box>
+    )
+    // The opened list: a head row, the biggest subagents, then the rest in
+    // one row.  work: what a row's last column says, from its work and its
+    // share of the session (the drill-down: of 7D; the Cost view: of the
+    // range's work, as its bars and table do).
+    const agentRows = (key: string, ag: AgentList, oneDay: boolean, work: (units: number, share: number) => string) => (
+      <Box flexDirection="column">
+        {agentLine(`${key}-ah`, { start: 'Start', len: 'Length', label: 'Subagent', model: 'Model', share: 'Share', work: 'Work' }, oneDay, true)}
+        {ag.lines.map((a, i) => agentLine(`${key}-a${i}`, {
+          start: startTxt(a.start, oneDay), len: lengthTxt(a), label: a.label,
+          model: cap(a.model), col: MODEL_COL[a.model] ?? MODEL_COL.other, share: shareTxt(a.share), work: work(a.units, a.share),
+        }, oneDay))}
+        {ag.more > 0 ? agentLine(`${key}-am`, { start: '', len: '', label: `${ag.more} more`, model: '', share: shareTxt(ag.moreShare), work: work(ag.moreUnits, ag.moreShare) }, oneDay, true) : null}
+      </Box>
+    )
     const drillView = (() => {
       if (!drill) return null
       // A project picked at a longer range may have no work in this one: all
@@ -2395,11 +2444,6 @@ export const register: Register = on => {
         </Box>
       )
       // One row: start, length, project (when not picked), model, turns, work.
-      const cell = (k: string, w: number | null, txt: string, right = false, dim = false) => (
-        <Box key={k} {...(w ? { width: w, flexShrink: 0 } : { flexGrow: 1, flexShrink: 1 })} justifyContent={right ? 'flex-end' : 'flex-start'}>
-          <Text size="footnote" tabular wrap="truncate-end" dimColor={dim}>{txt}</Text>
-        </Box>
-      )
       const line = (k: string, c: { start: string; len: string; proj: string; model: string; col?: string; turns: string; work: string }, dim = false) => (
         <Box key={k} columnGap={1}>
           {cell('s', oneDay ? 9 : 15, c.start, false, dim)}
@@ -2413,23 +2457,6 @@ export const register: Register = on => {
           </Box>
           {cell('t', 5, c.turns, true, dim)}
           {cell('w', 7, c.work, true, dim)}
-        </Box>
-      )
-      // One of a session's subagents, under the session when it is opened:
-      // start and length in the session's own columns, then its name, model,
-      // share of the session and work.
-      const agentLine = (k: string, c: { start: string; len: string; label: string; model: string; col?: string; share: string; work: string }, head = false) => (
-        <Box key={k} columnGap={1}>
-          {cell('s', oneDay ? 9 : 15, c.start, false, true)}
-          {cell('l', 7, c.len, false, true)}
-          {cell('a', null, c.label, false, head)}
-          <Box key="m" width={9} flexShrink={0} alignItems="center">
-            {c.col && Svg ? <Svg source={swatchSvg(c.col)} alt="" width={11} height={13} /> : null}
-            {c.col && !Svg ? <Text size="footnote" color={darkOf(c.col)}>■ </Text> : null}
-            <Text size="footnote" dimColor>{c.col && Svg ? ' ' : ''}{c.model}</Text>
-          </Box>
-          {cell('h', 5, c.share, true, true)}
-          {cell('w', 7, c.work, true, head)}
         </Box>
       )
       const status = inSpan?.error ? inSpan.error
@@ -2497,16 +2524,7 @@ export const register: Register = on => {
                           onPress={() => update($, drillAtom, d => (d ? { ...d, open: open ? '' : l.sid } : d) as any)} />
                       </Box>
                     ) : null}
-                    {ag && open ? (
-                      <Box flexDirection="column">
-                        {agentLine(`${l.sid}-ah`, { start: 'Start', len: 'Length', label: 'Subagent', model: 'Model', share: 'Share', work: 'Work' }, true)}
-                        {ag.lines.map((a, i) => agentLine(`${l.sid}-a${i}`, {
-                          start: startTxt(a.start, oneDay), len: lengthTxt(a), label: a.label,
-                          model: cap(a.model), col: MODEL_COL[a.model] ?? MODEL_COL.other, share: shareTxt(a.share), work: workTxt(a.units, hv.per7, usdPer),
-                        }))}
-                        {ag.more > 0 ? agentLine(`${l.sid}-am`, { start: '', len: '', label: `${ag.more} more`, model: '', share: shareTxt(ag.moreShare), work: workTxt(ag.moreUnits, hv.per7, usdPer) }, true) : null}
-                      </Box>
-                    ) : null}
+                    {ag && open ? agentRows(l.sid, ag, oneDay, u => workTxt(u, hv.per7, usdPer)) : null}
                   </Box>
                 )
               })}
@@ -2682,7 +2700,8 @@ export const register: Register = on => {
         ) : null)}
         {section('Context and cost', hv.ctxCost, hv.ctxCost?.note ? <Text size="footnote" dimColor>{hv.ctxCost.note}</Text> : null)}
         {/* Costliest sessions: bars of what each session's work went on
-            (costlyBars), then the table (text, so it has no size budget).
+            (costlyBars), then the table (text, so it has no size budget),
+            where a session's subagents open under its row.
             The note explains the bars, so it goes when they are not drawn.
             The button is for a pane that came up on this view without a
             read being asked for. */}
@@ -2701,17 +2720,37 @@ export const register: Register = on => {
               <Box width={2} flexShrink={0} />
               <Box flexGrow={1} flexShrink={1} minWidth={0}><Text size="footnote" dimColor>Cause</Text></Box>
             </Box>
-            {hv.costly.map((c, i) => (
-              <Box key={`costly-${i}`}>
-                <Box width={8} flexShrink={0}><Text size="footnote">{shortKey(c.day)}</Text></Box>
-                <Box width={6} flexShrink={0} justifyContent="flex-end"><Text size="footnote" tabular>{c.turns}</Text></Box>
-                <Box width={8} flexShrink={0} justifyContent="flex-end"><Text size="footnote" tabular>{fmt(c.peak)}</Text></Box>
-                <Box width={9} flexShrink={0} justifyContent="flex-end"><Text size="footnote" tabular>{c.x === null ? '–' : `${c.x >= 10 ? Math.round(c.x) : c.x.toFixed(1)}x`}</Text></Box>
-                <Box width={7} flexShrink={0} justifyContent="flex-end"><Text size="footnote" tabular>{sharePct(c.share)}</Text></Box>
-                <Box width={2} flexShrink={0} />
-                <Box flexGrow={1} flexShrink={1} minWidth={0}><Text size="footnote" dimColor={!c.cause} wrap="truncate">{c.cause || (c.x === null ? '–' : 'Within usual range')}</Text></Box>
-              </Box>
-            ))}
+            {hv.costly.map((c, i) => {
+              // Its subagents, once the sessions are read: one line that opens
+              // their list under the row, as in the drill-down.  Work is not
+              // weighed here and shares are of the session's parts, so the line
+              // says what the bar's Subagents part says.  No line for a row
+              // that could be two sessions, or one whose logs are gone.
+              const sid = fullId(costIds, c.sid)
+              const ag = sid ? agentList(inSpan?.agents?.[sid], () => 1, partsWork(inSpan?.parts?.[sid])) : null
+              const open = !!ag && costOpen === sid
+              return (
+                <Box key={`costly-${i}`} flexDirection="column">
+                  <Box>
+                    <Box width={8} flexShrink={0}><Text size="footnote">{shortKey(c.day)}</Text></Box>
+                    <Box width={6} flexShrink={0} justifyContent="flex-end"><Text size="footnote" tabular>{c.turns}</Text></Box>
+                    <Box width={8} flexShrink={0} justifyContent="flex-end"><Text size="footnote" tabular>{fmt(c.peak)}</Text></Box>
+                    <Box width={9} flexShrink={0} justifyContent="flex-end"><Text size="footnote" tabular>{c.x === null ? '–' : `${c.x >= 10 ? Math.round(c.x) : c.x.toFixed(1)}x`}</Text></Box>
+                    <Box width={7} flexShrink={0} justifyContent="flex-end"><Text size="footnote" tabular>{sharePct(c.share)}</Text></Box>
+                    <Box width={2} flexShrink={0} />
+                    <Box flexGrow={1} flexShrink={1} minWidth={0}><Text size="footnote" dimColor={!c.cause} wrap="truncate">{c.cause || (c.x === null ? '–' : 'Within usual range')}</Text></Box>
+                  </Box>
+                  {ag && ag.share > 0 ? (
+                    <Box marginLeft={8}>
+                      <Button key={`cagents-${sid}`} label={`${open ? '▾' : '▸'} ${agentsTxt(ag)}`} plain dimColor
+                        onPress={() => update($, costOpenAtom, () => (open ? '' : sid) as any)} />
+                    </Box>
+                  ) : null}
+                  {/* Work: each one's share of the range's work, as the table's Share. */}
+                  {ag && ag.share > 0 && open ? agentRows(`c-${sid}`, ag, false, (_u, share) => sharePct(share * c.share)) : null}
+                </Box>
+              )
+            })}
           </Box>
         ) : null)}
         {section('Start-up parts', hv.startup, <Text size="footnote" dimColor>This session.  Sent on the first turn, after each cache miss, and by each subagent.</Text>)}

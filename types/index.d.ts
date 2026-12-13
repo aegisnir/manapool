@@ -251,6 +251,8 @@ declare module 'claude-code' {
       hview: Shaped<'limits' | 'activity' | 'cost'>
       // The start-up part picked in Cost's parts table (null: none).
       pick: Shaped<string | null>
+      // Costliest sessions: the session whose subagents are listed under its row ('' for none).
+      costOpen: Shaped<string>
     }
   }
 }
