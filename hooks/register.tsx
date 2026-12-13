@@ -6,7 +6,7 @@ import { CMD, KEEP_SESSION_MS, MAX_LEDGER, MAX_SESSIONS, NO_TOKENS, SPAN, TTL_MS
 import type { Pill } from './numbers.js'
 import { STATUS, WORD, CTX_COLS, CTX_INKS, DEFAULT_LOOK, pair, FONT, HIST, INK, LOOKS, LOOK_NAMES, LVL, LVL_KEY, ME, MODEL_COL, NEW, SEP, SPIN_SVG, SURFACE, SWITCH_ON, darkOf, hexOk, lookFromScene, lookOf, mix, paint, palette, setLook, shiftEnd, shiftStart, swatchSvg, switchSvg, tipOk, toLook, toneKey } from './look.js'
 import type { LookName, Ok, WordLevel } from './look.js'
-import { historyView, keyOfDay } from './history.js'
+import { costlyBars, historyView, keyOfDay, sharePct } from './history.js'
 import type { Chart, HistRange } from './history.js'
 import { manualText } from './manual.js'
 import { DRILL_ROWS, agentList, agentsTxt, drillCsv, drillFile, drillList, drillWhy, lengthTxt, shareTxt, startTxt, workTxt } from './drill.js'
@@ -363,6 +363,14 @@ async function loadSessions($: any, range: HistRange, force = false) {
   }
   if (ask === sessAsk) await update($, sessAtom, () => next as any)
 }
+// The Cost view's session bars (costlyBars) need the same read as the
+// drill-down: what each session's work went on is only in its transcripts.
+// Asked for where the Cost view comes on screen: its button, a range press
+// while it shows, and the History pane opening on it.
+async function loadForCost($: any) {
+  if ((await read($, hviewAtom)) !== 'cost') return
+  await loadSessions($, ((await read($, rangeAtom)) ?? 30) as HistRange)
+}
 // Opens the drill-down (or changes it) and reads the sessions it needs.
 async function openDrill($: any, d: Drill) {
   await update($, drillAtom, () => d as any)
@@ -391,7 +399,9 @@ async function togglePane($: any, id: string) {
   if (me?.isShown && !me.isFocused) return $.ui.close({ id }).catch(() => undefined)
   if (open.some(p => p.id === other)) await $.ui.close({ id: other }).catch(() => undefined)
   if (me) await $.ui.close({ id }).catch(() => undefined)
-  return $.ui.open({ id, title })
+  const opened = await $.ui.open({ id, title })
+  if (id === HPANE) void loadForCost($).catch(() => undefined)
+  return opened
 }
 
 export const register: Register = on => {
@@ -1137,6 +1147,7 @@ export const register: Register = on => {
     }
     if (arg === 'history') {
       await $.ui.open({ id: HPANE, title: 'Mana Pool History' })
+      void loadForCost($).catch(() => undefined)
       return { text: historyReply(e.origin?.kind) }
     }
     if (arg === 'test-notify') {
@@ -2172,7 +2183,8 @@ export const register: Register = on => {
     const sess = (await read($, sessAtom)) as Sess | null
     const hview = ((await read($, hviewAtom)) ?? 'limits') as HView
     const picked = ((await read($, pickAtom)) ?? null) as string | null
-    const hv = historyView(v, ledger, range, last, Date.now(), cols > 0 ? cols * 8.8 - 12 : 424, hide, picked)
+    const chartW = cols > 0 ? cols * 8.8 - 12 : 424
+    const hv = historyView(v, ledger, range, last, Date.now(), chartW, hide, picked)
     // Each chart is given its exact size, so none is centred or rescaled.
     const dims = (svg: string) => {
       const m = /viewBox="0 0 ([\d.]+) ([\d.]+)"/.exec(svg)
@@ -2216,7 +2228,8 @@ export const register: Register = on => {
         onPress={async () => {
           await update($, rangeAtom, () => r)
           const d = (await read($, drillAtom)) as Drill | null
-          if (!d) return
+          // With no drill-down open, only the Cost view needs the sessions (its bars).
+          if (!d) return loadForCost($)
           const t = new Date(), p2 = (n: number) => String(n).padStart(2, '0')
           const first = new Date(t.getFullYear(), t.getMonth(), t.getDate() - (r - 1))
           if (d.day && d.day < `${first.getFullYear()}-${p2(first.getMonth() + 1)}-${p2(first.getDate())}`) await update($, drillAtom, () => ({ ...d, day: '' }) as any)
@@ -2272,6 +2285,9 @@ export const register: Register = on => {
     // API-key mode: dollars, at the same whole-day scale as the charts
     const usdPer = v.money ? (v.money.day ?? v.money.scale) / UNITS_PER_USD : 0
     const scale: DrillScale = { keys, per7: hv.per7, usd: usdPer, weight: m => hv.weights[m] ?? 1, dayWork: hv.dayWork, name }
+    // Costliest sessions as bars: the table's rows, cut into what their work
+    // went on once the sessions are read (outlines until then).
+    const bars = costlyBars(hv.costly, inSpan, name, range, chartW)
     // The app refuses the whole pane over a Select with more than 64 options,
     // and 90D can hold 90 days with work.  So past 31 days, days go by month:
     // under Daily, the last 30 days and then one entry per older month; in the
@@ -2328,7 +2344,7 @@ export const register: Register = on => {
     const inView: Record<HView, ({ svg: string } | null)[]> = {
       limits: [hv.tiles, hv.daily, hv.pace, hv.pace7, hv.windows, hv.byTime],
       activity: [hv.projects, hv.hours],
-      cost: [hv.reread, hv.startup, hv.suTrend, hv.perTurn, hv.causes, hv.ctxCost],
+      cost: [hv.reread, hv.startup, hv.suTrend, hv.perTurn, hv.causes, hv.ctxCost, bars], // newest last (see above)
     }
     for (const c of inView[hview]) {
       // A chart's legend keys are SVGs too (about 200 characters each), so they count.
@@ -2586,7 +2602,7 @@ export const register: Register = on => {
         <Box marginTop={1} columnGap={1}>
           {([['limits', 'Limits'], ['activity', 'Activity'], ['cost', 'Cost']] as const).map(([k, label]) => (
             <Button key={`view-${k}`} label={label} {...(k === hview ? { variant: 'primary' } : { plain: true, dimColor: true })}
-              onPress={() => update($, hviewAtom, () => k)} />
+              onPress={async () => { await update($, hviewAtom, () => k); await loadForCost($) }} />
           ))}
         </Box>
         {!hv.ok ? <Text size="footnote" dimColor>No history yet.</Text> : null}
@@ -2665,11 +2681,18 @@ export const register: Register = on => {
           </Box>
         ) : null)}
         {section('Context and cost', hv.ctxCost, hv.ctxCost?.note ? <Text size="footnote" dimColor>{hv.ctxCost.note}</Text> : null)}
-        {/* Costliest sessions: a table, not a chart (no size budget). */}
-        {hv.costly.length ? (
-          <Box flexDirection="column" marginTop={1}>
-            <Text weight="semibold">Costliest sessions</Text>
-            <Box>
+        {/* Costliest sessions: bars of what each session's work went on
+            (costlyBars), then the table (text, so it has no size budget).
+            The note explains the bars, so it goes when they are not drawn.
+            The button is for a pane that came up on this view without a
+            read being asked for. */}
+        {section('Costliest sessions', bars, bars ? (
+          <Box flexDirection="column">
+            <Box columnGap={1} alignItems="center" flexWrap="wrap">
+              {bars.note && fits.has(bars) ? <Text size="footnote" dimColor>{bars.note}</Text> : null}
+              {!inSpan ? <Button key="readSess" label="Read Sessions" onPress={() => loadSessions($, range)} /> : null}
+            </Box>
+            <Box marginTop={1}>
               <Box width={8} flexShrink={0}><Text size="footnote" dimColor>Day</Text></Box>
               <Box width={6} flexShrink={0} justifyContent="flex-end"><Text size="footnote" dimColor>Turns</Text></Box>
               <Box width={8} flexShrink={0} justifyContent="flex-end"><Text size="footnote" dimColor>Context</Text></Box>
@@ -2684,13 +2707,13 @@ export const register: Register = on => {
                 <Box width={6} flexShrink={0} justifyContent="flex-end"><Text size="footnote" tabular>{c.turns}</Text></Box>
                 <Box width={8} flexShrink={0} justifyContent="flex-end"><Text size="footnote" tabular>{fmt(c.peak)}</Text></Box>
                 <Box width={9} flexShrink={0} justifyContent="flex-end"><Text size="footnote" tabular>{c.x === null ? '–' : `${c.x >= 10 ? Math.round(c.x) : c.x.toFixed(1)}x`}</Text></Box>
-                <Box width={7} flexShrink={0} justifyContent="flex-end"><Text size="footnote" tabular>{`${(c.share * 100).toFixed(c.share < 0.1 ? 1 : 0)}%`}</Text></Box>
+                <Box width={7} flexShrink={0} justifyContent="flex-end"><Text size="footnote" tabular>{sharePct(c.share)}</Text></Box>
                 <Box width={2} flexShrink={0} />
                 <Box flexGrow={1} flexShrink={1} minWidth={0}><Text size="footnote" dimColor={!c.cause} wrap="truncate">{c.cause || (c.x === null ? '–' : 'Within usual range')}</Text></Box>
               </Box>
             ))}
           </Box>
-        ) : null}
+        ) : null)}
         {section('Start-up parts', hv.startup, <Text size="footnote" dimColor>This session.  Sent on the first turn, after each cache miss, and by each subagent.</Text>)}
           </Box>
         ) : null}

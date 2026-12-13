@@ -7,7 +7,7 @@ import type { Mounted } from 'claude-code/testing'
 import { lookFromScene, lookOf, mixV, paint, setLook, swatchSvg } from '../hooks/look.js'
 import { advisorText, dur, historyReply, sinceReset } from '../hooks/numbers.js'
 import { AGENT_ROWS, DRILL_ROWS, agentList, agentsTxt, drillCsv, drillList, drillWhy, partShares, shareTxt } from '../hooks/drill.js'
-import { dayHours, historyView, keyOfDay } from '../hooks/history.js'
+import { costlyBars, dayHours, historyView, keyOfDay } from '../hooks/history.js'
 import { rowsFor } from '../hooks/typeahead.js'
 import { applyUse, bandRow, creditsCommand, dueReminders, loadExtras, parseWhen, resetsCommand, seenUse, useOne } from '../hooks/extras.js'
 import { dataStatus } from '../hooks/manual.js'
@@ -1595,7 +1595,7 @@ test('A session\'s parts become shares, and the last columns of the export', () 
   expect(Math.abs(ps.subagents - 0.5)).toBeLessThan(1e-9)       // 500 of 1,000
   expect(Math.abs(ps.startup - 0.2)).toBeLessThan(1e-9)         // 40 + 160
   expect(Math.abs(ps.reread - 0.13)).toBeLessThan(1e-9)         // 40 + 30 + 60 from the cache
-  expect(Math.abs(ps.mcp - 0.1)).toBeLessThan(1e-9)             // half of the start-up's 20%
+  expect(Math.abs(ps.mcp! - 0.1)).toBeLessThan(1e-9)             // half of the start-up's 20%
   expect(partShares({ ...parts, sup: undefined })!.mcp).toBe(null)
   expect(partShares(undefined)).toBe(null)
   expect(partShares({ sub: 0, out: 0, th: 0, su: [0, 0], cv: [0, 0], tr: [0, 0] })).toBe(null)
@@ -2732,6 +2732,98 @@ test('Context and cost: long sessions, their share, and the costliest list', () 
   expect(hf.costly.map(c => [c.turns, c.x, c.cause])).toEqual([[4, null, ''], [2, null, '']])
   expect(hf.costly[0]!.share).toBeGreaterThan(0.99)
   for (const w of [424, 890]) for (const r of [7, 30, 90] as const) expect((historyView(v, [], r, null, NOW, w, false).ctxCost?.svg.length ?? 0) < 131072).toBe(true)
+})
+
+// Costliest sessions as bars (0.11.2): the table's rows, each as long as its
+// share of the work and cut into what that work went on.  The rows come from
+// history.json; the parts from the sessions read for the range, found by the
+// first 8 characters of the id.  A row with no parts draws as an outline.
+const BAR_A = 'aaaaaaaa-1111-4111-8111-111111111111', BAR_B = 'bbbbbbbb-1111-4111-8111-111111111111'
+const BAR_C1 = 'cccccccc-1111-4111-8111-111111111111', BAR_C2 = 'cccccccc-2222-4222-8222-222222222222'
+const barView = () => {
+  const v: any = { ...withWhy(WHY_USUAL), history: trendDays() }
+  for (const d of Object.values(v.history.days) as any[]) d.w = []
+  const k = Object.keys(v.history.days).sort().pop()!
+  // four sessions today: 900k, 300k, 100k and 50k list units
+  v.history.days[k].w = [['aaaaaaaa', 900000, 4, 40000, 300000, 0, 0, 0.2, 0.05], ['bbbbbbbb', 300000, 2, 40000, 50000, 0, 0, 0.2, 0.05],
+    ['cccccccc', 100000, 2, 40000, 50000, 0, 0, 0.2, 0.05], ['dddddddd', 50000, 2, 40000, 50000, 0, 0, 0.2, 0.05]]
+  return { v, k }
+}
+// A: every part (1,000 units: half subagents; a start-up of 200, 40 of it
+// re-read).  B: read, but with no work to split.  C: two sessions start with
+// the same 8 characters.  D: no logs left.
+const barSess = (k: string) => ({
+  rows: [[BAR_A, k, 'secret-client', 0, 0, 5, 4, { opus: 900000 }, 0], [BAR_B, k, 'p', 0, 0, 5, 2, { opus: 300000 }, 0],
+    [BAR_C1, k, 'p', 0, 0, 5, 2, { opus: 100000 }, 0], [BAR_C2, k, 'p', 0, 0, 5, 2, { opus: 100 }, 0]],
+  parts: {
+    [BAR_A]: { sub: 500, out: 100, th: 50, su: [40, 160], cv: [30, 20], tr: [60, 40], sup: [0.5, 0.1, 0.05] },
+    [BAR_B]: { sub: 0, out: 0, th: 0, su: [0, 0], cv: [0, 0], tr: [0, 0] },
+    [BAR_C1]: { sub: 0, out: 100, th: 0, su: [0, 0], cv: [0, 0], tr: [0, 0] }, [BAR_C2]: { sub: 0, out: 100, th: 0, su: [0, 0], cv: [0, 0], tr: [0, 0] },
+  },
+}) as any
+test('Costliest sessions: bars of what each session\'s work went on', () => {
+  const { v, k } = barView()
+  const hv = historyView(v, [], 30, null, NOW, 424, false)
+  expect(hv.costly.map(c => c.sid)).toEqual(['aaaaaaaa', 'bbbbbbbb', 'cccccccc', 'dddddddd'])
+  expect(costlyBars([], null, p => p, 30)).toBe(null)
+  // Not read yet: every bar an outline, no part named.
+  const none = costlyBars(hv.costly, null, p => p, 30)!
+  expect(none.note).toBe('Faded: re-reading.  Solid: new work.  Outline: Reading sessions…')
+  expect(none.svg).not.toContain('Tool results')
+  expect(none.right).toBe('share of work, 30 days')
+  // Read.  Project names go through the caller's alias (Hide Names).
+  const c = costlyBars(hv.costly, barSess(k), p => (p === 'secret-client' ? 'Project 1' : p), 30)!
+  expect(c.legend!.map(l => [l.name, l.glyph ?? ''])).toEqual([['Start-up', '◧'], ['Conversation', '◧'], ['Tool results', '◧'], ['Writing', ''], ['Thinking', ''], ['Subagents', '']])
+  // A is two thirds of the work (900k of 1,350k), and half of it subagents.
+  expect(c.svg).toContain('50% of session · 33% of work')
+  // Its start-up: 20% of the session, 4 points of it re-read, and its parts.
+  for (const t of ['Start-up', 'Re-reading 4.0%', 'New work 16%', 'MCP servers 10% · Skills 2.0%', 'CLAUDE.md 1.0% · Built in 7.0%']) expect(c.svg).toContain(t)
+  for (const t of ['Conversation', 'Tool results', 'Writing', 'Thinking', 'Subagents']) expect(c.svg).toContain(t)
+  expect(c.svg).toContain('Project 1')
+  expect(c.svg + c.alt).not.toContain('secret-client')
+  expect(c.alt).toMatch(/Project 1 67% \(subagents 50%, start-up 20%\)/)
+  // B, C and D have no parts to draw: outlines, each saying why.
+  expect(c.note).toBe('Faded: re-reading.  Solid: new work.  Outline: no logs left.')
+  expect(c.svg).toContain('Two sessions share this id')
+  expect(c.svg.split('No logs left').length - 1).toBe(2)           // B and D
+  // Still reading: the rows it already has draw, the rest say so.
+  expect(costlyBars(hv.costly, { ...barSess(k), loading: true }, p => p, 30)!.note).toMatch(/Outline: Reading sessions…$/)
+  expect(costlyBars(hv.costly, { rows: [], error: 'Sessions could not be read.' } as any, p => p, 30)!.note).toMatch(/Outline: Sessions could not be read\.$/)
+  // Every part's own colour is on show, and nothing is not a number.
+  expect(c.svg).not.toMatch(/NaN|undefined|Infinity/)
+  // A full table at both widths stays under one chart's size limit.
+  const full: any = { ...withWhy(WHY_USUAL), history: trendDays() }
+  const hf = historyView(full, [], 30, null, NOW, 890, false)
+  const fk = Object.keys(full.history.days).sort()
+  const rows = hf.costly.map((x, i) => [`${x.sid}-full`, fk[0], `project-${i}`, 0, 0, 5, 4, { opus: 1 }, 0])
+  const parts = Object.fromEntries(rows.map(r => [r[0], barSess(k).parts[BAR_A]]))
+  for (const w of [424, 890]) expect(costlyBars(hf.costly, { rows, parts } as any, p => p, 30, w)!.svg.length < 131072).toBe(true)
+})
+// In the pane: the bars sit over the table.  (One mount per test: the
+// saved values are seeded before the pane first draws.)
+const costWords = async ($: any, on: any, sess?: unknown) => {
+  const { v } = barView()
+  const ui = await openHistory($, on, v, 30, [], { hview: ['hview-1', 'cost'], ...(sess ? { sess: ['sess-1', sess] as [string, unknown] } : {}) })
+  const w = await words(ui), svgs = await svgText(ui)
+  const buttons = ((await ui.findAll({ type: 'Button' })) as any[]).map(b => String(b.props?.label ?? b.label ?? ''))
+  await ui.unmount()
+  return { w, svgs, buttons }
+}
+test('History view Cost: session bars before the sessions are read', async ($, on) => {
+  const { w, buttons } = await costWords($, on)
+  expect(w).toContain('Costliest sessions by what their work went on')
+  expect(w).toContain('Outline: Reading sessions…')
+  expect(buttons).toContain('Read Sessions')
+  for (const t of ['Share', 'Cause']) expect(w).toContain(t)       // the table stays under the bars
+})
+test('History view Cost: session bars once the sessions are read', async ($, on) => {
+  const k = barView().k
+  const { w, svgs, buttons } = await costWords($, on, { ...sessOf(barSess(k).rows, 30), parts: barSess(k).parts })
+  expect(w).toContain('secret-client 67% (subagents 50%, start-up 20%)')
+  expect(svgs).toContain('Re-reading 4.0%')
+  expect(buttons).not.toContain('Read Sessions')
+  for (const name of ['Start-up', 'Conversation', 'Tool results', 'Writing', 'Thinking', 'Subagents']) expect(w).toContain(name)
+  for (const t of ['Share', 'Cause']) expect(w).toContain(t)
 })
 
 // The band fits its slot (0.10.0): Other models shows only when the whole

@@ -84,7 +84,7 @@ A **History** pane (the ⊞ button on the band, ▤ in a terminal, or `/manapool
 | Per turn | Each day's median session against your usual for the range, with your usual range shaded.  Amber past it. |
 | Main causes | Sessions past your usual range by week (by day at 7D) and what made them costly, with a suggestion for the most common cause. |
 | Context and cost | Every session as a dot: its largest context against its work per turn.  On top: how many sessions passed twice your usual context, their share of the work, and how often they ran past your usual per turn against shorter sessions. |
-| Costliest sessions | The eight sessions with the most work in the range: day, turns, largest context, per turn against usual, share of the work and main cause. |
+| Costliest sessions | The eight sessions with the most work in the range.  A bar each, as long as its share of the work and cut into start-up, conversation, tool results, writing, thinking and subagents (faded: re-read from the cache; solid: sent new).  Under the bars: day, turns, largest context, per turn against usual, share and main cause. |
 | Start-up parts | This session's start-up, part by part, with a tick for your usual.  Optional parts (MCP servers, CLAUDE.md, the skill list) in rose: the ones you can trim. |
 
 Each view is drawn on its own: the app draws only so much chart in one pane, and all of them together passed it on a busy account.

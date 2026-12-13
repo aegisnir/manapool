@@ -200,6 +200,28 @@ export const AMBER = '#fbbf25'
 export const PART_COLS = ['light-dark(#338ced,#257de0)', 'light-dark(#e76624,#f47230)', 'light-dark(#00a888,#00b894)',
   'light-dark(#d28e05,#f2a600)', 'light-dark(#e24d8b,#ee7fac)', 'light-dark(#9887ef,#6a4ce2)'] // Dark, Light
 export const PART_OTHER = 'light-dark(#3f3f3f,#c9c9c9)'
+// A session's work by part (0.11.2): the bars over Costliest sessions.  Each
+// part keeps the colour the pane already gives it: the start-up its rose,
+// the conversation the re-reading grey, writing the "new work" white.  The
+// three with no colour yet (tool results, subagents, thinking) take the chart
+// palette's first three hues, in its order (PART_COLS: the same blue, orange
+// and teal Start-up load draws with, further up the Cost view).  No model,
+// status or accent colour: those already mean something in this pane.
+// The start-up, conversation and tool results each draw in two shades: what
+// was re-read from the cache at REREAD_OP of the colour, what was sent new
+// at full strength.  Lightness is spent on that, so no two parts differ by
+// lightness alone (which is why tool results are not TOOLRES here: its faded
+// shade is the start-up's rose).
+// Dataviz validator, on the fills as drawn (faded shades over Onyx's card),
+// fills that sit side by side: colour-blind dE 12.8 Dark, 9.8 Light; normal
+// vision 18.4 Dark, 15.7 Light.  The faded shades of two different parts are
+// closer (pale rose to pale grey 3.3 for colour-blind readers in Light) and
+// never touch: a part's own solid shade always follows its faded one.  So
+// the bar also leans on its fixed order, the gap between parts and the keys
+// in each tooltip.  At 0.45 the rose and its faded shade fell to 14.6 in
+// Light, under the 15 floor.
+export const SESS_COLS = { startup: STARTUP, conversation: HIST, tools: PART_COLS[0]!, writing: NEW, thinking: PART_COLS[2]!, subagents: PART_COLS[1]! }
+export const REREAD_OP = 0.4
 export const AMBER_INK = 'light-dark(#fbbf25,#9a6200)' // Dark, Light (pair's form)
 // The History charts' card: Runenir's ground, darker than the band's grey
 // (0.7.8; grey labels APCA Lc 47.5, was 44.6).  In Light a near-white card,
@@ -417,7 +439,10 @@ export const paint = (svg: string) => {
 // about 2K to the pane.
 export const swatchSvg = (col: string, glyph?: string) => {
   const [d, l] = duoOf(col), c = pair(d, l)
-  const mark = !glyph || glyph === '■' ? `<rect x="1" y="2" width="9" height="9" rx="2" fill="${c}"/>`
+  // '◧': a part drawn in two shades (SESS_COLS): its faded shade on the
+  // left half, the full colour on the right.
+  const mark = glyph === '◧' ? `<rect x="1" y="2" width="9" height="9" rx="2" fill="${c}" fill-opacity="${REREAD_OP}"/><path d="M5.5 2H8a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2H5.5Z" fill="${c}"/>`
+    : !glyph || glyph === '■' ? `<rect x="1" y="2" width="9" height="9" rx="2" fill="${c}"/>`
     : `<text x="5.5" y="10.5" text-anchor="middle" font-family="-apple-system,BlinkMacSystemFont,sans-serif" font-size="11" fill="${c}">${glyph}</text>`
   return paint(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 11 13" width="11" height="13">${mark}</svg>`)
 }

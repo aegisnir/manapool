@@ -1,10 +1,11 @@
 // The History pane's charts.  Each chart is one SVG string.  Pure: no `$`.
 // `HW` (chart width) lives here because historyView changes it while drawing.
 
-import type { ByTimeCell, HistDay, LedgerRow, Sample, TrendRow, View } from '../types'
+import type { ByTimeCell, HistDay, LedgerRow, Sample, Sess, TrendRow, View } from '../types'
 import { LISTW, SPAN, UNITS_PER_USD, WHY_HIGH, WHY_MIN, cap, causesOf, current, derive, dollarTxt, dur, esc, fmt, herePer1, herePts, keyOf, median, pctTxt, quant, usd } from './numbers.js'
-import { AMBER, AMBER_INK, FONT, PART_COLS, PART_OTHER, CARD, DIM, DOWN, EMPTY, GRID, HIST, HOVER_CSS, INK, ME, MODEL_COL, NEW, RED, SEVEN, STARTUP, TILE, TOOLRES, UP, duoOf, hexOk, mixV, paint, pair, palette, rgb, shiftEnd, shiftStart, tipOk } from './look.js'
+import { AMBER, AMBER_INK, FONT, PART_COLS, PART_OTHER, CARD, DIM, DOWN, EMPTY, GRID, HIST, HOVER_CSS, INK, ME, MODEL_COL, NEW, RED, REREAD_OP, SESS_COLS, SEVEN, STARTUP, TILE, TOOLRES, UP, duoOf, hexOk, mixV, paint, pair, palette, rgb, shiftEnd, shiftStart, tipOk } from './look.js'
 import type { Ok } from './look.js'
+import { partShares } from './drill.js'
 
 // ---------------------------------------------------------------------------
 // History pane.  Charts from the daily history (scan.py keeps it in
@@ -100,14 +101,15 @@ const label = (x: number, y: number, s: string, anchor = 'start', col = DIM) =>
 // SVG cannot measure it without a script.
 // A line may carry a colour key: a small square (or dash, dot, ring) in the
 // colour of the mark it names, so the tooltip says which line is which.
-type TipKey = { col: string; kind?: 'sq' | 'dash' | 'dot' | 'ring' | 'band' }
+// op: the square at that strength (a part's faded shade, see REREAD_OP).
+type TipKey = { col: string; kind?: 'sq' | 'dash' | 'dot' | 'ring' | 'band'; op?: number }
 type TipLine = string | { s: string; key: TipKey }
 const tipText = (l: TipLine) => (typeof l === 'string' ? l : l.s)
 const keyMark = (x: number, y: number, k: TipKey) =>
   k.kind === 'dash' ? `<line x1="${x}" x2="${x + 8}" y1="${y}" y2="${y}" stroke="${k.col}" stroke-width="2" stroke-dasharray="3 2"/>`
   : k.kind === 'dot' ? `<circle cx="${x + 4}" cy="${y}" r="3.5" fill="${k.col}"/>`
   : k.kind === 'ring' ? `<circle cx="${x + 4}" cy="${y}" r="3" fill="none" stroke="${k.col}" stroke-width="1.5"/>`
-  : `<rect x="${x}" y="${y - 4}" width="8" height="8" rx="2" fill="${k.col}"${k.kind === 'band' ? ' fill-opacity=".45"' : ''}/>`
+  : `<rect x="${x}" y="${y - 4}" width="8" height="8" rx="2" fill="${k.col}"${k.kind === 'band' ? ' fill-opacity=".45"' : k.op ? ` fill-opacity="${k.op}"` : ''}/>`
 const tipBox = (x: number, y: number, h: number, lines: TipLine[]) => {
   const keyed = lines.some(l => typeof l !== 'string')
   const w = Math.max(...lines.map(l => tipText(l).length)) * 5.7 + 16 + (keyed ? 14 : 0), th = lines.length * 13 + 7
@@ -181,13 +183,18 @@ export type Chart = { svg: string; alt: string; right?: string; rightBad?: boole
 // newest day it was there (latestDay); first: the first stored day it shows
 // up, with firstOrEarlier when that is also the first day parts were logged.
 export type SuPart = { name: string; label: string; col: string; latest: number; latestDay: string; biggest: number; first: string; firstOrEarlier: boolean; days: number }
+// A share in Costliest sessions, its bars and their tooltips: one decimal
+// under 10% (the biggest session of a month is often only a few percent).
+export const sharePct = (f: number) => (f > 0 && f < 0.0005 ? '<0.1%' : `${(f * 100).toFixed(f < 0.1 ? 1 : 0)}%`)
 // One of the range's costliest sessions: the day it first worked, turns,
 // largest context, work per turn as times usual, the main cause past the
 // usual range ('' within it), and its share of the range's work.
 // x: work per turn against the usual; null for a session with none of your
 // messages in the range (its replies ran on from before it, or it only ran
 // subagents that day), which has no per turn and no cause to name.
-export type Costly = { day: string; turns: number; peak: number; x: number | null; cause: string; share: number }
+// sid: the first 8 characters of its session id (all history.json keeps),
+// which is how costlyBars finds what its work went on.
+export type Costly = { sid: string; day: string; turns: number; peak: number; x: number | null; cause: string; share: number }
 type HistView = {
   ok: boolean; full: boolean; unit: string
   tiles: { svg: string; alt: string } | null
@@ -1399,11 +1406,11 @@ export const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last
   // Sessions list under the charts does: a session is counted once over the
   // range, in the week (day at 7D) it first worked.
   const rowsOf = (k: string): TrendRow[] => hist?.days?.[k]?.w ?? []
-  type Ses = { u: number; n: number; su: number; pk: number; rc: number; subs: number; tr: number; th: number; first: number }
+  type Ses = { id: string; u: number; n: number; su: number; pk: number; rc: number; subs: number; tr: number; th: number; first: number }
   const sess = new Map<string, Ses>()
   keys.forEach((k, i) => {
     for (const [id, u, n, su, pk, rc, subs, tr, th] of rowsOf(k)) {
-      const s = sess.get(id) ?? { u: 0, n: 0, su: 0, pk: 0, rc: 0, subs: 0, tr: 0, th: 0, first: i }
+      const s = sess.get(id) ?? { id, u: 0, n: 0, su: 0, pk: 0, rc: 0, subs: 0, tr: 0, th: 0, first: i }
       s.u += u; s.n += n; s.su = Math.max(s.su, su); s.pk = Math.max(s.pk, pk); s.rc += rc
       s.subs = Math.max(s.subs, subs); s.tr = tr; s.th += th * u
       sess.set(id, s)
@@ -1735,7 +1742,7 @@ export const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last
     const totW = worked.reduce((a, s) => a + s.u, 0)
     for (const s of [...worked].sort((a, b) => b.u - a.u).slice(0, 8)) {
       if (s.n <= 0) {
-        costly.push({ day: keys[s.first]!, turns: 0, peak: s.pk, x: null, cause: '', share: totW > 0 ? s.u / totW : 0 })
+        costly.push({ sid: s.id, day: keys[s.first]!, turns: 0, peak: s.pk, x: null, cause: '', share: totW > 0 ? s.u / totW : 0 })
         continue
       }
       const x = s.u / s.n / usual
@@ -1743,7 +1750,7 @@ export const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last
         startup: s.su, usualStartup: sus.length >= WHY_MIN ? median(sus) : null, peak: s.pk, usualPeak: pks.length >= WHY_MIN ? median(pks) : null,
         trShare: s.tr, recaches: s.rc, subagents: s.subs, think: s.th / s.n, usualThink: median(ths), thinkShare: s.th / s.u,
       })[0] ?? 'other' : null
-      costly.push({ day: keys[s.first]!, turns: s.n, peak: s.pk, x, cause: first ? NAMES[first as C] : '', share: totW > 0 ? s.u / totW : 0 })
+      costly.push({ sid: s.id, day: keys[s.first]!, turns: s.n, peak: s.pk, x, cause: first ? NAMES[first as C] : '', share: totW > 0 ? s.u / totW : 0 })
     }
   } else {
     // No usual yet (under 5 sessions with a turn in the range): the biggest
@@ -1751,7 +1758,7 @@ export const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last
     // few huge sessions is exactly when this table is wanted.
     const totW = worked.reduce((a, s) => a + s.u, 0)
     for (const s of [...worked].sort((a, b) => b.u - a.u).slice(0, 8)) {
-      costly.push({ day: keys[s.first]!, turns: s.n, peak: s.pk, x: null, cause: '', share: totW > 0 ? s.u / totW : 0 })
+      costly.push({ sid: s.id, day: keys[s.first]!, turns: s.n, peak: s.pk, x: null, cause: '', share: totW > 0 ? s.u / totW : 0 })
     }
   }
 
@@ -1763,4 +1770,117 @@ export const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last
   for (const m of [...MODEL_ORDER, ...Object.keys(MMw)]) weights[m] = wOf(m)
   return { ok: Object.keys(D).length > 0, full: !!hist?.full, unit, tiles, daily, pace, pace7, windows, byTime, projects, hours, reread, startup, suTrend, perTurn, causes, suParts, ctxCost, costly, text,
     per7, weights, dayWork, projOrder, alias }
+}
+
+// --- Costliest sessions, as bars (0.11.2) ---
+// One bar per row of the Costliest sessions table, as long as the session's
+// share of the range's work, cut into what that work went on:
+//   start-up, conversation, tool results: what its own replies were sent
+//   writing, thinking: what they wrote
+//   subagents: all the work its subagents did
+// The first three draw in two shades: the light one was re-read from the
+// cache, the solid one was sent new (SESS_COLS and REREAD_OP in look.ts).
+// The rows, their order and the bar lengths are the table's own, from
+// history.json.  What a session's work went on is read from its transcripts
+// (scan.py --sessions "parts"), which the pane asks for when the Cost view
+// opens; the two meet on the first 8 characters of the session id.  Parts
+// give proportions only: the two count the same replies, but not always the
+// same days, so their totals can differ.
+// A session draws as an outline, with no parts, while that read is on its
+// way, when its transcripts are gone, or when two sessions of the range
+// start with the same 8 characters (the row could be either).
+// sess: the sessions read for this range (null: not read yet).
+// name: a project folder as shown (Project 1, 2... under Hide Names).
+export type BarSess = Pick<Sess, 'rows' | 'parts' | 'loading' | 'error'> | null
+export const costlyBars = (costly: Costly[], sess: BarSess, name: (project: string) => string, range: HistRange, width = 424): Chart | null => {
+  if (!costly.length) return null
+  HW = Math.max(300, Math.min(1100, Math.floor(width))) - 16 // as historyView sets it
+  // Each 8-character id's full ids in the range, and each session's project
+  // (from its earliest day's row).
+  const full = new Map<string, Set<string>>(), projOf = new Map<string, [string, string]>()
+  for (const r of sess?.rows ?? []) {
+    const k = r[0].slice(0, 8)
+    full.set(k, (full.get(k) ?? new Set<string>()).add(r[0]))
+    const had = projOf.get(r[0])
+    if (!had || r[1] < had[0]) projOf.set(r[0], [r[1], r[2]])
+  }
+  const pc = sharePct
+  const rowH = 22, barH = 14, lx = 126, valW = 40
+  const H = Math.max(costly.length * rowH, 76) // room for the tallest tooltip (six lines)
+  const barW = HW - lx - valW
+  const top = Math.max(...costly.map(c => c.share))
+  // Why a row has no parts, for its tooltip and the note under the chart.
+  const why = sess?.error ? sess.error : !sess || sess.loading ? 'Reading sessions…' : 'No logs left'
+  // One piece of a bar: square, or with the bar's rounded data end.
+  const seg = (x: number, y: number, w: number, col: string, end: boolean, op = 1) =>
+    (end ? rightBar(x, y, w, barH, col) : `<rect x="${x}" y="${y}" width="${w}" height="${barH}" fill="${col}"/>`).replace('/>', op < 1 ? ` fill-opacity="${op}"/>` : '/>')
+  let out = '', hv = '', bare = 0
+  const alts: string[] = []
+  costly.forEach((c, i) => {
+    const y = i * rowH + 4
+    const ids = full.get(c.sid)
+    const sid = ids?.size === 1 ? [...ids][0]! : null
+    const p = sid ? sess?.parts?.[sid] : undefined
+    const sh = partShares(p)
+    const proj = sid ? name(projOf.get(sid)![1]) : ''
+    const w = Math.max(2, top > 0 ? (c.share / top) * barW : 0)
+    const nm = proj.length > 13 ? proj.slice(0, 12) + '…' : proj
+    out += `<text x="0" y="${y + 11}" fill="${DIM}" font-size="11">${esc(shortDay(c.day))}</text>` +
+      (nm ? `<text x="42" y="${y + 11}" fill="${INK}" font-size="11">${esc(nm)}</text>` : '') +
+      `<text x="${HW}" y="${y + 11}" text-anchor="end" fill="${DIM}" font-size="11">${pc(c.share)}</text>`
+    const head = [proj || 'Session', `${longDay(c.day)} · ${pc(c.share)} of work`]
+    const lit = (x0: number, x1: number) => `<rect x="${x0}" y="${y - 3}" width="${x1 - x0}" height="${rowH - 2}" rx="4" fill="${INK}" fill-opacity=".07"/>`
+    if (!p || !sh) {
+      // No parts: the bar's length alone, as an outline.
+      bare++
+      const r = Math.min(4, w)
+      out += `<path d="M${lx},${y} H${lx + w - r} Q${lx + w},${y} ${lx + w},${y + r} V${y + barH - r} Q${lx + w},${y + barH} ${lx + w - r},${y + barH} H${lx} Z" fill="${INK}" fill-opacity=".05" stroke="${DIM}" stroke-opacity=".7"/>`
+      hv += hover(hitRect(-4, y - 3, HW + 4, rowH), lit(-4, HW), tipBox(lx + 20, y + rowH - 2, H, [...head, ids && ids.size > 1 ? 'Two sessions share this id' : why]))
+      alts.push(`${shortDay(c.day)} ${pc(c.share)}`)
+      return
+    }
+    const part = (two: [number, number]) => (two[0] + two[1] > 0 ? two[0] / (two[0] + two[1]) : 0)
+    // name, colour, share of the session, and for the three sent parts how
+    // much of the part was re-read (null: not a sent part).
+    const secs = ([
+      ['Start-up', SESS_COLS.startup, sh.startup, part(p.su)], ['Conversation', SESS_COLS.conversation, sh.conversation, part(p.cv)],
+      ['Tool results', SESS_COLS.tools, sh.tools, part(p.tr)], ['Writing', SESS_COLS.writing, sh.writing, null],
+      ['Thinking', SESS_COLS.thinking, sh.thinking, null], ['Subagents', SESS_COLS.subagents, sh.subagents, null],
+    ] as [string, string, number, number | null][]).filter(e => e[2] > 0)
+    // A 1 px gap between parts, where the bar is long enough to spare it.
+    const gap = secs.length > 1 && w >= secs.length * 3 ? 1 : 0
+    const room = w - gap * (secs.length - 1)
+    let x = lx
+    secs.forEach(([nameOf, col, f, rr], j) => {
+      const sw = room * f, last = j === secs.length - 1
+      // The faded shade first, then the solid one.  A part with any new work
+      // keeps at least a 1.5 px solid sliver, so its own colour is on show.
+      let nw = rr === null ? sw : sw * (1 - rr)
+      if (rr !== null && rr < 1) nw = Math.max(nw, Math.min(sw, 1.5))
+      const lw = sw - nw
+      if (lw > 0) out += seg(x, y, lw, col, last && nw <= 0, REREAD_OP)
+      if (nw > 0) out += seg(x + lw, y, nw, col, last)
+      const lines: TipLine[] = [{ s: nameOf, key: { col } }, `${pc(f)} of session · ${pc(f * c.share)} of work`]
+      if (rr !== null) lines.push({ s: `Re-reading ${pc(f * rr)}`, key: { col, op: REREAD_OP } }, { s: `New work ${pc(f * (1 - rr))}`, key: { col } })
+      if (nameOf === 'Start-up' && sh.mcp !== null && sh.skills !== null && sh.claudeMd !== null) {
+        lines.push(`MCP servers ${pc(sh.mcp)} · Skills ${pc(sh.skills)}`, `CLAUDE.md ${pc(sh.claudeMd)} · Built in ${pc(Math.max(0, sh.startup - sh.mcp - sh.skills - sh.claudeMd))}`)
+      }
+      hv += hover(hitRect(x, y - 3, sw, rowH), `<rect x="${x - 0.5}" y="${y - 1.5}" width="${sw + 1}" height="${barH + 3}" rx="2" class="o"/>`, tipBox(x + sw / 2, y + rowH - 2, H, lines))
+      x += sw + gap
+    })
+    // The row's own words: the whole project name, and the day.
+    hv += hover(hitRect(-4, y - 3, lx + 2, rowH), lit(-4, lx - 2), tipBox(lx - 6, y + rowH - 2, H, head))
+    const big = [...secs].sort((a, b) => b[2] - a[2]).slice(0, 2).map(e => `${e[0].toLowerCase()} ${pc(e[2])}`)
+    alts.push(`${shortDay(c.day)}${proj ? ` ${proj}` : ''} ${pc(c.share)} (${big.join(', ')})`)
+  })
+  return {
+    svg: svgDoc(H, out + hv), alt: `Costliest sessions by what their work went on: ${alts.join('; ')}`,
+    right: `share of work, ${range} days`,
+    legend: [
+      { name: 'Start-up', col: SESS_COLS.startup, glyph: '◧' }, { name: 'Conversation', col: SESS_COLS.conversation, glyph: '◧' },
+      { name: 'Tool results', col: SESS_COLS.tools, glyph: '◧' }, { name: 'Writing', col: SESS_COLS.writing },
+      { name: 'Thinking', col: SESS_COLS.thinking }, { name: 'Subagents', col: SESS_COLS.subagents },
+    ],
+    note: `Faded: re-reading.  Solid: new work.${bare ? `  Outline: ${why === 'No logs left' ? 'no logs left.' : why}` : ''}`,
+  }
 }
