@@ -2160,9 +2160,12 @@ check("parts: subagents are their replies, whole", pt["sub"], 10000, tol=0.1)
 check("parts: writing", (pt["out"], pt["th"]), (500, 0))
 check("parts: new, over the three kinds", pt["su"][1] + pt["cv"][1] + pt["tr"][1], 1800, tol=0.2)
 check("parts: re-reading is the cache reads", pt["su"][0] + pt["cv"][0] + pt["tr"][0], sum(r[8] for r in s["sessions"] if r[0] == WF), tol=0.2)
-check("parts: the start-up's share of each prompt, re-read", pt["su"][0], 5 + 100 * 1000 / 2010, tol=0.1)
-check("parts: the start-up's share of each prompt, new", pt["su"][1], 1790 + 10 * 1000 / 2010, tol=0.1)
-check("parts: no tool results, so the rest is conversation", (pt["tr"], round(pt["cv"][0] + pt["cv"][1], 0)), ([0.0, 0.0], round(110 * 1010 / 2010, 0)))
+# The start-up is the front of the prompt: all of the first reply (its 100
+# read and 900 new tokens), and the first 1,000 of the second reply's 2,000
+# read tokens.  The second reply's 10 new tokens are past it: conversation.
+check("parts: the start-up re-read: the front of each cache read", pt["su"][0], 100 * 0.05 + 1000 * 0.05, tol=0.1)
+check("parts: the start-up new: only where the cache read fell short", pt["su"][1], 1790, tol=0.1)
+check("parts: no tool results, so the rest is conversation", (pt["tr"], pt["cv"]), ([0.0, 0.0], [50.0, 10.0]))
 check("parts: optional start-up parts as shares", len(pt.get("sup", [])) == 3 and all(0 <= v <= 1 for v in pt["sup"]), True)
 shutil.rmtree(home)
 

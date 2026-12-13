@@ -1495,9 +1495,14 @@ if sessions_mode:
     #       skill list, CLAUDE.md files and memory].  The rest is built in.
     #       Left out when the log has no shape record.
     # The token counts are exact.  The split of a prompt by its content is an
-    # estimate: the start-up's share is its size over the prompt's, and the
-    # rest splits by the log's bytes of tool results against conversation
-    # (the cause numbers' own share, above).
+    # estimate.  The start-up is the front of every prompt and the cache is
+    # read from the front, so of a reply's cache reads the first start-up's
+    # worth is the start-up, and its new tokens (the end of the prompt) are
+    # start-up only as far as the cache read fell short of it: the first
+    # reply, and a reply after the cache was lost.  What is past the start-up
+    # splits by the log's bytes of tool results against conversation (the
+    # cause numbers' own share, above).  A reply that ran as several passes
+    # (it consulted the advisor) sent its start-up once per pass.
     parts_ = {}
     for c in seen_c.values():
         pr_ = price(c["k"], c["v"], c["p"], c["fast"])
@@ -1511,11 +1516,15 @@ if sessions_mode:
         read_u = c["r"] * pr_[3]
         new_u = c["i"] * pr_[0] + (c["w"] - c["w5"]) * pr_[2] + c["w5"] * pr_[4]
         x = why_.get(c["sid"]) or [0, 0, 0, 0, 0.0, 0.0]
-        su_f = min(x[0], c["p"]) / c["p"] if c["p"] > 0 else 0.0
-        tr_f = (1 - su_f) * x[4]
-        for part, f in (("su", su_f), ("tr", tr_f), ("cv", 1 - su_f - tr_f)):
-            pt[part][0] += read_u * f
-            pt[part][1] += new_u * f
+        new_t = c["i"] + c["w"]
+        passes = max(1, round((new_t + c["r"]) / c["p"])) if c["p"] > 0 else 1
+        su_t = x[0] * passes
+        su_read = min(su_t, c["r"]) / c["r"] if c["r"] > 0 else 0.0
+        su_new = min(new_t, max(0, su_t - c["r"])) / new_t if new_t > 0 else 0.0
+        for part, fr, fn in (("su", su_read, su_new), ("tr", (1 - su_read) * x[4], (1 - su_new) * x[4]),
+                             ("cv", (1 - su_read) * (1 - x[4]), (1 - su_new) * (1 - x[4]))):
+            pt[part][0] += read_u * fr
+            pt[part][1] += new_u * fn
     for sid, pt in parts_.items():
         for part in ("sub", "out", "th"):
             pt[part] = round(pt[part], 1)
