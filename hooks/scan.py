@@ -1082,8 +1082,15 @@ def sid_of(path):
     kind was matched, so each workflow agent counted as a session of its own
     and the session that ran them looked small."""
     parts = os.path.normpath(path).split(os.sep)
-    if "subagents" in parts[1:-1]:
-        return parts[parts.index("subagents", 1) - 1]
+    # Measured from the logs' own folder (<project>/<session>/subagents/...),
+    # so a folder named "subagents" above it (in the home or config path)
+    # is never taken for one.
+    try:
+        rel = os.path.relpath(path, ROOT).split(os.sep)
+    except ValueError:  # Windows: a path on another drive
+        rel = []
+    if len(rel) >= 4 and rel[0] != os.pardir and rel[2] == "subagents":
+        return rel[1]
     return os.path.splitext(parts[-1])[0]
 
 
