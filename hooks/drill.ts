@@ -165,16 +165,22 @@ export type AgentList = {
   moreUnits: number    // their work
   moreShare: number
 }
-// A row's name in the list: the log's file name, so it can be found on disk;
-// a workflow's agent says so in front (the end of a long name is cut).
-const agentName = (label: string, kind: string) =>
-  (kind === 'own' ? 'Session log' : kind === 'other' ? 'Other logs' : kind === 'workflow' ? `Workflow · ${label}` : label)
-export const agentList = (rows: SessAgent[] | undefined, weight: (model: string) => number, sessUnits: number): AgentList | null => {
+// A row's name in the list: the short task description the subagent was
+// given, or the log's file name (so it can be found on disk) when there is
+// none or Hide Names is on; a workflow's agent says so in front (the end of
+// a long name is cut).
+const agentName = (label: string, kind: string, desc: string, hide: boolean) => {
+  if (kind === 'own') return 'Session log'
+  if (kind === 'other') return 'Other logs'
+  const name = desc && !hide ? desc : label
+  return kind === 'workflow' ? `Workflow · ${name}` : name
+}
+export const agentList = (rows: SessAgent[] | undefined, weight: (model: string) => number, sessUnits: number, hide = false): AgentList | null => {
   if (!rows?.length) return null
   const of = (u: number) => (sessUnits > 0 ? Math.min(1, u / sessUnits) : 0)
-  const all: AgentLine[] = rows.map(([label, lu, replies, start, end, model, kind]) => {
+  const all: AgentLine[] = rows.map(([label, lu, replies, start, end, model, kind, desc = '']) => {
     const units = lu * weight(model)
-    return { label: agentName(label, kind), kind, start, end, replies, model, units, share: of(units) }
+    return { label: agentName(label, kind, desc, hide), kind, start, end, replies, model, units, share: of(units) }
   })
   all.sort((a, b) => b.units - a.units || a.start - b.start)
   const rest = all.slice(AGENT_ROWS)

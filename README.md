@@ -18,7 +18,7 @@ Claude's usage page shows a percent and a reset time.  It doesn't say what used 
 
 **Free to run.**  It never calls a model, so it uses none of your limit.
 
-**Private.**  It reads the session logs Claude Code already keeps on your computer and keeps only token counts, never what you or Claude wrote.  Nothing is sent anywhere.
+**Private.**  It reads the session logs Claude Code already keeps on your computer and keeps only token counts, never what you or Claude wrote.  A subagent's short description is shown in the History pane's subagent lists and never saved.  Nothing is sent anywhere.
 
 Charts draw in the Claude desktop app and VS Code; the terminal shows the key numbers as text.
 
@@ -84,12 +84,12 @@ A **History** pane (the ⊞ button on the band, ▤ in a terminal, or `/manapool
 | Per turn | Each day's median session against your usual for the range, with your usual range shaded.  Amber past it. |
 | Main causes | Sessions past your usual range by week (by day at 7D) and what made them costly, with a suggestion for the most common cause. |
 | Context and cost | Every session as a dot: its largest context against its work per turn.  On top: how many sessions passed twice your usual context, their share of the work, and how often they ran past your usual per turn against shorter sessions. |
-| Costliest sessions | The eight sessions with the most work in the range.  A bar each, as long as its share of the work and cut into start-up, conversation, tool results, writing, thinking and subagents (faded: re-read from the cache; solid: sent new).  Under the bars: day, turns, largest context, per turn against usual, share and main cause. |
+| Costliest sessions | The eight sessions with the most work in the range.  A bar each, as long as its share of the work and cut into start-up, conversation, tool results, writing, thinking and subagents (faded: re-read from the cache; solid: sent new).  Under the bars: day, turns, largest context, per turn against usual, share and main cause.  A session that ran subagents has a line under its row: click it to list them, each named by its description, with its share of the session and of the range's work. |
 | Start-up parts | This session's start-up, part by part, with a tick for your usual.  Optional parts (MCP servers, CLAUDE.md, the skill list) in rose: the ones you can trim. |
 
 Each view is drawn on its own: the app draws only so much chart in one pane, and all of them together passed it on a busy account.
 
-Pick a day, a month (at 90D) or a project from the **Sessions** menu under Daily or Projects (Activity has both) to list the sessions behind it: start, length, model, turns and share of 7D (dollars on an API key).  A session past your usual range of work per turn says how far past, and its main cause.  A session that ran subagents has a line under it (**21 subagents · 75% of session**): click it to list them, biggest first.  **Export CSV** saves the list to `~/Documents/Mana Pool/`, with what each session's work went on in its last columns: subagents, writing, thinking, start-up, conversation and tool results, in percent.  **Hide Names** shows projects as Project 1, 2... in the charts, the list and the export, for screenshots.
+Pick a day, a month (at 90D) or a project from the **Sessions** menu under Daily or Projects (Activity has both) to list the sessions behind it: start, length, model, turns and share of 7D (dollars on an API key).  A session past your usual range of work per turn says how far past, and its main cause.  A session that ran subagents has a line under it (**21 subagents · 75% of session**): click it to list them, biggest first, each named by the short description it was given (its log's file name when it has none).  **Export CSV** saves the list to `~/Documents/Mana Pool/`, with what each session's work went on in its last columns: subagents, writing, thinking, start-up, conversation and tool results, in percent.  **Hide Names** shows projects as Project 1, 2... in the charts, the list and the export, for screenshots, and shows subagents by their log's file name instead of their description.
 
 Hover any chart for exact numbers.  Each model keeps one colour everywhere (Opus, Sonnet, Fable, Mythos, Haiku, grey for any other), picked to stay distinct for colour-blind readers.  In the desktop app, the band and charts follow its Light and Dark setting.
 
@@ -253,6 +253,7 @@ Mana Pool reads Claude Code's session logs on your computer (`~/.claude/projects
 | `history.json` | One row per day: work per model, hour, project (the folder a session ran in) and elsewhere | 400 days |
 
 - **The mod's own store** holds the last numbers, the window ledger, per-session alert state, and the limit resets and credits you typed in.  `claims.json` (in the data folder above) records which alerts and reminders were sent, so only one session sends each.
+- **Subagent lists** read each subagent's short description from the file beside its log (`agent-<id>.meta.json`) when you open one.  It is shown in the pane only: never saved, exported, shared or logged.  **Hide Names** shows the log's file name instead.
 - **Session lists** in the History pane are read from the logs when you open one and never saved.  **Export CSV** writes the list you see (session ids, projects, times, turns, work, and what each session's work went on) to `~/Documents/Mana Pool/`.
 - **Sharing is up to you.**  `/manapool share` writes `~/Documents/Mana Pool/manapool-share.json`: tokens per model and meter points for each 5-hour window, by week.  No times of day, project names, file paths, ids or conversation text.  Nothing is sent: read the file, then attach it yourself to the [Share usage data](https://github.com/aegisnir/manapool/issues/new?template=share.yml) form.  Read the file first: GitHub uploads it as soon as you drop it into the form, not when you press Create.  Attachments work like that on every GitHub issue and I can't turn it off.  Anything posted there is public, so treat it as permanent.
 - **Themes:** it notices when a theme mod sets a colour and keeps only Runenir's colour name.  With Sync on, it runs `/runenir <colour>` when you pick a colour in its Theme menu.

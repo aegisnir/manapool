@@ -45,7 +45,7 @@ move toward what your own meter ticks measure, a little more with every
 tick; the per-token-type weights stay at list prices (see "Token-type
 weights" below).
 """
-import csv, glob, hashlib, json, math, os, re, sys, time
+import csv, glob, hashlib, json, math, os, re, sys, time, unicodedata
 
 # File locking: fcntl on macOS and Linux, msvcrt on Windows.
 try:
@@ -1521,7 +1521,9 @@ if sessions_mode:
     # below): [its place under <session>/subagents/, its label, its kind].
     # The label is the file's name (agent-<id>), never anything from inside
     # the log.  A file there with another name (a workflow's journal.jsonl)
-    # is not an agent and gets no label.
+    # is not an agent and gets no label.  The short description Claude Code
+    # writes beside a log (agent-<id>.meta.json) is read later, for the rows
+    # that have work (see meta_desc), and shown in the pane only.
     def agent_of(path):
         try:
             rel = os.path.relpath(path, ROOT).split(os.sep)  # <project>/<session>/subagents/...
@@ -1532,6 +1534,10 @@ if sessions_mode:
         name = os.path.splitext(rel[-1])[0]
         return ["/".join(rel[3:]), name if name.startswith("agent-") else "", "workflow" if rel[3] == "workflows" else "agent"]
     src_of = {}  # id(a log's records) -> agent_of its path (subagent logs only)
+    # id(a log's agent_of list) -> the log's path, to find the description file
+    # beside it.  By the log itself, not by its row key: two sessions can each
+    # have a log of the same name, and each row must get its own log's file.
+    path_of = {}
     for path in glob.glob(os.path.join(ROOT, "**", "*.jsonl"), recursive=True):
         try:
             st_ = os.stat(path)
@@ -1549,6 +1555,7 @@ if sessions_mode:
         logs.append((sid_of(path), os.sep + "subagents" + os.sep in path, e))
         if os.sep + "subagents" + os.sep in path:
             src_of[id(e)] = agent_of(path)
+            path_of[id(src_of[id(e)])] = path
     # When each session started: its earliest reply or message, any log.
     began = {}
     for sid, _sub, e in logs:
@@ -1698,9 +1705,12 @@ if sessions_mode:
     # "agents" is {session id: rows}, one row per subagent log with work in
     # the span, for sessions that have any:
     #   [label, list units, replies, first reply, last reply (epoch s),
-    #    the model that did most of its work (as shown), kind]
+    #    the model that did most of its work (as shown), kind, description]
     # label: the log's file name without .jsonl (agent-<id>), never anything
-    # from inside the log.  kind: "agent", or "workflow" for a log under
+    # from inside the log.  description: the short task description from the
+    # file beside the log (agent-<id>.meta.json), cleaned and cut to 80
+    # characters, "" when there is none.  It is untrusted text: it goes to the
+    # pane only and is never saved.  kind: "agent", or "workflow" for a log under
     # subagents/workflows/.  Two rows have no log of their own and come last:
     # side replies logged in the session's own log (kind "own") and replies
     # in a file under subagents/ that is not an agent's (kind "other").
@@ -1716,18 +1726,41 @@ if sessions_mode:
             continue
         src = c["src"]
         where = ("~own", OWN_ROW, "own") if src is None else ("~other", OTHER_ROW, "other") if not src[1] else tuple(src)
-        a = ag_.setdefault(c["sid"], {}).setdefault(where, {"u": 0.0, "n": 0, "t0": c["t"], "t1": c["t"], "m": {}})
+        # "path": the log the row's first reply came from (None for the two rows without a log of their own)
+        a = ag_.setdefault(c["sid"], {}).setdefault(where, {"u": 0.0, "n": 0, "t0": c["t"], "t1": c["t"], "m": {},
+                                                             "path": path_of.get(id(src)) if where[2] in ("agent", "workflow") else None})
         lu_ = cost(c, price(c["k"], c["v"], c["p"], c["fast"]))
         a["u"] += lu_
         a["n"] += 1
         a["t0"], a["t1"] = min(a["t0"], c["t"]), max(a["t1"], c["t"])
         name = show_of(c["model"])
         a["m"][name] = a["m"].get(name, 0.0) + lu_
+    # The task description beside a subagent log, or "".  The file is
+    # untrusted: too big, not JSON, not an object or no text gives "".
+    # Control and format characters (category C, which includes bidi
+    # overrides and zero-width characters) are dropped so the text cannot
+    # hide or reorder what the pane shows.
+    def meta_desc(log_path):
+        try:
+            mp = os.path.splitext(log_path)[0] + ".meta.json"
+            if os.path.getsize(mp) > 65536:
+                return ""
+            with open(mp, "rb") as fh:
+                d = json.loads(fh.read().decode("utf-8", errors="replace"))
+            d = d.get("description") if isinstance(d, dict) else None
+            if not isinstance(d, str):
+                return ""
+            # line breaks and tabs become spaces first, so words stay apart
+            d = "".join(ch for ch in " ".join(d.split()) if not unicodedata.category(ch).startswith("C"))
+            return " ".join(d.split())[:80]
+        except Exception:
+            return ""
     agents_ = {}
     for sid, by in ag_.items():
         rows_a = sorted(by.items(), key=lambda x: (x[0][2] in ("own", "other"), x[1]["t0"], x[0][0]))
         agents_[sid] = [[where[1], round(a["u"], 1), a["n"], round(a["t0"]), round(a["t1"]),
-                         max(a["m"].items(), key=lambda x: x[1])[0], where[2]] for where, a in rows_a]
+                         max(a["m"].items(), key=lambda x: x[1])[0], where[2],
+                         meta_desc(a["path"]) if a["path"] else ""] for where, a in rows_a]
     print(json.dumps({"sessions": out_, "why": why_, "parts": parts_, "agents": agents_, "from": d_from, "to": d_to}, separators=(",", ":")))
     sys.exit(0)
 

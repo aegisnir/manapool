@@ -2420,5 +2420,60 @@ if linked:
     check("agents: a log reached twice through a link is one row", s2["agents"][AG], rows)
 shutil.rmtree(home)
 
+# --sessions agents: the task description from the file beside each log
+# (agent-<id>.meta.json), as the row's 8th field.  The file is untrusted, so
+# bad ones give "", and the text is cleaned: control and format characters
+# (bidi overrides, zero-width) dropped, whitespace collapsed, cut to 80.
+MD = "99999999-0000-4000-8000-000000000009"
+tm = NOW - 3600
+home = home_with({MD + ".jsonl": start_log(tm) + [user(tm + 10), asst(tm + 20, "m1", "claude-sonnet-5-5", i=10, side=True)]})
+def meta_at(name, text):
+    pth = os.path.join(home, ".claude", "projects", "p", *name.split("/"))
+    os.makedirs(os.path.dirname(pth), exist_ok=True)
+    with open(pth, "wb") as f:
+        f.write(text if isinstance(text, bytes) else text.encode("utf-8"))
+logs_ = ["ok", "none", "badjson", "list", "number", "big", "dirty", "long", "empty"]
+for i_, n_ in enumerate(logs_):
+    write_at(home, f"{MD}/subagents/agent-{n_}.jsonl", [asst(tm + 30 + i_, f"m-{n_}", "claude-sonnet-5-5", i=1000, side=True)], NOW)
+write_at(home, f"{MD}/subagents/workflows/wf_1/agent-wf.jsonl", [asst(tm + 60, "m-wf", "claude-sonnet-5-5", i=1000, side=True)], NOW)
+write_at(home, f"{MD}/subagents/workflows/wf_1/journal.jsonl", [{"type": "launched", "timestamp": iso(tm + 49)}], NOW)
+meta_at(f"{MD}/subagents/agent-ok.meta.json", json.dumps({"description": "Check the sample list", "agentType": "other", "x": "ignored"}))
+meta_at(f"{MD}/subagents/agent-badjson.meta.json", "{not json")
+meta_at(f"{MD}/subagents/agent-list.meta.json", json.dumps(["Check the sample list"]))
+meta_at(f"{MD}/subagents/agent-number.meta.json", json.dumps({"description": 42}))
+meta_at(f"{MD}/subagents/agent-big.meta.json", json.dumps({"description": "Small text", "pad": "x" * 70000}))
+meta_at(f"{MD}/subagents/agent-dirty.meta.json", json.dumps({"description": "  Sort\u202e the\u200b  files\n\n\tby\x07 name \u2066 "}))
+meta_at(f"{MD}/subagents/agent-long.meta.json", json.dumps({"description": ("word " * 40).strip()}))
+meta_at(f"{MD}/subagents/agent-empty.meta.json", json.dumps({"description": " \u200b\n "}))
+meta_at(f"{MD}/subagents/workflows/wf_1/agent-wf.meta.json", json.dumps({"description": "Run the sample step"}))
+meta_at(f"{MD}/subagents/workflows/wf_1/journal.meta.json", json.dumps({"description": "Not an agent"}))
+# The same file name under another session: each row gets the description
+# beside its own log, never the other session's.
+MD2 = "99999999-0000-4000-8000-00000000000a"
+write_at(home, f"{MD2}.jsonl", start_log(tm) + [user(tm + 11), asst(tm + 21, "n1", "claude-sonnet-5-5", i=10)], NOW)
+write_at(home, f"{MD2}/subagents/agent-ok.jsonl", [asst(tm + 31, "n-ok", "claude-sonnet-5-5", i=1000, side=True)], NOW)
+meta_at(f"{MD2}/subagents/agent-ok.meta.json", json.dumps({"description": "Sort the other list"}))
+s = run_in(home, ["--sessions"], {"from": local_day(tm), "to": local_day(NOW)})
+rows = s["agents"][MD]
+by_ = {r[0]: r for r in rows}
+check("meta: two sessions with the same file name each get their own description",
+      [by_["agent-ok"][7]] + [r[7] for r in s["agents"].get(MD2, []) if r[0] == "agent-ok"], ["Check the sample list", "Sort the other list"])
+check("meta: every row has 8 fields, the last a string", [len(r) == 8 and isinstance(r[7], str) for r in rows], [True] * len(rows))
+check("meta: the description is the 8th field, the label stays the file name", [by_["agent-ok"][0], by_["agent-ok"][7]], ["agent-ok", "Check the sample list"])
+check("meta: no meta file gives an empty string", by_["agent-none"][7], "")
+check("meta: bad JSON gives an empty string", by_["agent-badjson"][7], "")
+check("meta: a non-object gives an empty string", by_["agent-list"][7], "")
+check("meta: a non-string description gives an empty string", by_["agent-number"][7], "")
+check("meta: a file over 64 KB gives an empty string", by_["agent-big"][7], "")
+check("meta: control and bidi characters are dropped, whitespace collapsed", by_["agent-dirty"][7], "Sort the files by name")
+check("meta: cut to 80 characters", len(by_["agent-long"][7]), 80)
+check("meta: text that is only whitespace and format characters is empty", by_["agent-empty"][7], "")
+check("meta: a workflow agent's file is read", by_["agent-wf"][7], "Run the sample step")
+check("meta: a workflow's journal is still not a row", any("journal" in r[0] for r in rows), False)
+check("meta: the session's own log row has none", [r[7] for r in rows if r[6] in ("own", "other")], [""] * sum(1 for r in rows if r[6] in ("own", "other")))
+check("meta: rows still add up to the session's subagent work", sum(r[1] for r in rows), s["parts"][MD]["sub"], tol=0.5)
+check("meta: the row names do not change (file names, one row per log)", sorted(r[0] for r in rows if r[6] != "own"), sorted(f"agent-{n}" for n in logs_ + ["wf"]))
+shutil.rmtree(home)
+
 print("\nFAILURES:", fails)
 sys.exit(1 if fails else 0)

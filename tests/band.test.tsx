@@ -1645,6 +1645,26 @@ test('A session\'s subagents: biggest first, ten rows, the rest counted', () => 
   expect(agentList(undefined, weight, 100)).toBe(null)
 })
 
+// A row is named by the task description beside its log; with none, or with
+// Hide Names on, by the file name.  A workflow's agent keeps its prefix.
+test('A session\'s subagents: named by task description, the file name when none or hidden', () => {
+  const weight = () => 1
+  const rows: any[] = [
+    ['agent-one', 300, 1, 10, 20, 'opus', 'agent', 'Check the sample list'],
+    ['agent-two', 200, 1, 11, 21, 'opus', 'agent', ''],
+    ['agent-thr', 100, 1, 12, 22, 'opus', 'workflow', 'Run the sample step'],
+    ['agent-fou', 50, 1, 13, 23, 'opus', 'workflow'],
+    ['In the session\'s own log', 40, 1, 14, 24, 'opus', 'own', 'Not shown'],
+    ['Other logs', 30, 1, 15, 25, 'opus', 'other', 'Not shown'],
+  ]
+  expect(agentList(rows, weight, 1000)!.lines.map(l => l.label)).toEqual([
+    'Check the sample list', 'agent-two', 'Workflow · Run the sample step', 'Workflow · agent-fou', 'Session log', 'Other logs'])
+  expect(agentList(rows, weight, 1000, true)!.lines.map(l => l.label)).toEqual([
+    'agent-one', 'agent-two', 'Workflow · agent-thr', 'Workflow · agent-fou', 'Session log', 'Other logs'])
+  // a row from an older scan, with no 8th field, still has its file name
+  expect(agentList([rows[0].slice(0, 7)], weight, 1000)!.lines[0]!.label).toBe('agent-one')
+})
+
 // In the list, a session that ran subagents has a line under it that opens
 // them: a click lists them under the session, biggest first, a second click
 // closes them.  A session without subagents has no such line.
@@ -1682,6 +1702,45 @@ test('Drill-down: a click on a session\'s subagents line lists them under it', a
   expect(await labels()).toContain('▸ 2 subagents · 60% of session')
   await ui.unmount()
 })
+
+// The Sessions list names a subagent by its task description and keeps its
+// Start column; Hide Names shows the file names instead, the description
+// nowhere (not in a word, an image, or a button).
+const DESC_A = 'Check the sample list', DESC_B = 'Run the sample step'
+for (const hidden of [false, true]) {
+  test(`Drill-down: subagents are named by description${hidden ? ', file names with Hide Names on' : ''}`, async ($, on) => {
+    const sess = { ...sessOf(drillRows()), agents: { 's-big': [
+      ['agent-aaa', 4000, 3, t0 + 10, t0 + 70, 'opus', 'agent', DESC_A],
+      ['agent-bbb', 8000, 5, t0 + 20, t0 + 400, 'opus', 'workflow', DESC_B],
+    ] } }
+    const keep: Record<string, [string, unknown]> = { hist: ['hist-1', drillView()], range: ['range-1', 7], drill: ['drill-1', { day: TODAY, project: '', open: 's-big' }], sess: ['sess-1', sess] }
+    if (hidden) keep.hideNames = ['names-1', true]
+    on('state.get', async (_: unknown, e: any, next: any) => {
+      const r: any = await next(e)
+      const k = keep[e.key]
+      const ver = r?.value?.version ?? r?.version ?? 0
+      return k && !ver ? { value: { value: { shape: k[0], value: k[1] }, version: 0 } } : r
+    })
+    on('store.get', () => ({ value: [] }))
+    const ui: any = await $.ui.mount({ plugin: 'manapool', component: 'Pane', requestId: 'manapool-history', surface: 'desktop',
+      props: { title: 'Mana Pool History', isFocused: false, bodyColumns: 60, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} } } as any)
+    const w = await words(ui)
+    const cells = ((await ui.findAll({ type: 'Text' })) as any[]).map(t => t.text)
+    expect(cells).toContain('Start')   // the Sessions list keeps its Start column
+    if (hidden) {
+      const buttons = ((await ui.findAll({ type: 'Button' })) as any[]).map(b => String(b.props?.label ?? b.label ?? '')).join('\n')
+      const all = w + '\n' + buttons + '\n' + (await svgText(ui))
+      for (const d of [DESC_A, DESC_B]) expect(all).not.toContain(d)
+      expect(w).toContain('agent-aaa')
+      expect(w).toContain('Workflow · agent-bbb')
+    } else {
+      expect(w).toContain(DESC_A)
+      expect(w).toContain(`Workflow · ${DESC_B}`)
+      expect(w).not.toContain('agent-aaa')
+    }
+    await ui.unmount()
+  })
+}
 
 test('/manapool names hide and show set Hide Names', async ($, on) => {
   on('clock.now', () => ({ value: Date.now() }))
@@ -2868,6 +2927,46 @@ test('History view Cost: a click on a session\'s subagents line lists them under
   expect(await words(ui)).not.toContain('agent-aaa')
   await ui.unmount()
 })
+
+// Costliest sessions: the opened list names subagents by task description and
+// leaves out the Start column (the name gets the room); Hide Names shows the
+// file names, the description nowhere.
+for (const hidden of [false, true]) {
+  test(`History view Cost: subagents are named by description, no Start column${hidden ? ', file names with Hide Names on' : ''}`, async ($, on) => {
+    const { v, k } = barView()
+    const sess = { ...sessOf(barSess(k).rows, 30), parts: barSess(k).parts, agents: {
+      [BAR_A]: [['agent-aaa', 100, 3, t0 + 10, t0 + 70, 'opus', 'agent', DESC_A], ['agent-bbb', 400, 5, t0 + 20, t0 + 400, 'haiku', 'workflow', DESC_B]],
+    } }
+    const keep: Record<string, [string, unknown]> = { hist: ['hist-1', v], range: ['range-1', 30], hview: ['hview-1', 'cost'], sess: ['sess-1', sess] }
+    if (hidden) keep.hideNames = ['names-1', true]
+    on('state.get', async (_: unknown, e: any, next: any) => {
+      const r: any = await next(e)
+      const kept = keep[e.key]
+      const ver = r?.value?.version ?? r?.version ?? 0
+      return kept && !ver ? { value: { value: { shape: kept[0], value: kept[1] }, version: 0 } } : r
+    })
+    on('store.get', () => ({ value: [] }))
+    const ui: any = await $.ui.mount({ plugin: 'manapool', component: 'Pane', requestId: 'manapool-history', surface: 'desktop',
+      props: { title: 'Mana Pool History', isFocused: false, bodyColumns: 60, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} } } as any)
+    await ui.press({ key: `cagents-${BAR_A}` })
+    const w = await words(ui)
+    const cells = ((await ui.findAll({ type: 'Text' })) as any[]).map(t => t.text)
+    for (const h of ['Length', 'Subagent', 'Model', 'Share', 'Work']) expect(cells).toContain(h)
+    expect(cells).not.toContain('Start')
+    if (hidden) {
+      const buttons = ((await ui.findAll({ type: 'Button' })) as any[]).map(b => String(b.props?.label ?? b.label ?? '')).join('\n')
+      const all = w + '\n' + buttons + '\n' + (await svgText(ui))
+      for (const d of [DESC_A, DESC_B]) expect(all).not.toContain(d)
+      expect(w).toContain('agent-aaa')
+      expect(w).toContain('Workflow · agent-bbb')
+    } else {
+      expect(w).toContain(DESC_A)
+      expect(w).toContain(`Workflow · ${DESC_B}`)
+      expect(w).not.toContain('agent-aaa')
+    }
+    await ui.unmount()
+  })
+}
 
 // The band fits its slot (0.10.0): Other models shows only when the whole
 // band fits in maxRows, so it never scrolls for it.

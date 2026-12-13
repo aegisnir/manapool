@@ -76,12 +76,15 @@ export type SessWhy = [number, number, number, number, number, number?]
 // One of a session's subagents in the span (scan.py --sessions "agents"): a
 // row per subagent log with work.  [label (the log's file name, agent-<id>,
 // never anything from inside it), list units, replies, first and last reply
-// (epoch seconds), the model that did most of its work (as shown), kind].
+// (epoch seconds), the model that did most of its work (as shown), kind,
+// description (the short task text from the file beside the log, cleaned and
+// at most 80 characters, "" when there is none; shown in the pane only and
+// never saved)].
 // kind: 'agent'; 'workflow' (a log under subagents/workflows/); 'own' (side
 // replies in the session's own log) or 'other' (a file under subagents/ that
 // is not an agent's), which have no log of their own.  A session's rows add
 // up to its parts' sub (0.11.2).
-export type SessAgent = [string, number, number, number, number, string, string]
+export type SessAgent = [string, number, number, number, number, string, string, string?]
 export type SessParts = { sub: number; out: number; th: number; su: [number, number]; cv: [number, number]; tr: [number, number]; sup?: [number, number, number] }
 // One finished window, kept forever (the limit audit).
 export type LedgerRow = {

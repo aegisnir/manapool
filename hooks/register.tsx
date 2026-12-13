@@ -2372,9 +2372,11 @@ export const register: Register = on => {
     // One subagent: start and length (in the session row's own columns in
     // the drill-down), then its name, model, share of the session and work.
     // oneDay: the start is a clock time alone (a list of one day).
-    const agentLine = (k: string, c: { start: string; len: string; label: string; model: string; col?: string; share: string; work: string }, oneDay: boolean, head = false) => (
+    // noStart: leave out the Start column (the Cost view's list, which gives
+    // the name that room, since a task description is longer than a file name).
+    const agentLine = (k: string, c: { start: string; len: string; label: string; model: string; col?: string; share: string; work: string }, oneDay: boolean, head = false, noStart = false) => (
       <Box key={k} columnGap={1}>
-        {cell('s', oneDay ? 9 : 15, c.start, false, true)}
+        {noStart ? null : cell('s', oneDay ? 9 : 15, c.start, false, true)}
         {cell('l', 7, c.len, false, true)}
         {cell('a', null, c.label, false, head)}
         <Box key="m" width={9} flexShrink={0} alignItems="center">
@@ -2390,14 +2392,14 @@ export const register: Register = on => {
     // one row.  work: what a row's last column says, from its work and its
     // share of the session (the drill-down: of 7D; the Cost view: of the
     // range's work, as its bars and table do).
-    const agentRows = (key: string, ag: AgentList, oneDay: boolean, work: (units: number, share: number) => string) => (
+    const agentRows = (key: string, ag: AgentList, oneDay: boolean, work: (units: number, share: number) => string, noStart = false) => (
       <Box flexDirection="column">
-        {agentLine(`${key}-ah`, { start: 'Start', len: 'Length', label: 'Subagent', model: 'Model', share: 'Share', work: 'Work' }, oneDay, true)}
+        {agentLine(`${key}-ah`, { start: 'Start', len: 'Length', label: 'Subagent', model: 'Model', share: 'Share', work: 'Work' }, oneDay, true, noStart)}
         {ag.lines.map((a, i) => agentLine(`${key}-a${i}`, {
           start: startTxt(a.start, oneDay), len: lengthTxt(a), label: a.label,
           model: cap(a.model), col: MODEL_COL[a.model] ?? MODEL_COL.other, share: shareTxt(a.share), work: work(a.units, a.share),
-        }, oneDay))}
-        {ag.more > 0 ? agentLine(`${key}-am`, { start: '', len: '', label: `${ag.more} more`, model: '', share: shareTxt(ag.moreShare), work: work(ag.moreUnits, ag.moreShare) }, oneDay, true) : null}
+        }, oneDay, false, noStart))}
+        {ag.more > 0 ? agentLine(`${key}-am`, { start: '', len: '', label: `${ag.more} more`, model: '', share: shareTxt(ag.moreShare), work: work(ag.moreUnits, ag.moreShare) }, oneDay, true, noStart) : null}
       </Box>
     )
     const drillView = (() => {
@@ -2501,7 +2503,7 @@ export const register: Register = on => {
                 const w = dw.get(l.sid)
                 const heavy = !!w?.high
                 // Its subagents, if it ran any: one line that opens the list under it.
-                const ag = agentList(inSpan?.agents?.[l.sid], scale.weight, rangeUnits.get(l.sid) ?? l.units)
+                const ag = agentList(inSpan?.agents?.[l.sid], scale.weight, rangeUnits.get(l.sid) ?? l.units, hide)
                 const open = !!ag && drill.open === l.sid
                 return (
                   <Box key={l.sid} flexDirection="column">
@@ -2727,7 +2729,7 @@ export const register: Register = on => {
               // says what the bar's Subagents part says.  No line for a row
               // that could be two sessions, or one whose logs are gone.
               const sid = fullId(costIds, c.sid)
-              const ag = sid ? agentList(inSpan?.agents?.[sid], () => 1, partsWork(inSpan?.parts?.[sid])) : null
+              const ag = sid ? agentList(inSpan?.agents?.[sid], () => 1, partsWork(inSpan?.parts?.[sid]), hide) : null
               const open = !!ag && costOpen === sid
               return (
                 <Box key={`costly-${i}`} flexDirection="column">
@@ -2747,7 +2749,7 @@ export const register: Register = on => {
                     </Box>
                   ) : null}
                   {/* Work: each one's share of the range's work, as the table's Share. */}
-                  {ag && ag.share > 0 && open ? agentRows(`c-${sid}`, ag, false, (_u, share) => sharePct(share * c.share)) : null}
+                  {ag && ag.share > 0 && open ? agentRows(`c-${sid}`, ag, false, (_u, share) => sharePct(share * c.share), true) : null}
                 </Box>
               )
             })}
