@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { Register } from 'claude-code'
 
-import type { Check, Drill, LedgerRow, Money, Sample, Sess, SessRow, SessWhy, Session, View, Win } from '../types'
+import type { Check, Drill, LedgerRow, Money, Sample, Sess, SessParts, SessRow, SessWhy, Session, View, Win } from '../types'
 import { CMD, KEEP_SESSION_MS, MAX_LEDGER, MAX_SESSIONS, NO_TOKENS, SPAN, TTL_MS, UNITS_PER_USD, WALL_MS, advisorText, cap, clock, derive, dollarTxt, dur, esc, fmt, historyReply, median, pctTxt, priceGap, sinceReset, summaryText, whyView } from './numbers.js'
 import type { Pill } from './numbers.js'
 import { STATUS, WORD, CTX_COLS, CTX_INKS, DEFAULT_LOOK, pair, FONT, HIST, INK, LOOKS, LOOK_NAMES, LVL, LVL_KEY, ME, MODEL_COL, NEW, SEP, SPIN_SVG, SURFACE, SWITCH_ON, darkOf, hexOk, lookFromScene, lookOf, mix, paint, palette, setLook, shiftEnd, shiftStart, swatchSvg, switchSvg, tipOk, toLook, toneKey } from './look.js'
@@ -347,15 +347,15 @@ async function loadSessions($: any, range: HistRange, force = false) {
   // A loading mark older than the read's own time limit was cut off (a reload): read again.
   if (!force && have && have.from === from && have.to === to && !have.error && Date.now() - have.at < (have.loading ? 130000 : 60000)) return
   const ask = ++sessAsk
-  await update($, sessAtom, () => ({ from, to, at: Date.now(), rows: have?.from === from && have.to === to ? have.rows : [], why: have?.from === from && have.to === to ? have.why : undefined, loading: true }) as any)
+  await update($, sessAtom, () => ({ from, to, at: Date.now(), rows: have?.from === from && have.to === to ? have.rows : [], why: have?.from === from && have.to === to ? have.why : undefined, parts: have?.from === from && have.to === to ? have.parts : undefined, loading: true }) as any)
   let next: Sess
   if (!drillScan) next = { from, to, at: Date.now(), rows: [], error: 'Not ready yet.  Send a message first.' }
   else {
     try {
       const r = await drillScan(['--sessions'], JSON.stringify({ from, to }), 120000)
-      const got = JSON.parse(r.stdout) as { sessions?: SessRow[]; why?: Record<string, SessWhy>; error?: string }
+      const got = JSON.parse(r.stdout) as { sessions?: SessRow[]; why?: Record<string, SessWhy>; parts?: Record<string, SessParts>; error?: string }
       next = r.exitCode === 0 && Array.isArray(got.sessions)
-        ? { from, to, at: Date.now(), rows: got.sessions, why: got.why ?? {} }
+        ? { from, to, at: Date.now(), rows: got.sessions, why: got.why ?? {}, parts: got.parts ?? {} }
         : { from, to, at: Date.now(), rows: [], error: got.error ?? 'Sessions could not be read.' }
     } catch {
       next = { from, to, at: Date.now(), rows: [], error: 'Sessions could not be read.' }
@@ -2359,7 +2359,7 @@ export const register: Register = on => {
         if (!ioRef) { await $.ui.toast('Mana Pool · Not ready yet.  Send a message first.'); return }
         // Shown as ~/Documents/..., not the full path: the pane may end up in a screenshot.
         const file = drillFile(Date.now())
-        const r = await ioRef.scan([`--csv=${file}`], JSON.stringify(drillCsv(list, scale, dw))).catch(() => null)
+        const r = await ioRef.scan([`--csv=${file}`], JSON.stringify(drillCsv(list, scale, dw, inSpan?.parts ?? {}))).catch(() => null)
         let ok = false
         try { ok = !!(r && r.exitCode === 0 && JSON.parse(r.stdout).exported) } catch { /* not written */ }
         if (!ok) { await $.ui.toast('Mana Pool · Export failed.'); return }

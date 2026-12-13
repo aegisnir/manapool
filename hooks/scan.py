@@ -9,7 +9,7 @@ calls a model and costs zero tokens.
 
 Called by the mod (hooks/register.tsx) with:
   scan.py <window start epoch> [<window start> ...]
-          --session-id=<uuid>   this session: <uuid>.jsonl plus <uuid>/subagents/*.jsonl
+          --session-id=<uuid>   this session: <uuid>.jsonl plus every log under <uuid>/subagents/
           --since5h=<epoch>     start of the current 5H window
           --now=<epoch>         the mod's clock
           --busy=1              a turn is still running (the newest turn is not finished)
@@ -1076,16 +1076,22 @@ def quantile(a, q):
 
 def sid_of(path):
     """A transcript's session id: its file name, or for a subagent's log the
-    session folder it sits in."""
+    session folder it sits in.  A subagent's log is anywhere under
+    <session>/subagents/: directly in it, or deeper (a workflow's agents are
+    in <session>/subagents/workflows/<run>/).  Before 0.11.2 only the first
+    kind was matched, so each workflow agent counted as a session of its own
+    and the session that ran them looked small."""
     parts = os.path.normpath(path).split(os.sep)
-    if len(parts) >= 3 and parts[-2] == "subagents":
-        return parts[-3]
+    if "subagents" in parts[1:-1]:
+        return parts[parts.index("subagents", 1) - 1]
     return os.path.splitext(parts[-1])[0]
 
 
 # Trends (the History pane's Start-up load, Per turn and Main causes charts).
 # Each day bucket also keeps, once a scan or the backfill has looked at it:
-#   tv: 1 (trends looked at; a day without it gets them from the backfill)
+#   tv: the trend rule the day was looked at under (TREND_V).  A day without
+#       it, or under an older rule, gets its trends from the backfill.
+#       2 (0.11.2): a workflow's agents count in the session that ran them.
 #   w:  one row per session that worked that day: [first 8 characters of its
 #       id, work units, turns, start-up tokens, largest context, cache
 #       misses, subagent logs, tool results' share of the context (0 to 1),
@@ -1098,6 +1104,7 @@ def sid_of(path):
 #       names, CLAUDE.md kinds and the skill list, 1k tokens or more)
 # The rows of a day add up to its work (m): both come from the same calls.
 TREND_KEYS = ("tv", "w", "su", "sp")
+TREND_V = 2
 SP_MIN = 1000
 
 
@@ -1133,7 +1140,7 @@ def trend_days(calls_, prompts_, metas):
             continue
         m = metas.get(sid) or {}
         cv_b, tr_b = m.get("cx") or [0, 0]
-        b = out.setdefault(k, {"tv": 1, "w": []})
+        b = out.setdefault(k, {"tv": TREND_V, "w": []})
         b["w"].append([sid[:8], round(x["u"]), x["n"], (m.get("su") or {}).get("tok") or 0, x["pk"], x["rc"],
                        m.get("subs", 0), round(tr_b / (cv_b + tr_b), 2) if cv_b + tr_b > 0 else 0,
                        round(x["th"] / x["u"], 3)])
@@ -1144,7 +1151,7 @@ def trend_days(calls_, prompts_, metas):
         if su.get("tok") and su.get("t"):
             by_day.setdefault(day_of(su["t"])[0], []).append(su)
     for k, sus in by_day.items():
-        b = out.setdefault(k, {"tv": 1, "w": []})
+        b = out.setdefault(k, {"tv": TREND_V, "w": []})
         shaped = [su_parts(su) for su in sus]
         shaped = [(su, p_) for su, p_ in zip(sus, shaped) if p_]
         opt = [sum(v for kk, v in p_.items() if optional_part(kk)) for _su, p_ in shaped]
@@ -1200,7 +1207,7 @@ def hist_merge(fresh, replace_from=None, fill_only=False, early=None):
                     old = days.get(k)
                     if old is None:
                         days[k] = b
-                    elif "tv" not in old:
+                    elif old.get("tv", 0) < TREND_V:
                         # A day the file already has: add its trends only, and
                         # only when the logs still hold (nearly) all of its
                         # work: a day whose logs were partly deleted would show
@@ -1209,9 +1216,9 @@ def hist_merge(fresh, replace_from=None, fill_only=False, early=None):
                         got = sum(b.get("m", {}).values())
                         if have <= 0 or got >= 0.9 * have:
                             old.update({kk: b[kk] for kk in TREND_KEYS if kk in b})
-                        old["tv"] = 1
+                        old["tv"] = TREND_V
                 for b in days.values():
-                    b["tv"] = 1  # looked at: days with no logs left have nothing to add
+                    b["tv"] = TREND_V  # looked at: days with no logs left have nothing to add
                 # A stored day the clocks went back on, kept before x
                 # existed: take x from its transcripts (its h stays as it
                 # was).  Transcripts gone: [hour, 0] keeps the old placement
@@ -1347,10 +1354,12 @@ if backfill:
 #     tokens.  A forked or resumed session's transcript repeats its parent's
 #     replies; each goes to the session that started first (ties: the lower
 #     id), so it is never counted in both.
-#   - a subagent's log (<session>/subagents/*.jsonl) counts in its session
+#   - a subagent's log (anywhere under <session>/subagents/) counts in its session
 #   - a session that runs past midnight is split: one row per day
 # A row: [session id, day, project, first call, last call (epoch s), calls,
 #         turns (your own messages that day), {model: list units}, re-reading]
+# Beside the rows: "why" (each session's cause numbers) and "parts" (what
+# each session's work went on); both are described where they are built.
 # Numbers, times, ids and folder names, never conversation text.
 # ---------------------------------------------------------------------------
 DAY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -1406,17 +1415,20 @@ if sessions_mode:
         if sid not in proj_s and e.get("cwd"):
             proj_s[sid] = proj_of(e["cwd"])
     seen_c = {}
-    for sid, _sub, e in logs:
+    for sid, sub_, e in logs:
         for t, model, i, o, w_, w5, r, side, stop, key, fast, px, th in e.get("calls", []):
             if not t or t < t_from or t >= t_to or not key_of(model):
                 continue  # outside the span, or unpriced (left out everywhere)
             prev = seen_c.get(key)
             owner = sid if prev is None else first_of(sid, prev["sid"])
+            # a subagent's reply: from a subagent's log, or a side reply in
+            # the session's own log (true if any copy of the reply says so)
+            by_sub = bool(sub_ or side) or bool(prev and prev["sub"])
             if prev is None or t >= prev["t"]:
                 seen_c[key] = {"t": t, "k": key_of(model), "v": ver_of(model), "model": model, "i": i, "o": o, "w": w_,
-                               "w5": min(w5, w_), "r": r, "p": px, "fast": bool(fast), "sid": owner, "th": th}
+                               "w5": min(w5, w_), "r": r, "p": px, "fast": bool(fast), "sid": owner, "th": th, "sub": by_sub}
             else:
-                prev["sid"] = owner
+                prev["sid"], prev["sub"] = owner, by_sub
     rows_ = {}
     th_s = {}  # per session: [work, of which thinking], list units
     for c in seen_c.values():
@@ -1455,6 +1467,7 @@ if sessions_mode:
     # the session's work (0 to 1)].
     listed = {sid for sid, _k in rows_}
     why_ = {}
+    su_s = {}  # per session: its own log's start-up record (the biggest, if it has several logs)
     for sid, sub, e in logs:
         if sid not in listed:
             continue
@@ -1469,7 +1482,52 @@ if sessions_mode:
         cv_b, tr_b = e.get("cx") or [0, 0]
         if cv_b + tr_b > 0:
             x[4] = round(tr_b / (cv_b + tr_b), 2)
-    print(json.dumps({"sessions": out_, "why": why_, "from": d_from, "to": d_to}, separators=(",", ":")))
+        if (e.get("su") or {}).get("tok", 0) >= (su_s.get(sid) or {}).get("tok", 0):
+            su_s[sid] = e.get("su") or {}
+    # What each session's work went on (the drill-down's breakdown), in list
+    # units over the span.  A session's parts add up to its rows' work:
+    #   sub: its subagents' replies, whole
+    #   out: writing (output that was not thinking);  th: thinking
+    #   su, cv, tr: what its own replies were SENT (input, cache writes and
+    #       cache reads), by what was in the prompt: the start-up, the
+    #       conversation, tool results.  Each is [re-read from the cache, new].
+    #   sup: the start-up's optional parts as shares of it: [MCP servers,
+    #       skill list, CLAUDE.md files and memory].  The rest is built in.
+    #       Left out when the log has no shape record.
+    # The token counts are exact.  The split of a prompt by its content is an
+    # estimate: the start-up's share is its size over the prompt's, and the
+    # rest splits by the log's bytes of tool results against conversation
+    # (the cause numbers' own share, above).
+    parts_ = {}
+    for c in seen_c.values():
+        pr_ = price(c["k"], c["v"], c["p"], c["fast"])
+        pt = parts_.setdefault(c["sid"], {"sub": 0.0, "out": 0.0, "th": 0.0, "su": [0.0, 0.0], "cv": [0.0, 0.0], "tr": [0.0, 0.0]})
+        if c["sub"]:
+            pt["sub"] += cost(c, pr_)
+            continue
+        th_u = min(c["th"], c["o"]) * pr_[1]
+        pt["th"] += th_u
+        pt["out"] += c["o"] * pr_[1] - th_u
+        read_u = c["r"] * pr_[3]
+        new_u = c["i"] * pr_[0] + (c["w"] - c["w5"]) * pr_[2] + c["w5"] * pr_[4]
+        x = why_.get(c["sid"]) or [0, 0, 0, 0, 0.0, 0.0]
+        su_f = min(x[0], c["p"]) / c["p"] if c["p"] > 0 else 0.0
+        tr_f = (1 - su_f) * x[4]
+        for part, f in (("su", su_f), ("tr", tr_f), ("cv", 1 - su_f - tr_f)):
+            pt[part][0] += read_u * f
+            pt[part][1] += new_u * f
+    for sid, pt in parts_.items():
+        for part in ("sub", "out", "th"):
+            pt[part] = round(pt[part], 1)
+        for part in ("su", "cv", "tr"):
+            pt[part] = [round(v, 1) for v in pt[part]]
+        sp_ = su_parts(su_s.get(sid))
+        tot_ = sum(sp_.values())
+        if tot_ > 0:
+            pt["sup"] = [round(sum(v for k, v in sp_.items() if k.startswith("mcp:")) / tot_, 3),
+                         round(sp_.get("skills", 0) / tot_, 3),
+                         round(sum(v for k, v in sp_.items() if k.startswith("md:")) / tot_, 3)]
+    print(json.dumps({"sessions": out_, "why": why_, "parts": parts_, "from": d_from, "to": d_to}, separators=(",", ":")))
     sys.exit(0)
 
 cache = {}
@@ -2975,9 +3033,10 @@ out["_history"] = {"full": _hfull, "days": {k: _hdays[k] for k in sorted(_hdays)
 # the oldest day kept (up to 400 days back), for the manual's Data status: only 92 are sent
 if _hdays:
     out["_history"]["from"] = min(_hdays)
-# Days with work the trends have not looked at yet (kept before 0.10.0, or
-# rewritten by an older Mana Pool in another session): the backfill adds them.
-_htrend = any("tv" not in b_ and b_.get("m") for b_ in _hdays.values())
+# Days with work the trends have not looked at yet, or looked at under an
+# older rule (kept before 0.10.0 or 0.11.2, or rewritten by an older Mana
+# Pool in another session): the backfill adds them.
+_htrend = any(b_.get("tv", 0) < TREND_V and b_.get("m") for b_ in _hdays.values())
 if _htrend:
     out["_history"]["trendsMissing"] = True
 # When the next backfill may start (0: now), so a session waits out a failed one.

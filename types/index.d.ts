@@ -64,6 +64,16 @@ export type Why = {
 // share of the context past the start-up, 0 to 1, thinking's share of the
 // session's work, 0 to 1 (absent in a list saved before it was added)].
 export type SessWhy = [number, number, number, number, number, number?]
+// What a session's work in the span went on (scan.py --sessions "parts"), in
+// list units; the parts add up to the session's work.  sub: its subagents'
+// replies, whole.  out: writing (output that was not thinking).  th:
+// thinking.  su, cv, tr: what its own replies were sent, by what was in the
+// prompt (start-up, conversation, tool results), each as [re-read from the
+// cache, new].  sup: the start-up's optional parts as shares of it, 0 to 1:
+// [MCP servers, skill list, CLAUDE.md files and memory] (absent when the log
+// has no shape record).  Token counts are exact; the split of a prompt by
+// its content is an estimate (0.11.2).
+export type SessParts = { sub: number; out: number; th: number; su: [number, number]; cv: [number, number]; tr: [number, number]; sup?: [number, number, number] }
 // One finished window, kept forever (the limit audit).
 export type LedgerRow = {
   kind: string; resetsAt: string; start: number; end: number; pct: number; seen: number
@@ -125,7 +135,7 @@ export type History = { full: boolean; days: Record<string, HistDay>; from?: str
 export type SessRow = [string, string, string, number, number, number, number, Record<string, number>, number]
 // The rows read for a span of days (from..to), and when.  loading: a read is
 // on its way; error: what went wrong.
-export type Sess = { from: string; to: string; at: number; rows: SessRow[]; why?: Record<string, SessWhy>; loading?: boolean; error?: string }
+export type Sess = { from: string; to: string; at: number; rows: SessRow[]; why?: Record<string, SessWhy>; parts?: Record<string, SessParts>; loading?: boolean; error?: string }
 // The drill-down open in the History pane: a day and a project ('' = all).
 // saved: where the last export went.
 // month: 'YYYY-MM' picked in the list's Month menu (90D), '' or absent for all.

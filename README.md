@@ -89,7 +89,7 @@ A **History** pane (the ⊞ button on the band, ▤ in a terminal, or `/manapool
 
 Each view is drawn on its own: the app draws only so much chart in one pane, and all of them together passed it on a busy account.
 
-Pick a day, a month (at 90D) or a project from the **Sessions** menu under Daily or Projects (Activity has both) to list the sessions behind it: start, length, model, turns and share of 7D (dollars on an API key).  A session past your usual range of work per turn says how far past, and its main cause.  **Export CSV** saves the list to `~/Documents/Mana Pool/`.  **Hide Names** shows projects as Project 1, 2... in the charts, the list and the export, for screenshots.
+Pick a day, a month (at 90D) or a project from the **Sessions** menu under Daily or Projects (Activity has both) to list the sessions behind it: start, length, model, turns and share of 7D (dollars on an API key).  A session past your usual range of work per turn says how far past, and its main cause.  **Export CSV** saves the list to `~/Documents/Mana Pool/`, with what each session's work went on in its last columns: subagents, writing, thinking, start-up, conversation and tool results, in percent.  **Hide Names** shows projects as Project 1, 2... in the charts, the list and the export, for screenshots.
 
 Hover any chart for exact numbers.  Each model keeps one colour everywhere (Opus, Sonnet, Fable, Mythos, Haiku, grey for any other), picked to stay distinct for colour-blind readers.  In the desktop app, the band and charts follow its Light and Dark setting.
 
@@ -253,7 +253,7 @@ Mana Pool reads Claude Code's session logs on your computer (`~/.claude/projects
 | `history.json` | One row per day: work per model, hour, project (the folder a session ran in) and elsewhere | 400 days |
 
 - **The mod's own store** holds the last numbers, the window ledger, per-session alert state, and the limit resets and credits you typed in.  `claims.json` (in the data folder above) records which alerts and reminders were sent, so only one session sends each.
-- **Session lists** in the History pane are read from the logs when you open one and never saved.  **Export CSV** writes the list you see (session ids, projects, times, turns and work) to `~/Documents/Mana Pool/`.
+- **Session lists** in the History pane are read from the logs when you open one and never saved.  **Export CSV** writes the list you see (session ids, projects, times, turns, work, and what each session's work went on) to `~/Documents/Mana Pool/`.
 - **Sharing is up to you.**  `/manapool share` writes `~/Documents/Mana Pool/manapool-share.json`: tokens per model and meter points for each 5-hour window, by week.  No times of day, project names, file paths, ids or conversation text.  Nothing is sent: read the file, then attach it yourself to the [Share usage data](https://github.com/aegisnir/manapool/issues/new?template=share.yml) form.  Read the file first: GitHub uploads it as soon as you drop it into the form, not when you press Create.  Attachments work like that on every GitHub issue and I can't turn it off.  Anything posted there is public, so treat it as permanent.
 - **Themes:** it notices when a theme mod sets a colour and keeps only Runenir's colour name.  With Sync on, it runs `/runenir <colour>` when you pick a colour in its Theme menu.
 

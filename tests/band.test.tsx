@@ -6,7 +6,7 @@ import { expect, test } from 'claude-code/testing'
 import type { Mounted } from 'claude-code/testing'
 import { lookFromScene, lookOf, mixV, paint, setLook, swatchSvg } from '../hooks/look.js'
 import { advisorText, dur, historyReply, sinceReset } from '../hooks/numbers.js'
-import { DRILL_ROWS, drillCsv, drillList, drillWhy } from '../hooks/drill.js'
+import { DRILL_ROWS, drillCsv, drillList, drillWhy, partShares } from '../hooks/drill.js'
 import { dayHours, historyView, keyOfDay } from '../hooks/history.js'
 import { rowsFor } from '../hooks/typeahead.js'
 import { applyUse, bandRow, creditsCommand, dueReminders, loadExtras, parseWhen, resetsCommand, seenUse, useOne } from '../hooks/extras.js'
@@ -1582,6 +1582,36 @@ test('Drill-down rows add up to the Daily bar, and the export follows Hide Names
   expect(JSON.stringify(csv)).not.toContain('secret-client')
   expect(csv.rows[0]![1]).toBe('Project 1')
   expect(csv.header[0]).toBe('session')
+})
+
+// What a session's work went on (scan.py --sessions "parts"): six shares
+// that add up to 1, re-reading beside them, and the start-up's optional
+// parts as shares of the session's work.  In the export they are the last
+// nine columns, in percent, blank for a session the scan gave no parts for.
+test('A session\'s parts become shares, and the last columns of the export', () => {
+  const parts = { sub: 500, out: 100, th: 50, su: [40, 160], cv: [30, 20], tr: [60, 40], sup: [0.5, 0.1, 0.05] } as any
+  const ps = partShares(parts)!
+  expect(Math.abs(ps.subagents + ps.writing + ps.thinking + ps.startup + ps.conversation + ps.tools - 1)).toBeLessThan(1e-9)
+  expect(Math.abs(ps.subagents - 0.5)).toBeLessThan(1e-9)       // 500 of 1,000
+  expect(Math.abs(ps.startup - 0.2)).toBeLessThan(1e-9)         // 40 + 160
+  expect(Math.abs(ps.reread - 0.13)).toBeLessThan(1e-9)         // 40 + 30 + 60 from the cache
+  expect(Math.abs(ps.mcp - 0.1)).toBeLessThan(1e-9)             // half of the start-up's 20%
+  expect(partShares({ ...parts, sup: undefined })!.mcp).toBe(null)
+  expect(partShares(undefined)).toBe(null)
+  expect(partShares({ sub: 0, out: 0, th: 0, su: [0, 0], cv: [0, 0], tr: [0, 0] })).toBe(null)
+
+  const v: any = drillView()
+  const hv = historyView(v, [], 7, null, NOW, 424, true)
+  const scale = { keys: Object.keys(hv.dayWork), per7: hv.per7, weight: (m: string) => hv.weights[m] ?? 1, dayWork: hv.dayWork, name: (p: string) => hv.alias[p] ?? p }
+  const all = drillList(drillRows() as any, scale, '', '')
+  const first = all.lines[0]!.sid
+  const csv = drillCsv(all, scale, new Map(), { [first]: parts })
+  expect(csv.header.slice(-9)).toEqual(['subagents_pct', 'writing_pct', 'thinking_pct', 'startup_pct', 'conversation_pct', 'tool_results_pct', 'startup_mcp_pct', 'startup_skills_pct', 'startup_claude_md_pct'])
+  expect(csv.rows.every(r => r.length === csv.header.length)).toBe(true)
+  expect(csv.rows[0]!.slice(-9)).toEqual([50, 10, 5, 20, 5, 10, 10, 2, 1])
+  expect(csv.rows[1]!.slice(-9)).toEqual(['', '', '', '', '', '', '', '', ''])
+  // the columns an older export had stay where they were
+  expect(csv.header.indexOf('main_cause')).toBe(drillCsv(all, scale).header.indexOf('main_cause'))
 })
 
 test('/manapool names hide and show set Hide Names', async ($, on) => {

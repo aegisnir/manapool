@@ -3,7 +3,7 @@
 // the pane asks (they are never kept); this file filters, merges and sorts
 // them, and builds the CSV the Export button writes.
 
-import type { SessRow, SessWhy } from '../types'
+import type { SessParts, SessRow, SessWhy } from '../types'
 import { WHY_HIGH, WHY_MIN, cap, causeLabel, causesOf, dollarTxt, dur, fmt, median, pctTxt, quant } from './numbers.js'
 
 // Most rows the list draws.  The rest are counted under it and are all in
@@ -118,6 +118,29 @@ export const drillWhy = (all: DrillLine[], why: Record<string, SessWhy>): Map<st
   return out
 }
 
+// What a session's work went on, as shares of its work in the range (0 to
+// 1).  The first six add up to 1: subagents, writing, thinking, and what the
+// session's own replies were sent (start-up, conversation, tool results).
+// reread: the part of the sent three that came from the cache (it overlaps
+// them, so it is not one of the six).  mcp, skills, claudeMd: the start-up's
+// optional parts, as shares of the session's work (null: the log does not
+// say).  null for a session with no parts or no work.
+export type PartShares = {
+  subagents: number; writing: number; thinking: number; startup: number; conversation: number; tools: number
+  reread: number; mcp: number | null; skills: number | null; claudeMd: number | null
+}
+export const partShares = (p: SessParts | undefined): PartShares | null => {
+  if (!p) return null
+  const su = p.su[0] + p.su[1], cv = p.cv[0] + p.cv[1], tr = p.tr[0] + p.tr[1]
+  const tot = p.sub + p.out + p.th + su + cv + tr
+  if (!(tot > 0)) return null
+  const of = (i: 0 | 1 | 2) => (p.sup ? (su / tot) * p.sup[i] : null)
+  return {
+    subagents: p.sub / tot, writing: p.out / tot, thinking: p.th / tot, startup: su / tot, conversation: cv / tot, tools: tr / tot,
+    reread: (p.su[0] + p.cv[0] + p.tr[0]) / tot, mcp: of(0), skills: of(1), claudeMd: of(2),
+  }
+}
+
 // A share of 7D as the pane writes it ("~3.2%"), dollars in API-key mode
 // (`usd` per unit, "~$1.40"), or work units when there is no 7D reading to
 // measure against.
@@ -140,16 +163,28 @@ const stamp = (sec: number) => {
   const d = new Date(sec * 1000), p = (n: number) => String(n).padStart(2, '0')
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`
 }
-export const drillCsv = (list: DrillList, scale: DrillScale, why: Map<string, DrillWhy> = new Map()) => ({
+// The last nine columns say what each session's work went on, in percent of
+// its work over the whole range on screen (also when the list shows one day
+// of a longer session).  The first six of them add up to 100.  New columns
+// go at the end, so a spreadsheet built on an older export still lines up.
+const pct1 = (x: number | null | undefined) => (x == null ? '' : +(x * 100).toFixed(1))
+export const drillCsv = (list: DrillList, scale: DrillScale, why: Map<string, DrillWhy> = new Map(), parts: Record<string, SessParts> = {}) => ({
   header: ['session', 'project', 'start', 'end', 'minutes', 'turns', 'calls', 'pct_of_7d', 'work_units', 'rereading_pct',
-    'top_model', ...MODELS.map(m => `${m}_units`), 'per_turn_x_usual', 'main_cause'],
-  rows: list.lines.map(l => [
-    l.sid, scale.name(l.project), stamp(l.start), stamp(l.end), Math.round((l.end - l.start) / 60), l.turns, l.calls,
-    scale.per7 > 0 ? +(l.units / scale.per7).toFixed(3) : '', Math.round(l.units),
-    l.units > 0 ? Math.round((l.reread / l.units) * 100) : 0, cap(l.top),
-    ...MODELS.map(m => Math.round(l.models[m] ?? 0)),
-    why.get(l.sid)?.ratio != null ? +why.get(l.sid)!.ratio!.toFixed(2) : '', why.get(l.sid)?.cause ?? '',
-  ]),
+    'top_model', ...MODELS.map(m => `${m}_units`), 'per_turn_x_usual', 'main_cause',
+    'subagents_pct', 'writing_pct', 'thinking_pct', 'startup_pct', 'conversation_pct', 'tool_results_pct',
+    'startup_mcp_pct', 'startup_skills_pct', 'startup_claude_md_pct'],
+  rows: list.lines.map(l => {
+    const ps = partShares(parts[l.sid])
+    return [
+      l.sid, scale.name(l.project), stamp(l.start), stamp(l.end), Math.round((l.end - l.start) / 60), l.turns, l.calls,
+      scale.per7 > 0 ? +(l.units / scale.per7).toFixed(3) : '', Math.round(l.units),
+      l.units > 0 ? Math.round((l.reread / l.units) * 100) : 0, cap(l.top),
+      ...MODELS.map(m => Math.round(l.models[m] ?? 0)),
+      why.get(l.sid)?.ratio != null ? +why.get(l.sid)!.ratio!.toFixed(2) : '', why.get(l.sid)?.cause ?? '',
+      pct1(ps?.subagents), pct1(ps?.writing), pct1(ps?.thinking), pct1(ps?.startup), pct1(ps?.conversation), pct1(ps?.tools),
+      pct1(ps?.mcp), pct1(ps?.skills), pct1(ps?.claudeMd),
+    ]
+  }),
 })
 
 // The export's file name: the moment it was written, never a project name.

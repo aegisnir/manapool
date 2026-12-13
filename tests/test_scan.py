@@ -53,6 +53,8 @@ fails = 0
 # The ledger rule the scanner builds rows under now (rows below it are rebuilt).
 RULE_NOW = int(re.search(r"^RULE = (\d+)", open(SCAN_FILE, encoding="utf-8").read(), re.M).group(1))
 ORULE_NOW = int(re.search(r"^ORULE = (\d+)", open(SCAN_FILE, encoding="utf-8").read(), re.M).group(1))
+# The trend rule days are looked at under now (days under an older one are rebuilt by the backfill).
+TREND_NOW = int(re.search(r"^TREND_V = (\d+)", open(SCAN_FILE, encoding="utf-8").read(), re.M).group(1))
 
 
 def iso(t):
@@ -2081,7 +2083,7 @@ check("trends: turns are your messages", rows[SID[:8]][2], 2)
 check("trends: start-up and largest context", rows[FORK[:8]][3:5], [60000, 60000])
 check("trends: the day's start-up, of the sessions that began", b["su"][0] == 30500 and b["su"][2] == 2, True)
 check("trends: optional parts by name, 1k tokens or more", "Firecrawl MCP" in b["sp"] and all(v >= 1000 for v in b["sp"].values()), True)
-check("trends: looked at", b["tv"], 1)
+check("trends: looked at, under the rule of the day", b["tv"], TREND_NOW)
 check("trends: nothing missing after a scan", d["_history"].get("trendsMissing"), None)
 shutil.rmtree(home)
 
@@ -2107,8 +2109,8 @@ run_in(home, ["--backfill", f"--data-dir={dd}", f"--now={NOW}"])
 hist = json.load(open(os.path.join(dd, "history.json")))
 day = hist["days"][k0]
 check("trends: the backfill keeps the day's totals", {kk: day[kk] for kk in ("m", "p", "h", "r", "n")}, kept)
-check("trends: the backfill adds the day's trends", (day.get("tv"), len(day.get("w", []))), (1, 1))
-check("trends: a day whose logs are gone is looked at, no rows", ("w" in hist["days"]["2026-01-01"], hist["days"]["2026-01-01"].get("tv")), (False, 1))
+check("trends: the backfill adds the day's trends", (day.get("tv"), len(day.get("w", []))), (TREND_NOW, 1))
+check("trends: a day whose logs are gone is looked at, no rows", ("w" in hist["days"]["2026-01-01"], hist["days"]["2026-01-01"].get("tv")), (False, TREND_NOW))
 d = run_in(home, [NOW - 600, f"--data-dir={dd}", f"--now={NOW}"])
 check("trends: nothing missing after the backfill", d["_history"].get("trendsMissing"), None)
 shutil.rmtree(home)
@@ -2117,6 +2119,71 @@ shutil.rmtree(home)
 home = home_with({SID + ".jsonl": start_log(day0) + [user(NOW - 600), asst(NOW - 590, "z1", "claude-sonnet-5-5", i=10, w=20000, r=100, o=50)]})
 d = run_in(home, [NOW - 3 * 86400, f"--session-id={SID}", f"--now={NOW}"])
 check("trends: a later day's first reply can be a cache miss", d["_history"]["days"][local_day(NOW - 590)]["w"][0][5], 1)
+shutil.rmtree(home)
+
+# A workflow's agents: their logs sit deeper, in <session>/subagents/workflows/<run>/.
+# They count in the session that ran them, in the session list (--sessions),
+# in the day's trend rows and in the band's own session.  Before 0.11.2 each
+# was a session of its own, so a session that spent nearly all its work in a
+# workflow looked small and never reached Costliest sessions.
+WF = "eeee5555-0000-4000-8000-000000000005"
+tw = NOW - 3600
+home = home_with({WF + ".jsonl": start_log(tw) + [user(tw + 10), asst(tw + 20, "w1", "claude-sonnet-5-5", i=10, r=2000, o=50)]})
+dd = os.path.join(home, "data")
+write_at(home, f"{WF}/subagents/agent-a.jsonl", [asst(tw + 30, "wa", "claude-sonnet-5-5", i=1000, side=True)], NOW)
+write_at(home, f"{WF}/subagents/workflows/wf_1/agent-b.jsonl", [asst(tw + 40, "wb", "claude-sonnet-5-5", i=4000, side=True)], NOW)
+write_at(home, f"{WF}/subagents/workflows/wf_1/agent-c.jsonl", [asst(tw + 50, "wc", "claude-sonnet-5-5", i=5000, side=True)], NOW)
+d = run_in(home, [NOW - 3 * 86400, f"--session-id={WF}", f"--data-dir={dd}", f"--now={NOW}"])
+b = d["_history"]["days"][local_day(tw)]
+check("workflow agents: one trend row, the session's", [r[0] for r in b["w"]], [WF[:8]])
+check("workflow agents: the row holds the whole day's work", b["w"][0][1], sum(b["m"].values()), tol=2)
+check("workflow agents: three subagent logs", b["w"][0][6], 3)
+check("workflow agents: the band counts them in this session", d["_session"]["why"]["subagents"], 3)
+s = run_in(home, ["--sessions", f"--data-dir={dd}"], {"from": local_day(tw), "to": local_day(NOW)})
+check("workflow agents: one session in the list", sorted({r[0] for r in s["sessions"]}), [WF])
+check("workflow agents: its subagent logs", s["why"][WF][3], 3)
+
+# --sessions parts: what the session's work went on.  The parts add up to the
+# session's rows, subagents are whole, and what the session's own replies
+# were sent splits into start-up, conversation and tool results, each as
+# [re-read, new].
+pt = s["parts"][WF]
+work = sum(u for r in s["sessions"] if r[0] == WF for u in r[7].values())
+total = pt["sub"] + pt["out"] + pt["th"] + sum(pt["su"]) + sum(pt["cv"]) + sum(pt["tr"])
+check("parts: every listed session has them", sorted(s["parts"]) == sorted({r[0] for r in s["sessions"]}), True)
+check("parts: they add up to the session's work", total, work, tol=0.5)
+# Sonnet 5.5 at list: 1 unit per input token, 5 per output token, 2 per
+# cache-write token, 0.05 per cache-read token.  The session's own replies:
+# the first (10 in, 890 written, 100 read, 50 out) on a 1,000-token prompt,
+# all start-up; the second (10 in, 2,000 read, 50 out) on a 2,010-token one.
+check("parts: subagents are their replies, whole", pt["sub"], 10000, tol=0.1)
+check("parts: writing", (pt["out"], pt["th"]), (500, 0))
+check("parts: new, over the three kinds", pt["su"][1] + pt["cv"][1] + pt["tr"][1], 1800, tol=0.2)
+check("parts: re-reading is the cache reads", pt["su"][0] + pt["cv"][0] + pt["tr"][0], sum(r[8] for r in s["sessions"] if r[0] == WF), tol=0.2)
+check("parts: the start-up's share of each prompt, re-read", pt["su"][0], 5 + 100 * 1000 / 2010, tol=0.1)
+check("parts: the start-up's share of each prompt, new", pt["su"][1], 1790 + 10 * 1000 / 2010, tol=0.1)
+check("parts: no tool results, so the rest is conversation", (pt["tr"], round(pt["cv"][0] + pt["cv"][1], 0)), ([0.0, 0.0], round(110 * 1010 / 2010, 0)))
+check("parts: optional start-up parts as shares", len(pt.get("sup", [])) == 3 and all(0 <= v <= 1 for v in pt["sup"]), True)
+shutil.rmtree(home)
+
+# The backfill rebuilds a day's trend rows kept under an older trend rule
+# (here: three workflow agents as three sessions), and marks it looked at.
+home = home_with({})
+dd = os.path.join(home, "data")
+os.makedirs(dd)
+write(home, WF + ".jsonl", start_log(day0) + [user(day0 + 10), asst(day0 + 20, "v1", "claude-sonnet-5-5", i=10, r=2000, o=50)], day0 + 60)
+write_at(home, f"{WF}/subagents/workflows/wf_1/agent-b.jsonl", [asst(day0 + 40, "vb", "claude-sonnet-5-5", i=4000, side=True)], day0 + 60)
+run_in(home, ["--backfill", f"--data-dir={dd}", f"--now={NOW}"])
+hist = json.load(open(os.path.join(dd, "history.json")))
+day = hist["days"][local_day(day0)]
+day["tv"], day["w"] = 1, [["eeee5555", 1, 1, 0, 0, 0, 0, 0, 0], ["agent-b", 1, 0, 0, 0, 0, 0, 0, 0]]  # as an older Mana Pool kept it
+with open(os.path.join(dd, "history.json"), "w") as f:
+    json.dump(hist, f)
+d = run_in(home, [NOW - 600, f"--data-dir={dd}", f"--now={NOW}"])
+check("trend rule: a day kept under an older rule is reported", d["_history"].get("trendsMissing"), True)
+run_in(home, ["--backfill", f"--data-dir={dd}", f"--now={NOW}"])
+day = json.load(open(os.path.join(dd, "history.json")))["days"][local_day(day0)]
+check("trend rule: the backfill rebuilds its rows", ([r[0] for r in day["w"]], day["tv"]), ([WF[:8]], TREND_NOW))
 shutil.rmtree(home)
 
 print("\nFAILURES:", fails)
