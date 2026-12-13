@@ -2768,7 +2768,8 @@ test('Costliest sessions: bars of what each session\'s work went on', () => {
   expect(costlyBars([], null, p => p, 30)).toBe(null)
   // Not read yet: every bar an outline, no part named.
   const none = costlyBars(hv.costly, null, p => p, 30)!
-  expect(none.note).toBe('Faded: re-reading.  Solid: new work.  Outline: Reading sessions…')
+  expect(none.note).toBe('Faded: re-reading.  Solid: new work.  Outline: sessions not read.')
+  expect(none.svg).toContain('Sessions not read')                  // each outline's tooltip
   expect(none.svg).not.toContain('Tool results')
   expect(none.right).toBe('share of work, 30 days')
   // Read.  Project names go through the caller's alias (Hide Names).
@@ -2779,6 +2780,9 @@ test('Costliest sessions: bars of what each session\'s work went on', () => {
   // Its start-up: 20% of the session, 4 points of it re-read, and its parts.
   for (const t of ['Start-up', 'Re-reading 4.0%', 'New work 16%', 'MCP servers 10% · Skills 2.0%', 'CLAUDE.md 1.0% · Built in 7.0%']) expect(c.svg).toContain(t)
   for (const t of ['Conversation', 'Tool results', 'Writing', 'Thinking', 'Subagents']) expect(c.svg).toContain(t)
+  // The Re-reading line's square is faded, with an edge in the full colour
+  // (a faded grey alone can't be seen on the tooltip's box).
+  expect(c.svg).toMatch(/<rect x="[\d.]+" y="[\d.]+" width="7" height="7" rx="1.5" fill="[^"]+" fill-opacity="0.4" stroke="[^"]+"/)
   expect(c.svg).toContain('Project 1')
   expect(c.svg + c.alt).not.toContain('secret-client')
   expect(c.alt).toMatch(/Project 1 67% \(subagents 50%, start-up 20%\)/)
@@ -2812,7 +2816,7 @@ const costWords = async ($: any, on: any, sess?: unknown) => {
 test('History view Cost: session bars before the sessions are read', async ($, on) => {
   const { w, buttons } = await costWords($, on)
   expect(w).toContain('Costliest sessions by what their work went on')
-  expect(w).toContain('Outline: Reading sessions…')
+  expect(w).toContain('Outline: sessions not read.')
   expect(buttons).toContain('Read Sessions')
   for (const t of ['Share', 'Cause']) expect(w).toContain(t)       // the table stays under the bars
 })

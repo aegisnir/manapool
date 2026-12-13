@@ -101,7 +101,8 @@ const label = (x: number, y: number, s: string, anchor = 'start', col = DIM) =>
 // SVG cannot measure it without a script.
 // A line may carry a colour key: a small square (or dash, dot, ring) in the
 // colour of the mark it names, so the tooltip says which line is which.
-// op: the square at that strength (a part's faded shade, see REREAD_OP).
+// op: the square at that strength (a part's faded shade, see REREAD_OP),
+// with an edge in the full colour.
 type TipKey = { col: string; kind?: 'sq' | 'dash' | 'dot' | 'ring' | 'band'; op?: number }
 type TipLine = string | { s: string; key: TipKey }
 const tipText = (l: TipLine) => (typeof l === 'string' ? l : l.s)
@@ -109,7 +110,11 @@ const keyMark = (x: number, y: number, k: TipKey) =>
   k.kind === 'dash' ? `<line x1="${x}" x2="${x + 8}" y1="${y}" y2="${y}" stroke="${k.col}" stroke-width="2" stroke-dasharray="3 2"/>`
   : k.kind === 'dot' ? `<circle cx="${x + 4}" cy="${y}" r="3.5" fill="${k.col}"/>`
   : k.kind === 'ring' ? `<circle cx="${x + 4}" cy="${y}" r="3" fill="none" stroke="${k.col}" stroke-width="1.5"/>`
-  : `<rect x="${x}" y="${y - 4}" width="8" height="8" rx="2" fill="${k.col}"${k.kind === 'band' ? ' fill-opacity=".45"' : k.op ? ` fill-opacity="${k.op}"` : ''}/>`
+  // A faded square keeps a 1 px edge in the full colour: the tooltip's box is
+  // not the chart's card, and on it a faded grey alone can't be seen (APCA
+  // Lc 0 in Dark; with the edge 18.8, as the solid grey square has).
+  : k.op ? `<rect x="${x + 0.5}" y="${y - 3.5}" width="7" height="7" rx="1.5" fill="${k.col}" fill-opacity="${k.op}" stroke="${k.col}"/>`
+  : `<rect x="${x}" y="${y - 4}" width="8" height="8" rx="2" fill="${k.col}"${k.kind === 'band' ? ' fill-opacity=".45"' : ''}/>`
 const tipBox = (x: number, y: number, h: number, lines: TipLine[]) => {
   const keyed = lines.some(l => typeof l !== 'string')
   const w = Math.max(...lines.map(l => tipText(l).length)) * 5.7 + 16 + (keyed ? 14 : 0), th = lines.length * 13 + 7
@@ -1809,8 +1814,11 @@ export const costlyBars = (costly: Costly[], sess: BarSess, name: (project: stri
   const H = Math.max(costly.length * rowH, 76) // room for the tallest tooltip (six lines)
   const barW = HW - lx - valW
   const top = Math.max(...costly.map(c => c.share))
-  // Why a row has no parts, for its tooltip and the note under the chart.
-  const why = sess?.error ? sess.error : !sess || sess.loading ? 'Reading sessions…' : 'No logs left'
+  // Why a row has no parts, for its tooltip and (whyNote) the note under
+  // the chart.  Not read is its own case: the pane can come up on this view
+  // with no read under way, and then it offers a Read Sessions button.
+  const why = sess?.error ? sess.error : !sess ? 'Sessions not read' : sess.loading ? 'Reading sessions…' : 'No logs left'
+  const whyNote = why === 'No logs left' ? 'no logs left.' : why === 'Sessions not read' ? 'sessions not read.' : why
   // One piece of a bar: square, or with the bar's rounded data end.
   const seg = (x: number, y: number, w: number, col: string, end: boolean, op = 1) =>
     (end ? rightBar(x, y, w, barH, col) : `<rect x="${x}" y="${y}" width="${w}" height="${barH}" fill="${col}"/>`).replace('/>', op < 1 ? ` fill-opacity="${op}"/>` : '/>')
@@ -1881,6 +1889,6 @@ export const costlyBars = (costly: Costly[], sess: BarSess, name: (project: stri
       { name: 'Tool results', col: SESS_COLS.tools, glyph: '◧' }, { name: 'Writing', col: SESS_COLS.writing },
       { name: 'Thinking', col: SESS_COLS.thinking }, { name: 'Subagents', col: SESS_COLS.subagents },
     ],
-    note: `Faded: re-reading.  Solid: new work.${bare ? `  Outline: ${why === 'No logs left' ? 'no logs left.' : why}` : ''}`,
+    note: `Faded: re-reading.  Solid: new work.${bare ? `  Outline: ${whyNote}` : ''}`,
   }
 }
