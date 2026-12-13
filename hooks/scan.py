@@ -953,11 +953,19 @@ def recaches_of(main_):
 #      of its second pass].  h[that hour] holds both passes (the Hours chart
 #      reads clock hours); x lets the History pane place the second pass an
 #      hour later.  [hour, 0] when there was none.  Absent on other days.
+#   z: the day's UTC offset in minutes (its local midnight's) when it was
+#      built.  A day built under another offset (the computer's time zone
+#      changed) holds other hours, so it is rebuilt whatever the transcripts
+#      hold.  Absent on days kept before 0.11.2.
 # Kept in <data folder>/history.json.  Days the normal scan reaches are rebuilt
 # on every scan (it sees every call of those days); older days stay as they
 # were, so the file is the only place their history survives once Claude Code
-# deletes old transcripts.  Numbers and project folder names, never
-# conversation text.
+# deletes old transcripts.  That holds inside the scan's reach too: a rebuilt
+# day takes the stored one's place only while the transcripts still hold the
+# day (hist_merge, day_held).  A day whose transcripts were deleted, moved or
+# could not be read keeps what the file has.  Before 0.11.2 such a day was
+# rebuilt from whatever was left, down to nothing.  Numbers and project
+# folder names, never conversation text.
 # ---------------------------------------------------------------------------
 HIST_FILE = os.path.join(data_dir, "history.json") if data_dir else ""
 HIST_V = 1
@@ -1181,14 +1189,39 @@ def with_trends(days, trends):
     return days
 
 
+HOLD = 0.9  # a day built from the transcripts with this share of the stored day's work still holds it
+
+
+def day_held(old, new):
+    """Whether the transcripts still hold (nearly) all of a stored day's
+    work.  old: the day as history.json has it; new: the same day as built
+    from the transcripts now.  A day with nothing stored has nothing to
+    lose."""
+    have = sum((old.get("m") or {}).values())
+    return have <= 0 or sum((new.get("m") or {}).values()) >= HOLD * have
+
+
+def zone_of(k):
+    """A day's UTC offset in minutes: that of its local midnight (see z).
+    The same for a given day however often it is asked, daylight saving
+    included, until the computer's time zone changes.  None for a key that
+    is not a day."""
+    try:
+        return round(datetime.strptime(k, "%Y-%m-%d").astimezone().utcoffset().total_seconds() / 60)
+    except Exception:
+        return None
+
+
 def hist_merge(fresh, replace_from=None, fill_only=False, early=None):
     """Fold fresh day buckets into history.json under the shared lock.
-    replace_from: days on or after this key are replaced (the normal scan saw
-    all of them); fill_only: only days the file lacks are added (backfill),
-    and the file is marked complete.  early: elsewhere fields (e, s, es) for
-    days before replace_from, set once on a day that has none yet (the first,
-    partly covered day of the scan; never overwritten, since a later scan
-    sees less of it).  Returns the file's days."""
+    replace_from: days on or after this key are rebuilt: a fresh day takes
+    the stored one's place while the transcripts still hold the day (the
+    normal scan saw all of them), and a stored day they no longer hold is
+    kept as it is (see below); fill_only: only days the file lacks are added
+    (backfill), and the file is marked complete.  early: elsewhere fields (e,
+    s, es) for days before replace_from, set once on a day that has none yet
+    (the first, partly covered day of the scan; never overwritten, since a
+    later scan sees less of it).  Returns the file's days."""
     def add_early(days):
         for k, v in (early or {}).items():
             b = days.setdefault(k, {"m": {}, "p": {}, "h": [0] * 24, "r": 0, "n": 0})
@@ -1209,6 +1242,10 @@ def hist_merge(fresh, replace_from=None, fill_only=False, early=None):
             except Exception:
                 got = {}
             days, full = got.get("days") or {}, bool(got.get("full"))
+            for k, b in fresh.items():
+                z = zone_of(k)
+                if z is not None:
+                    b["z"] = z  # the offset this day was built under
             if fill_only:
                 for k, b in fresh.items():
                     old = days.get(k)
@@ -1219,9 +1256,7 @@ def hist_merge(fresh, replace_from=None, fill_only=False, early=None):
                         # only when the logs still hold (nearly) all of its
                         # work: a day whose logs were partly deleted would show
                         # some of its sessions as the whole day.
-                        have = sum(old.get("m", {}).values())
-                        got = sum(b.get("m", {}).values())
-                        if have <= 0 or got >= 0.9 * have:
+                        if day_held(old, b):
                             old.update({kk: b[kk] for kk in TREND_KEYS if kk in b})
                         old["tv"] = TREND_V
                 for b in days.values():
@@ -1236,10 +1271,43 @@ def hist_merge(fresh, replace_from=None, fill_only=False, early=None):
                     days[k]["x"] = [fh, min(got_x[1], days[k]["h"][fh])]
                 full = True
             else:
+                # A day the scan reaches is rebuilt from the transcripts.
+                # That is right only while they still hold the day: when a
+                # transcript was deleted, moved or could not be read (a
+                # project folder removed by hand, a short cleanupPeriodDays,
+                # a file a cloud drive took off the disk), the rebuilt day is
+                # smaller than the truth or missing, and this file is the
+                # only record left.  So a stored day is kept whole, trends
+                # and elsewhere included (elsewhere worked out without the
+                # day's own work would read far too high), unless the fresh
+                # day shows the transcripts are still there:
+                #   - it has 90% or more of the stored work (day_held): the
+                #     day as it is now, growing (today) or a little smaller
+                #     (a reply that moved to the next day, a counting fix), or
+                #   - it has every reply the stored day had: the same replies
+                #     at other prices (the price table learned a model's real
+                #     price) are not a loss, however far the work fell.
+                # A stored day built under another UTC offset is rebuilt
+                # either way (or dropped, with no fresh day): the time zone
+                # changed, so its hours now belong to other days, and keeping
+                # it would count them twice.
+                # shortcut: a fix that rightly takes more than 10% of a
+                # day's work AND some of its replies away is not told from
+                # lost transcripts, so days already stored keep the higher
+                # figure.  Upgrade (a rule number per day, as the ledger's
+                # RULE) if such a fix is ever made.
+                kept = set()
                 if replace_from:
                     for k in [k for k in days if k >= replace_from]:
-                        del days[k]
-                days.update(fresh)
+                        old, new = days[k], fresh.get(k)
+                        zk = zone_of(k)
+                        moved = old.get("z") is not None and zk is not None and old["z"] != zk
+                        there = new is not None and (day_held(old, new) or new.get("n", 0) >= (old.get("n") or 0))
+                        if moved or there:
+                            del days[k]
+                        else:
+                            kept.add(k)
+                days.update({k: b for k, b in fresh.items() if k not in kept})
                 add_early(days)
                 # a stored day still waiting for its x: the backfill runs once more
                 full = full and not fold_missing(days)

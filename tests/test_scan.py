@@ -2121,6 +2121,80 @@ d = run_in(home, [NOW - 3 * 86400, f"--session-id={SID}", f"--now={NOW}"])
 check("trends: a later day's first reply can be a cache miss", d["_history"]["days"][local_day(NOW - 590)]["w"][0][5], 1)
 shutil.rmtree(home)
 
+# History keeps a day the transcripts no longer hold.  A day the scan reaches
+# is rebuilt from the transcripts on every scan.  When a transcript is
+# deleted, moved or can't be read, the rebuilt day is too small or missing,
+# and history.json is the only record left: the stored day stays as it is.
+# Before 0.11.2 it was replaced anyway, down to nothing.  A day whose
+# transcripts are all there is still rebuilt: a little smaller, the same
+# replies at other prices, or growing (today).  A day kept under another
+# time zone is rebuilt whatever is left, since its hours moved to other days.
+hy, ht = NOW - 86400 - 60, NOW - 60  # a reply a day ago, and one just now: two local days
+ky, kt = local_day(hy), local_day(ht)
+home = home_with({})
+dd = os.path.join(home, "data")
+log_at = lambda name: os.path.join(home, ".claude", "projects", "p", name)
+scan_days = lambda: run_in(home, [NOW - 3 * 86400, f"--data-dir={dd}", f"--now={NOW}"])["_history"]["days"]
+# Sonnet 5.5 input at list: 1 unit per token
+write(home, "big.jsonl", [asst(hy, "hb1", "claude-sonnet-5-5", i=10000)], NOW)
+write(home, "small.jsonl", [asst(hy + 5, "hs1", "claude-sonnet-5-5", i=3000), asst(hy + 6, "hs2", "claude-sonnet-5-5", i=500)], NOW)
+write(home, "today.jsonl", [asst(ht, "ht1", "claude-sonnet-5-5", i=2000)], NOW)
+h1 = scan_days()
+check("history kept: a day as its transcripts have it", (sum(h1[ky]["m"].values()), h1[ky]["n"]), (13500, 3))
+check("history kept: a built day says the UTC offset it was built under", isinstance(h1[ky].get("z"), int), True)
+write(home, "small.jsonl", [asst(hy + 5, "hs1", "claude-sonnet-5-5", i=3000)], NOW + 1)  # rewritten without its last reply: 4% less
+h2 = scan_days()
+check("history kept: a day a little smaller is still rebuilt", (sum(h2[ky]["m"].values()), h2[ky]["n"]), (13000, 2))
+os.remove(log_at("big.jsonl"))  # most of the day's work: what is left is 3,000 of 13,000
+h3 = scan_days()
+check("history kept: transcripts partly gone, the day stays as the file has it", h3.get(ky), h2[ky])
+os.remove(log_at("small.jsonl"))  # nothing of the day is left
+h4 = scan_days()
+check("history kept: transcripts gone, the day stays as the file has it", h4.get(ky), h2[ky])
+check("history kept: the file itself still holds the day", json.load(open(os.path.join(dd, "history.json")))["days"].get(ky), h2[ky])
+write(home, "today.jsonl", [asst(ht + 10, "ht2", "claude-sonnet-5-5", i=1000)], NOW + 2, mode="a")
+h5 = scan_days()
+check("history kept: today is still rebuilt on every scan", (sum(h4[kt]["m"].values()), sum(h5[kt]["m"].values())), (2000, 3000))
+check("history kept: and the kept day is untouched by later scans", h5.get(ky), h2[ky])
+shutil.rmtree(home)
+
+# A day with meter readings is built even when none of its transcripts are
+# left (the readings are kept apart from them).  That fresh day has no work
+# in it, so it must not take the stored day's place either.
+home = home_with({})
+dd = os.path.join(home, "data")
+write(home, "r.jsonl", [asst(hy, "hr1", "claude-sonnet-5-5", i=5000)], NOW)
+run_in(home, [hy - 2 * 86400, f"--data-dir={dd}", f"--reading=five_hour|{iso(hy + 4 * 3600)}|5", f"--now={hy + 100}"])  # a reading that day
+before = json.load(open(os.path.join(dd, "history.json")))["days"][ky]
+os.remove(log_at("r.jsonl"))
+h = scan_days()
+check("history kept: a day with readings but no transcripts left keeps its work", (before["m"], h.get(ky)), ({"sonnet": 5000}, before))
+shutil.rmtree(home)
+
+# The same replies at other prices are not a loss: the day is rebuilt however
+# far its work fell (the price table learned a model's real price).
+home = home_with({})
+dd = os.path.join(home, "data")
+write(home, "p.jsonl", [asst(hy, "hp1", "claude-sonnet-5-5", i=4000), asst(hy + 5, "hp2", "claude-sonnet-5-5", i=6000)], NOW)
+scan_days()
+hist = json.load(open(os.path.join(dd, "history.json")))
+hist["days"][ky]["m"] = {m: u * 3 for m, u in hist["days"][ky]["m"].items()}  # as kept when the table had the model at 3x its price
+with open(os.path.join(dd, "history.json"), "w") as f:
+    json.dump(hist, f)
+h = scan_days()
+check("history kept: the same replies at other prices are rebuilt", (sum(h[ky]["m"].values()), h[ky]["n"]), (10000, 2))
+# A day kept under another UTC offset: the time zone changed, so its hours now
+# belong to other days.  It is rebuilt, or dropped when nothing is left of it:
+# keeping it would count those hours twice.
+hist = json.load(open(os.path.join(dd, "history.json")))
+hist["days"][ky]["z"] += 60
+with open(os.path.join(dd, "history.json"), "w") as f:
+    json.dump(hist, f)
+os.remove(log_at("p.jsonl"))
+h = scan_days()
+check("history kept: a day from another time zone is not kept", ky in h, False)
+shutil.rmtree(home)
+
 # A workflow's agents: their logs sit deeper, in <session>/subagents/workflows/<run>/.
 # They count in the session that ran them, in the session list (--sessions),
 # in the day's trend rows and in the band's own session.  Before 0.11.2 each
