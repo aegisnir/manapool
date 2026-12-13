@@ -1745,6 +1745,14 @@ export const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last
       })[0] ?? 'other' : null
       costly.push({ day: keys[s.first]!, turns: s.n, peak: s.pk, x, cause: first ? NAMES[first as C] : '', share: totW > 0 ? s.u / totW : 0 })
     }
+  } else {
+    // No usual yet (under 5 sessions with a turn in the range): the biggest
+    // sessions are still listed, without a per turn or a cause.  A week of a
+    // few huge sessions is exactly when this table is wanted.
+    const totW = worked.reduce((a, s) => a + s.u, 0)
+    for (const s of [...worked].sort((a, b) => b.u - a.u).slice(0, 8)) {
+      costly.push({ day: keys[s.first]!, turns: s.n, peak: s.pk, x: null, cause: '', share: totW > 0 ? s.u / totW : 0 })
+    }
   }
 
   // API-key mode: the meter's charts (pace, windows, limit by time) don't apply.

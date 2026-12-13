@@ -2655,6 +2655,13 @@ test('Context and cost: long sessions, their share, and the costliest list', () 
   expect(hq.costly[0]!.share).toBeGreaterThan(0.5)
   expect(hq.costly[1]!.share).toBeLessThan(hv.costly[0]!.share)  // the others' shares no longer read high
   expect(hq.perTurn?.right).toBe(hv.perTurn?.right)             // per turn is untouched: it has no turn to count
+  // Under 5 sessions there is no usual, but the biggest are still listed.
+  const v3: any = { ...withWhy(WHY_USUAL), history: trendDays() }
+  for (const d of Object.values(v3.history.days) as any[]) d.w = []
+  v3.history.days[k2].w = [['big-1', 900000, 4, 40000, 300000, 0, 0, 0.2, 0.05], ['small-1', 1000, 2, 40000, 50000, 0, 0, 0.2, 0.05]]
+  const hf = historyView(v3, [], 30, null, NOW, 424, false)
+  expect(hf.costly.map(c => [c.turns, c.x, c.cause])).toEqual([[4, null, ''], [2, null, '']])
+  expect(hf.costly[0]!.share).toBeGreaterThan(0.99)
   for (const w of [424, 890]) for (const r of [7, 30, 90] as const) expect((historyView(v, [], r, null, NOW, w, false).ctxCost?.svg.length ?? 0) < 131072).toBe(true)
 })
 
