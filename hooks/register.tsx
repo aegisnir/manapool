@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { Register } from 'claude-code'
 
-import type { Check, Drill, LedgerRow, Money, Sample, Sess, SessParts, SessRow, SessWhy, Session, View, Win } from '../types'
+import type { Check, Drill, LedgerRow, Money, Sample, Sess, SessAgent, SessParts, SessRow, SessWhy, Session, View, Win } from '../types'
 import { CMD, KEEP_SESSION_MS, MAX_LEDGER, MAX_SESSIONS, NO_TOKENS, SPAN, TTL_MS, UNITS_PER_USD, WALL_MS, advisorText, cap, clock, derive, dollarTxt, dur, esc, fmt, historyReply, median, pctTxt, priceGap, sinceReset, summaryText, whyView } from './numbers.js'
 import type { Pill } from './numbers.js'
 import { STATUS, WORD, CTX_COLS, CTX_INKS, DEFAULT_LOOK, pair, FONT, HIST, INK, LOOKS, LOOK_NAMES, LVL, LVL_KEY, ME, MODEL_COL, NEW, SEP, SPIN_SVG, SURFACE, SWITCH_ON, darkOf, hexOk, lookFromScene, lookOf, mix, paint, palette, setLook, shiftEnd, shiftStart, swatchSvg, switchSvg, tipOk, toLook, toneKey } from './look.js'
@@ -9,7 +9,7 @@ import type { LookName, Ok, WordLevel } from './look.js'
 import { historyView, keyOfDay } from './history.js'
 import type { Chart, HistRange } from './history.js'
 import { manualText } from './manual.js'
-import { DRILL_ROWS, drillCsv, drillFile, drillList, drillWhy, lengthTxt, startTxt, workTxt } from './drill.js'
+import { DRILL_ROWS, agentList, agentsTxt, drillCsv, drillFile, drillList, drillWhy, lengthTxt, shareTxt, startTxt, workTxt } from './drill.js'
 import type { DrillScale } from './drill.js'
 import { TREE, rowsFor } from './typeahead.js'
 import { applyUse, bandRow, creditsCommand, dueReminders, loadExtras, pruneExtras, resetsCommand, seenUse, useText } from './extras.js'
@@ -347,15 +347,15 @@ async function loadSessions($: any, range: HistRange, force = false) {
   // A loading mark older than the read's own time limit was cut off (a reload): read again.
   if (!force && have && have.from === from && have.to === to && !have.error && Date.now() - have.at < (have.loading ? 130000 : 60000)) return
   const ask = ++sessAsk
-  await update($, sessAtom, () => ({ from, to, at: Date.now(), rows: have?.from === from && have.to === to ? have.rows : [], why: have?.from === from && have.to === to ? have.why : undefined, parts: have?.from === from && have.to === to ? have.parts : undefined, loading: true }) as any)
+  await update($, sessAtom, () => ({ from, to, at: Date.now(), rows: have?.from === from && have.to === to ? have.rows : [], why: have?.from === from && have.to === to ? have.why : undefined, parts: have?.from === from && have.to === to ? have.parts : undefined, agents: have?.from === from && have.to === to ? have.agents : undefined, loading: true }) as any)
   let next: Sess
   if (!drillScan) next = { from, to, at: Date.now(), rows: [], error: 'Not ready yet.  Send a message first.' }
   else {
     try {
       const r = await drillScan(['--sessions'], JSON.stringify({ from, to }), 120000)
-      const got = JSON.parse(r.stdout) as { sessions?: SessRow[]; why?: Record<string, SessWhy>; parts?: Record<string, SessParts>; error?: string }
+      const got = JSON.parse(r.stdout) as { sessions?: SessRow[]; why?: Record<string, SessWhy>; parts?: Record<string, SessParts>; agents?: Record<string, SessAgent[]>; error?: string }
       next = r.exitCode === 0 && Array.isArray(got.sessions)
-        ? { from, to, at: Date.now(), rows: got.sessions, why: got.why ?? {}, parts: got.parts ?? {} }
+        ? { from, to, at: Date.now(), rows: got.sessions, why: got.why ?? {}, parts: got.parts ?? {}, agents: got.agents ?? {} }
         : { from, to, at: Date.now(), rows: [], error: got.error ?? 'Sessions could not be read.' }
     } catch {
       next = { from, to, at: Date.now(), rows: [], error: 'Sessions could not be read.' }
@@ -2345,7 +2345,10 @@ export const register: Register = on => {
       const month = !byMonth ? '' : drill.day ? drill.day.slice(0, 7) : months.includes(drill.month ?? '') ? drill.month! : ''
       const list = drillList(rows, scale, drill.day, proj, month)
       // Per turn against the whole range's sessions, and the main cause (drill.ts drillWhy).
-      const dw = drillWhy(drillList(rows, scale, '', '', '').lines, inSpan?.why ?? {})
+      const allLines = drillList(rows, scale, '', '', '').lines
+      const dw = drillWhy(allLines, inSpan?.why ?? {})
+      // Each session's work over the whole range: what its subagents' shares are taken of.
+      const rangeUnits = new Map(allLines.map(l => [l.sid, l.units]))
       const oneDay = !!drill.day
       const n = list.lines.length
       const when = drill.day ? dayKey(drill.day) : month ? monthName(month) : ''
@@ -2396,6 +2399,23 @@ export const register: Register = on => {
           {cell('w', 7, c.work, true, dim)}
         </Box>
       )
+      // One of a session's subagents, under the session when it is opened:
+      // start and length in the session's own columns, then its name, model,
+      // share of the session and work.
+      const agentLine = (k: string, c: { start: string; len: string; label: string; model: string; col?: string; share: string; work: string }, head = false) => (
+        <Box key={k} columnGap={1}>
+          {cell('s', oneDay ? 9 : 15, c.start, false, true)}
+          {cell('l', 7, c.len, false, true)}
+          {cell('a', null, c.label, false, head)}
+          <Box key="m" width={9} flexShrink={0} alignItems="center">
+            {c.col && Svg ? <Svg source={swatchSvg(c.col)} alt="" width={11} height={13} /> : null}
+            {c.col && !Svg ? <Text size="footnote" color={darkOf(c.col)}>■ </Text> : null}
+            <Text size="footnote" dimColor>{c.col && Svg ? ' ' : ''}{c.model}</Text>
+          </Box>
+          {cell('h', 5, c.share, true, true)}
+          {cell('w', 7, c.work, true, head)}
+        </Box>
+      )
       const status = inSpan?.error ? inSpan.error
         : !inSpan || (inSpan.loading && !rows.length) ? 'Reading sessions…'
         : drill.day && !n ? ((hv.dayWork[drill.day] ?? 0) > 0 && list.gone.length ? 'Claude Code has deleted this day’s logs.  Its totals stay in Daily.' : 'No sessions.')
@@ -2437,6 +2457,9 @@ export const register: Register = on => {
               {shown.map(l => {
                 const w = dw.get(l.sid)
                 const heavy = !!w?.high
+                // Its subagents, if it ran any: one line that opens the list under it.
+                const ag = agentList(inSpan?.agents?.[l.sid], scale.weight, rangeUnits.get(l.sid) ?? l.units)
+                const open = !!ag && drill.open === l.sid
                 return (
                   <Box key={l.sid} flexDirection="column">
                     {line(l.sid, {
@@ -2450,6 +2473,22 @@ export const register: Register = on => {
                             before the cause rather than inside its run. */}
                         <Box flexShrink={0}>{statusWord({ Text, Svg, Box }, 'warning', `${w!.ratio!.toFixed(1)}x usual per turn`, { key: 'ratio' })}</Box>
                         {w!.cause ? <Text size="footnote" dimColor wrap="truncate"> · {w!.cause}</Text> : null}
+                      </Box>
+                    ) : null}
+                    {ag ? (
+                      <Box marginLeft={oneDay ? 10 : 16}>
+                        <Button key={`agents-${l.sid}`} label={`${open ? '▾' : '▸'} ${agentsTxt(ag)}`} plain dimColor
+                          onPress={() => update($, drillAtom, d => (d ? { ...d, open: open ? '' : l.sid } : d) as any)} />
+                      </Box>
+                    ) : null}
+                    {ag && open ? (
+                      <Box flexDirection="column">
+                        {agentLine(`${l.sid}-ah`, { start: 'Start', len: 'Length', label: 'Subagent', model: 'Model', share: 'Share', work: 'Work' }, true)}
+                        {ag.lines.map((a, i) => agentLine(`${l.sid}-a${i}`, {
+                          start: startTxt(a.start, oneDay), len: lengthTxt(a), label: a.label,
+                          model: cap(a.model), col: MODEL_COL[a.model] ?? MODEL_COL.other, share: shareTxt(a.share), work: workTxt(a.units, hv.per7, usdPer),
+                        }))}
+                        {ag.more > 0 ? agentLine(`${l.sid}-am`, { start: '', len: '', label: `${ag.more} more`, model: '', share: shareTxt(ag.moreShare), work: workTxt(ag.moreUnits, hv.per7, usdPer) }, true) : null}
                       </Box>
                     ) : null}
                   </Box>

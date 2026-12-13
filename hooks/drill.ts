@@ -3,7 +3,7 @@
 // the pane asks (they are never kept); this file filters, merges and sorts
 // them, and builds the CSV the Export button writes.
 
-import type { SessParts, SessRow, SessWhy } from '../types'
+import type { SessAgent, SessParts, SessRow, SessWhy } from '../types'
 import { WHY_HIGH, WHY_MIN, cap, causeLabel, causesOf, dollarTxt, dur, fmt, median, pctTxt, quant } from './numbers.js'
 
 // Most rows the list draws.  The rest are counted under it and are all in
@@ -141,6 +141,52 @@ export const partShares = (p: SessParts | undefined): PartShares | null => {
   }
 }
 
+// A session's subagents, as the list draws them under the session when it
+// is opened (scan.py --sessions "agents"): biggest first, the AGENT_ROWS
+// biggest, the rest counted under them with their total.  Each row is
+// weighed as the session's own row is, by the weight of the model that did
+// most of its work, so a row and its session compare.  share: of the
+// session's work over the whole range (`sessUnits`): the rows cover the
+// range, also when the list shows one day of a longer session.  null for a
+// session with no subagent rows.
+export const AGENT_ROWS = 10
+export type AgentLine = { label: string; kind: string; start: number; end: number; replies: number; model: string; units: number; share: number }
+export type AgentList = {
+  lines: AgentLine[]   // the biggest, at most AGENT_ROWS
+  count: number        // subagent logs (the rows of kind agent or workflow)
+  units: number        // every row's work
+  share: number        // of the session's work, 0 to 1
+  more: number         // rows past the ones drawn
+  moreUnits: number    // their work
+  moreShare: number
+}
+// A row's name in the list: the log's file name, so it can be found on disk;
+// a workflow's agent says so in front (the end of a long name is cut).
+const agentName = (label: string, kind: string) =>
+  (kind === 'own' ? 'Session log' : kind === 'other' ? 'Other logs' : kind === 'workflow' ? `Workflow · ${label}` : label)
+export const agentList = (rows: SessAgent[] | undefined, weight: (model: string) => number, sessUnits: number): AgentList | null => {
+  if (!rows?.length) return null
+  const of = (u: number) => (sessUnits > 0 ? Math.min(1, u / sessUnits) : 0)
+  const all: AgentLine[] = rows.map(([label, lu, replies, start, end, model, kind]) => {
+    const units = lu * weight(model)
+    return { label: agentName(label, kind), kind, start, end, replies, model, units, share: of(units) }
+  })
+  all.sort((a, b) => b.units - a.units || a.start - b.start)
+  const rest = all.slice(AGENT_ROWS)
+  const units = all.reduce((a, l) => a + l.units, 0), moreUnits = rest.reduce((a, l) => a + l.units, 0)
+  return {
+    lines: all.slice(0, AGENT_ROWS), count: rows.filter(r => r[6] === 'agent' || r[6] === 'workflow').length,
+    units, share: of(units), more: rest.length, moreUnits, moreShare: of(moreUnits),
+  }
+}
+// A share of the session as the list writes it: whole percents, "<1%" under one.
+export const shareTxt = (x: number) => (x > 0 && x < 0.01 ? '<1%' : `${Math.round(x * 100)}%`)
+// The line a session with subagents gets under it, which opens the list:
+// "21 subagents · 75% of session".  With only side replies in its own log
+// there is no log to count.
+export const agentsTxt = (a: AgentList) =>
+  `${a.count > 0 ? `${a.count} ${a.count === 1 ? 'subagent' : 'subagents'}` : 'Subagents'} · ${shareTxt(a.share)} of session`
+
 // A share of 7D as the pane writes it ("~3.2%"), dollars in API-key mode
 // (`usd` per unit, "~$1.40"), or work units when there is no 7D reading to
 // measure against.
@@ -154,7 +200,7 @@ export const startTxt = (sec: number, oneDay: boolean) => {
   return oneDay ? time : `${d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })} ${time}`
 }
 // From the first reply to the last.  A session of one reply is "<1m".
-export const lengthTxt = (l: DrillLine) => (l.end - l.start < 60 ? '<1m' : dur((l.end - l.start) * 1000))
+export const lengthTxt = (l: { start: number; end: number }) => (l.end - l.start < 60 ? '<1m' : dur((l.end - l.start) * 1000))
 
 // The export: every session in the slice, never capped.  Project names
 // follow the pane (hidden there, hidden here).  Times are local.

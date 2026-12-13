@@ -6,7 +6,7 @@ import { expect, test } from 'claude-code/testing'
 import type { Mounted } from 'claude-code/testing'
 import { lookFromScene, lookOf, mixV, paint, setLook, swatchSvg } from '../hooks/look.js'
 import { advisorText, dur, historyReply, sinceReset } from '../hooks/numbers.js'
-import { DRILL_ROWS, drillCsv, drillList, drillWhy, partShares } from '../hooks/drill.js'
+import { AGENT_ROWS, DRILL_ROWS, agentList, agentsTxt, drillCsv, drillList, drillWhy, partShares, shareTxt } from '../hooks/drill.js'
 import { dayHours, historyView, keyOfDay } from '../hooks/history.js'
 import { rowsFor } from '../hooks/typeahead.js'
 import { applyUse, bandRow, creditsCommand, dueReminders, loadExtras, parseWhen, resetsCommand, seenUse, useOne } from '../hooks/extras.js'
@@ -1612,6 +1612,75 @@ test('A session\'s parts become shares, and the last columns of the export', () 
   expect(csv.rows[1]!.slice(-9)).toEqual(['', '', '', '', '', '', '', '', ''])
   // the columns an older export had stay where they were
   expect(csv.header.indexOf('main_cause')).toBe(drillCsv(all, scale).header.indexOf('main_cause'))
+})
+
+// A session's subagents (scan.py --sessions "agents") as the list draws them
+// under the session: biggest first by weighted work, the ten biggest, the
+// rest counted with their total, and each one's share of the session.
+test('A session\'s subagents: biggest first, ten rows, the rest counted', () => {
+  const weight = (m: string) => (m === 'fable' ? 2 : 1)
+  // twelve logs of 100..1,200 list units; the 600 one ran on Fable (2x), and one row is the session's own log
+  const rows: any[] = Array.from({ length: 12 }, (_, i) => [`agent-${i}`, (i + 1) * 100, i + 1, 1000 + i, 2000 + i, i === 5 ? 'fable' : 'opus', i === 0 ? 'workflow' : 'agent'])
+  rows.push(['In the session\'s own log', 50, 1, 900, 900, 'opus', 'own'])
+  const a = agentList(rows, weight, 20000)!
+  expect(a.lines.length).toBe(AGENT_ROWS)
+  expect(a.lines.map(l => l.units).slice(0, 3)).toEqual([1200, 1200, 1100])   // 600 on Fable counts 1,200
+  expect(a.lines[0]!.label).toBe('agent-5')                                   // the tie goes to the one that started first
+  expect(a.count).toBe(12)                                                     // logs: the own-log row is not one
+  expect(a.more).toBe(3)
+  expect(a.moreUnits).toBe(100 + 200 + 50)
+  expect(Math.abs(a.units - (7800 + 600 + 50))).toBeLessThan(1e-9)
+  expect(Math.abs(a.share - 8450 / 20000)).toBeLessThan(1e-9)
+  expect(Math.abs(a.lines[0]!.share - 0.06)).toBeLessThan(1e-9)
+  expect(agentsTxt(a)).toBe('12 subagents · 42% of session')
+  // names: a workflow's agent says so in front; the own log's row has its own
+  const small = agentList([rows[0], rows[12]], weight, 150)!
+  expect(small.lines.map(l => l.label)).toEqual(['Workflow · agent-0', 'Session log'])
+  expect(agentsTxt(small)).toBe('1 subagent · 100% of session')
+  expect(agentsTxt(agentList([rows[12]], weight, 5000)!)).toBe('Subagents · 1% of session')
+  expect([shareTxt(0.004), shareTxt(0), shareTxt(0.256)]).toEqual(['<1%', '0%', '26%'])
+  // a share never reads past the whole session, and no rows means no list
+  expect(agentList([rows[11]], weight, 600)!.share).toBe(1)
+  expect(agentList([], weight, 100)).toBe(null)
+  expect(agentList(undefined, weight, 100)).toBe(null)
+})
+
+// In the list, a session that ran subagents has a line under it that opens
+// them: a click lists them under the session, biggest first, a second click
+// closes them.  A session without subagents has no such line.
+test('Drill-down: a click on a session\'s subagents line lists them under it', async ($, on) => {
+  const sess = { ...sessOf(drillRows()), agents: { 's-big': [
+    ['agent-aaa', 4000, 3, t0 + 10, t0 + 70, 'opus', 'agent'],
+    ['agent-bbb', 8000, 5, t0 + 20, t0 + 400, 'opus', 'workflow'],
+  ] } }
+  const keep: Record<string, [string, unknown]> = { hist: ['hist-1', drillView()], range: ['range-1', 7], drill: ['drill-1', { day: TODAY, project: '' }], sess: ['sess-1', sess] }
+  // A seeded value stands in only until the mod writes that key, so the click's write is read back.
+  on('state.get', async (_: unknown, e: any, next: any) => {
+    const r: any = await next(e)
+    const k = keep[e.key]
+    const ver = r?.value?.version ?? r?.version ?? 0
+    return k && !ver ? { value: { value: { shape: k[0], value: k[1] }, version: 0 } } : r
+  })
+  on('store.get', () => ({ value: [] }))
+  const ui: any = await $.ui.mount({ plugin: 'manapool', component: 'Pane', requestId: 'manapool-history', surface: 'desktop',
+    props: { title: 'Mana Pool History', isFocused: false, bodyColumns: 60, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} } } as any)
+  const labels = async () => ((await ui.findAll({ type: 'Button' })) as any[]).map(b => String(b.props?.label ?? b.label ?? ''))
+  // closed: one line under s-big (12,000 of its 20,000 units), none under the others
+  expect((await labels()).filter(l => l.includes('of session'))).toEqual(['▸ 2 subagents · 60% of session'])
+  expect(await words(ui)).not.toContain('agent-aaa')
+  await ui.press({ key: 'agents-s-big' })
+  expect(await labels()).toContain('▾ 2 subagents · 60% of session')
+  const w = await words(ui)
+  expect(w).toContain('Subagent')
+  expect(w).toContain('Workflow · agent-bbb')
+  expect(w.indexOf('Workflow · agent-bbb')).toBeLessThan(w.indexOf('agent-aaa'))  // biggest first
+  expect(w).toContain('40%')
+  expect(w).toContain('20%')
+  expect(w).toContain('~0.8%')  // 8,000 units, as the session's own 20,000 reads ~2.0%
+  await ui.press({ key: 'agents-s-big' })
+  expect(await words(ui)).not.toContain('agent-aaa')
+  expect(await labels()).toContain('▸ 2 subagents · 60% of session')
+  await ui.unmount()
 })
 
 test('/manapool names hide and show set Hide Names', async ($, on) => {

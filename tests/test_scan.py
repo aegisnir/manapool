@@ -2189,5 +2189,45 @@ day = json.load(open(os.path.join(dd, "history.json")))["days"][local_day(day0)]
 check("trend rule: the backfill rebuilds its rows", ([r[0] for r in day["w"]], day["tv"]), ([WF[:8]], TREND_NOW))
 shutil.rmtree(home)
 
+# --sessions agents: a session's subagents, one row per subagent log with work
+# in the span.  The label is the log's file name, a workflow's agents are
+# marked, a workflow's journal is not an agent, side replies in the session's
+# own log get a row of their own, and the rows add up to parts' "sub".  The
+# scanner lists them as they first replied; the pane sorts them by work.
+AG, QUIET = "ffff6666-0000-4000-8000-000000000006", "abab7777-0000-4000-8000-000000000007"
+ta = NOW - 3600
+home = home_with({AG + ".jsonl": start_log(ta) + [user(ta + 10), asst(ta + 20, "g1", "claude-sonnet-5-5", i=10, r=2000, o=50),
+                                                  asst(ta + 25, "g2", "claude-sonnet-5-5", i=400, side=True)],
+                  QUIET + ".jsonl": start_log(ta + 5)})
+write_at(home, f"{AG}/subagents/agent-a.jsonl", [asst(ta + 30, "ga", "claude-sonnet-5-5", i=1000, side=True)], NOW)
+write_at(home, f"{AG}/subagents/agent-b.jsonl", [asst(ta + 40, "gb1", "claude-sonnet-5-5", i=3000, side=True),
+                                                 asst(ta + 45, "gb2", "claude-haiku-5-5", i=2000, side=True)], NOW)
+write_at(home, f"{AG}/subagents/workflows/wf_1/agent-c.jsonl", [asst(ta + 50, "gc", "claude-sonnet-5-5", i=5000, side=True)], NOW)
+write_at(home, f"{AG}/subagents/workflows/wf_1/journal.jsonl", [{"type": "launched", "timestamp": iso(ta + 49)}], NOW)
+span = {"from": local_day(ta), "to": local_day(NOW)}
+s = run_in(home, ["--sessions"], span)
+rows = s["agents"][AG]
+check("agents: a row per subagent log, as they first replied, the own log's last",
+      [r[0] for r in rows], ["agent-a", "agent-b", "agent-c", "In the session's own log"])
+check("agents: a workflow's agents are marked", [r[6] for r in rows], ["agent", "agent", "workflow", "own"])
+check("agents: a workflow's journal is not an agent", any("journal" in r[0] for r in rows), False)
+# Sonnet 5.5 input is 1 unit a token, Haiku 5.5 input 0.05: agent-b did 3,000 + 100
+check("agents: work, replies, first and last reply, biggest model", rows[1][1:6], [3100.0, 2, round(ta + 40), round(ta + 45), "sonnet"])
+check("agents: not sorted by work here (the pane does that)", [r[1] for r in rows], [1000.0, 3100.0, 5000.0, 400.0])
+check("agents: the rows add up to the session's subagent work", sum(r[1] for r in rows), s["parts"][AG]["sub"], tol=0.5)
+check("agents: a session without subagents has none", QUIET in s["agents"], False)
+# The project folder reached a second time through a link: still one row per
+# log, each reply once.  (Skipped where links can't be made: Windows without
+# the right to.)
+try:
+    os.symlink(os.path.join(home, ".claude", "projects", "p"), os.path.join(home, ".claude", "projects", "p-link"))
+    linked = True
+except (OSError, NotImplementedError, AttributeError):
+    linked = False
+if linked:
+    s2 = run_in(home, ["--sessions"], span)
+    check("agents: a log reached twice through a link is one row", s2["agents"][AG], rows)
+shutil.rmtree(home)
+
 print("\nFAILURES:", fails)
 sys.exit(1 if fails else 0)

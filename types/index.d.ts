@@ -73,6 +73,15 @@ export type SessWhy = [number, number, number, number, number, number?]
 // [MCP servers, skill list, CLAUDE.md files and memory] (absent when the log
 // has no shape record).  Token counts are exact; the split of a prompt by
 // its content is an estimate (0.11.2).
+// One of a session's subagents in the span (scan.py --sessions "agents"): a
+// row per subagent log with work.  [label (the log's file name, agent-<id>,
+// never anything from inside it), list units, replies, first and last reply
+// (epoch seconds), the model that did most of its work (as shown), kind].
+// kind: 'agent'; 'workflow' (a log under subagents/workflows/); 'own' (side
+// replies in the session's own log) or 'other' (a file under subagents/ that
+// is not an agent's), which have no log of their own.  A session's rows add
+// up to its parts' sub (0.11.2).
+export type SessAgent = [string, number, number, number, number, string, string]
 export type SessParts = { sub: number; out: number; th: number; su: [number, number]; cv: [number, number]; tr: [number, number]; sup?: [number, number, number] }
 // One finished window, kept forever (the limit audit).
 export type LedgerRow = {
@@ -135,11 +144,12 @@ export type History = { full: boolean; days: Record<string, HistDay>; from?: str
 export type SessRow = [string, string, string, number, number, number, number, Record<string, number>, number]
 // The rows read for a span of days (from..to), and when.  loading: a read is
 // on its way; error: what went wrong.
-export type Sess = { from: string; to: string; at: number; rows: SessRow[]; why?: Record<string, SessWhy>; parts?: Record<string, SessParts>; loading?: boolean; error?: string }
+export type Sess = { from: string; to: string; at: number; rows: SessRow[]; why?: Record<string, SessWhy>; parts?: Record<string, SessParts>; agents?: Record<string, SessAgent[]>; loading?: boolean; error?: string }
 // The drill-down open in the History pane: a day and a project ('' = all).
 // saved: where the last export went.
 // month: 'YYYY-MM' picked in the list's Month menu (90D), '' or absent for all.
-export type Drill = { day: string; project: string; month?: string; saved?: string }
+// open: the session whose subagents are listed under it ('' or absent: none).
+export type Drill = { day: string; project: string; month?: string; saved?: string; open?: string }
 // Limit by time (scan.py by_time): work per 1% of 5H by local weekday (Monday
 // first) and `block`-hour slot, from kept meter ticks, model-adjusted.  A cell:
 // pooled work per 1%, ticks, % moved, and the half-width of its 90% range.

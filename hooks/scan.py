@@ -1365,8 +1365,9 @@ if backfill:
 #   - a session that runs past midnight is split: one row per day
 # A row: [session id, day, project, first call, last call (epoch s), calls,
 #         turns (your own messages that day), {model: list units}, re-reading]
-# Beside the rows: "why" (each session's cause numbers) and "parts" (what
-# each session's work went on); both are described where they are built.
+# Beside the rows: "why" (each session's cause numbers), "parts" (what each
+# session's work went on) and "agents" (each session's subagents); all three
+# are described where they are built.
 # Numbers, times, ids and folder names, never conversation text.
 # ---------------------------------------------------------------------------
 DAY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -1393,6 +1394,21 @@ if sessions_mode:
         except Exception:
             cache_ = {}
     logs = []  # (session id, is a subagent's log, its records)
+    # A subagent's log, for the list of a session's subagents ("agents"
+    # below): [its place under <session>/subagents/, its label, its kind].
+    # The label is the file's name (agent-<id>), never anything from inside
+    # the log.  A file there with another name (a workflow's journal.jsonl)
+    # is not an agent and gets no label.
+    def agent_of(path):
+        try:
+            rel = os.path.relpath(path, ROOT).split(os.sep)  # <project>/<session>/subagents/...
+        except ValueError:  # Windows: a path on another drive
+            rel = []
+        if len(rel) < 4 or rel[0] == os.pardir or rel[2] != "subagents":
+            return ["?", "", "other"]
+        name = os.path.splitext(rel[-1])[0]
+        return ["/".join(rel[3:]), name if name.startswith("agent-") else "", "workflow" if rel[3] == "workflows" else "agent"]
+    src_of = {}  # id(a log's records) -> agent_of its path (subagent logs only)
     for path in glob.glob(os.path.join(ROOT, "**", "*.jsonl"), recursive=True):
         try:
             st_ = os.stat(path)
@@ -1408,6 +1424,8 @@ if sessions_mode:
             except OSError:
                 continue
         logs.append((sid_of(path), os.sep + "subagents" + os.sep in path, e))
+        if os.sep + "subagents" + os.sep in path:
+            src_of[id(e)] = agent_of(path)
     # When each session started: its earliest reply or message, any log.
     began = {}
     for sid, _sub, e in logs:
@@ -1431,11 +1449,17 @@ if sessions_mode:
             # a subagent's reply: from a subagent's log, or a side reply in
             # the session's own log (true if any copy of the reply says so)
             by_sub = bool(sub_ or side) or bool(prev and prev["sub"])
+            # which subagent log it came from (None: the session's own log).
+            # A copy in a subagent's log names it; between two such copies
+            # (a project folder reached twice through a link) the newest wins.
+            src = src_of.get(id(e))
+            if prev is not None and (src is None or (prev["src"] is not None and t < prev["t"])):
+                src = prev["src"]
             if prev is None or t >= prev["t"]:
                 seen_c[key] = {"t": t, "k": key_of(model), "v": ver_of(model), "model": model, "i": i, "o": o, "w": w_,
-                               "w5": min(w5, w_), "r": r, "p": px, "fast": bool(fast), "sid": owner, "th": th, "sub": by_sub}
+                               "w5": min(w5, w_), "r": r, "p": px, "fast": bool(fast), "sid": owner, "th": th, "sub": by_sub, "src": src}
             else:
-                prev["sid"], prev["sub"] = owner, by_sub
+                prev["sid"], prev["sub"], prev["src"] = owner, by_sub, src
     rows_ = {}
     th_s = {}  # per session: [work, of which thinking], list units
     for c in seen_c.values():
@@ -1543,7 +1567,41 @@ if sessions_mode:
             pt["sup"] = [round(sum(v for k, v in sp_.items() if k.startswith("mcp:")) / tot_, 3),
                          round(sp_.get("skills", 0) / tot_, 3),
                          round(sum(v for k, v in sp_.items() if k.startswith("md:")) / tot_, 3)]
-    print(json.dumps({"sessions": out_, "why": why_, "parts": parts_, "from": d_from, "to": d_to}, separators=(",", ":")))
+    # A session's subagents (the list under a session in the drill-down):
+    # "agents" is {session id: rows}, one row per subagent log with work in
+    # the span, for sessions that have any:
+    #   [label, list units, replies, first reply, last reply (epoch s),
+    #    the model that did most of its work (as shown), kind]
+    # label: the log's file name without .jsonl (agent-<id>), never anything
+    # from inside the log.  kind: "agent", or "workflow" for a log under
+    # subagents/workflows/.  Two rows have no log of their own and come last:
+    # side replies logged in the session's own log (kind "own") and replies
+    # in a file under subagents/ that is not an agent's (kind "other").
+    # The rows come from the same replies and prices as parts' "sub", so a
+    # session's rows add up to it.  A log reached twice (a project folder
+    # behind a link) is one row: rows go by the log's place under the
+    # session, and each reply counts once.  In the order the logs first
+    # replied; the pane sorts them by work.
+    OWN_ROW, OTHER_ROW = "In the session's own log", "Other logs"
+    ag_ = {}
+    for c in seen_c.values():
+        if not c["sub"]:
+            continue
+        src = c["src"]
+        where = ("~own", OWN_ROW, "own") if src is None else ("~other", OTHER_ROW, "other") if not src[1] else tuple(src)
+        a = ag_.setdefault(c["sid"], {}).setdefault(where, {"u": 0.0, "n": 0, "t0": c["t"], "t1": c["t"], "m": {}})
+        lu_ = cost(c, price(c["k"], c["v"], c["p"], c["fast"]))
+        a["u"] += lu_
+        a["n"] += 1
+        a["t0"], a["t1"] = min(a["t0"], c["t"]), max(a["t1"], c["t"])
+        name = show_of(c["model"])
+        a["m"][name] = a["m"].get(name, 0.0) + lu_
+    agents_ = {}
+    for sid, by in ag_.items():
+        rows_a = sorted(by.items(), key=lambda x: (x[0][2] in ("own", "other"), x[1]["t0"], x[0][0]))
+        agents_[sid] = [[where[1], round(a["u"], 1), a["n"], round(a["t0"]), round(a["t1"]),
+                         max(a["m"].items(), key=lambda x: x[1])[0], where[2]] for where, a in rows_a]
+    print(json.dumps({"sessions": out_, "why": why_, "parts": parts_, "agents": agents_, "from": d_from, "to": d_to}, separators=(",", ":")))
     sys.exit(0)
 
 cache = {}
