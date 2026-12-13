@@ -61,19 +61,26 @@ def iso(t):
     return datetime.fromtimestamp(t, timezone.utc).isoformat().replace("+00:00", "Z")
 
 
-def asst(t, mid, model, i=0, o=0, w=0, r=0, side=False, w5=0, fast=False):
+def asst(t, mid, model, i=0, o=0, w=0, r=0, side=False, w5=0, fast=False, sid=None):
     """One assistant reply as Claude Code logs it.  w5 = how much of the cache
-    write w was the 5-minute kind (the rest is the 1-hour kind)."""
+    write w was the 5-minute kind (the rest is the 1-hour kind).  sid: the
+    session the record names (its "sessionId"); left out unless given."""
     u = {"input_tokens": i, "output_tokens": o, "cache_creation_input_tokens": w, "cache_read_input_tokens": r,
          "cache_creation": {"ephemeral_5m_input_tokens": w5, "ephemeral_1h_input_tokens": w - w5}}
     if fast:
         u["speed"] = "fast"
-    return {"type": "assistant", "timestamp": iso(t), "isSidechain": side,
-            "message": {"id": mid, "model": model, "stop_reason": "end_turn", "usage": u}}
+    rec = {"type": "assistant", "timestamp": iso(t), "isSidechain": side,
+           "message": {"id": mid, "model": model, "stop_reason": "end_turn", "usage": u}}
+    if sid:
+        rec["sessionId"] = sid
+    return rec
 
 
-def user(t, text="hi"):
-    return {"type": "user", "timestamp": iso(t), "message": {"role": "user", "content": text}}
+def user(t, text="hi", sid=None):
+    rec = {"type": "user", "timestamp": iso(t), "message": {"role": "user", "content": text}}
+    if sid:
+        rec["sessionId"] = sid
+    return rec
 
 
 def run(files, args, stdin=None, order=None):
@@ -1725,6 +1732,116 @@ d = run_in(home, ["--sessions", f"--data-dir={dd}"], {"from": "yesterday", "to":
 check("sessions: a span that isn't two days is refused", "error" in d and "sessions" not in d, True)
 d = run_in(home, ["--sessions"], {"from": day1, "to": day1})
 check("sessions: without the data folder (no cache) the same rows", sorted(r[0] for r in d["sessions"]), ["aaaa", "bbbb", "cccc"])
+
+# 70b. Whose reply it is, when a forked or resumed session's log repeats its
+#      parent's replies.  Every record names the session it was written in
+#      (sessionId) and a copy keeps the parent's, so the reply, and the
+#      message before it, stay with the parent, whichever id sorts lower.
+#      Before 0.11.2 a copy was always a tie (both sessions "began" at the
+#      same moment) and the lower id took the parent's whole shared history.
+#      Here the fork has the lower id.
+PAR, FRK = "pppp", "ffff"
+tf = NOW - 3 * 3600
+
+
+def fork_logs(stamp=True, restamp=False, own=True):
+    """The parent's log (three exchanges) and a fork's (the first two copied,
+    then one of its own).  stamp: the records name their session, the copies
+    still the parent's.  restamp: the copies name the fork instead, as some
+    real logs do.  own=False: the fork has not replied yet."""
+    ps, fs = (PAR, FRK) if stamp else (None, None)
+    cs = fs if restamp else ps
+    shared = lambda s_: [with_cwd(user(tf, sid=s_), alpha), with_cwd(asst(tf + 10, "p1", "claude-opus-5-5", i=1000, sid=s_), alpha),
+                         with_cwd(user(tf + 20, sid=s_), alpha), with_cwd(asst(tf + 30, "p2", "claude-opus-5-5", i=2000, sid=s_), alpha)]
+    mine = [with_cwd(user(tf + 100, sid=fs), alpha), with_cwd(asst(tf + 110, "f1", "claude-haiku-5-5", i=1000, sid=fs), alpha)]
+    return {PAR + ".jsonl": shared(ps) + [with_cwd(user(tf + 200, sid=ps), alpha), with_cwd(asst(tf + 210, "p3", "claude-opus-5-5", i=4000, sid=ps), alpha)],
+            FRK + ".jsonl": shared(cs) + (mine if own else [])}
+
+
+def owned(files):
+    """scan.py --sessions over such logs: {session: [replies, turns, {model: list units}]}."""
+    h_ = home_with(files)
+    got_ = run_in(h_, ["--sessions"], {"from": local_day(tf), "to": local_day(NOW)})
+    shutil.rmtree(h_)
+    out_ = {}
+    for r_ in got_["sessions"]:
+        x_ = out_.setdefault(r_[0], [0, 0, {}])
+        x_[0] += r_[5]
+        x_[1] += r_[6]
+        for m_, u_ in r_[7].items():
+            x_[2][m_] = x_[2].get(m_, 0) + u_
+    return out_
+
+
+def trend_rows(days_):
+    """A history file's trend rows, added up over its days: {session: [work, turns]}."""
+    out_ = {}
+    for b_ in days_.values():
+        for r_ in b_.get("w", []):
+            x_ = out_.setdefault(r_[0], [0, 0])
+            x_[0] += r_[1]
+            x_[1] += r_[2]
+    return out_
+
+
+# Opus 5.5 input is 2 units a token, Haiku 5.5 input 0.05.
+KEPT = {PAR: [3, 3, {"opus": 14000}], FRK: [1, 1, {"haiku": 50}]}        # each reply where it ran
+TAKEN = {PAR: [1, 1, {"opus": 8000}], FRK: [3, 3, {"opus": 6000, "haiku": 50}]}  # the lower id has the copies
+check("whose: a copied reply stays with the session its record names", owned(fork_logs()), KEPT)
+check("whose: no session named: the one that began first, ties the lower id", owned(fork_logs(stamp=False)), TAKEN)
+check("whose: copies stamped with the fork's id: the same tie rule", owned(fork_logs(restamp=True)), TAKEN)
+gone = fork_logs()
+del gone[PAR + ".jsonl"]
+check("whose: the named session's log is gone: the log it was found in", owned(gone), {FRK: [3, 3, {"opus": 6000, "haiku": 50}]})
+# The day's trend rows (the normal scan) and the backfill agree, whichever log is written first.
+for order_ in ([PAR + ".jsonl", FRK + ".jsonl"], [FRK + ".jsonl", PAR + ".jsonl"]):
+    fhome = home_with({})
+    fdd = os.path.join(fhome, "data")
+    logs_f = fork_logs()
+    for n_, name_ in enumerate(order_):
+        write(fhome, name_, logs_f[name_], NOW - 60 + n_)
+    fd = run_in(fhome, [NOW - 2 * 86400, f"--data-dir={fdd}", f"--now={NOW}"])
+    check(f"whose: trend rows, {order_[0][:4]} written first", trend_rows(fd["_history"]["days"]), {PAR: [14000, 3], FRK: [50, 1]})
+    shutil.rmtree(fdd)
+    run_in(fhome, ["--backfill", f"--data-dir={fdd}", f"--now={NOW}"])
+    check(f"whose: the backfill's rows, {order_[0][:4]} written first",
+          trend_rows(json.load(open(os.path.join(fdd, "history.json")))["days"]), {PAR: [14000, 3], FRK: [50, 1]})
+    shutil.rmtree(fhome)
+# Read in two parts (the cache carries the names on): the fork's log first
+# holds only the copies, then its own exchange is added.
+fhome = home_with({})
+fdd = os.path.join(fhome, "data")
+logs_f, start_f = fork_logs(), fork_logs(own=False)
+write(fhome, PAR + ".jsonl", logs_f[PAR + ".jsonl"], NOW - 90)
+write(fhome, FRK + ".jsonl", start_f[FRK + ".jsonl"], NOW - 80)
+fd = run_in(fhome, [NOW - 2 * 86400, f"--session-id={FRK}", f"--data-dir={fdd}", f"--now={NOW}"])
+check("whose: a fork with no reply of its own yet has no row", trend_rows(fd["_history"]["days"]), {PAR: [14000, 3]})
+check("whose: its band counts the copied turns and has no work per turn yet", [fd["_session"]["turnCount"], fd["_session"]["why"]["perTurn"]], [2, None])
+write(fhome, FRK + ".jsonl", logs_f[FRK + ".jsonl"][len(start_f[FRK + ".jsonl"]):], NOW - 30, mode="a")
+fd = run_in(fhome, [NOW - 2 * 86400, f"--data-dir={fdd}", f"--now={NOW}"])
+check("whose: read on from the cache, the same rows", trend_rows(fd["_history"]["days"]), {PAR: [14000, 3], FRK: [50, 1]})
+fs_ = run_in(fhome, ["--sessions", f"--data-dir={fdd}"], {"from": local_day(tf), "to": local_day(NOW)})
+check("whose: the session list from that cache", sorted((r_[0], r_[5], r_[6]) for r_ in fs_["sessions"]), [(FRK, 1, 1), (PAR, 3, 3)])
+# The band of the fork: the copied exchanges are still its conversation (its
+# turns), while its work per turn is its own reply's.
+fd = run_in(fhome, [NOW - 2 * 86400, f"--session-id={FRK}", f"--data-dir={fdd}", f"--now={NOW}"])
+check("whose: the fork's band still counts the copied turns as its conversation", fd["_session"]["turnCount"], 3)
+check("whose: the fork's work per turn is its own", fd["_session"]["why"]["perTurn"], 50)
+fd = run_in(fhome, [NOW - 2 * 86400, f"--session-id={PAR}", f"--data-dir={fdd}", f"--now={NOW}"])
+check("whose: the parent's work per turn is all three of its replies", fd["_session"]["why"]["perTurn"], round(14000 / 3))
+shutil.rmtree(fhome)
+# A fork's folder also gets a copy of its parent's subagent logs, still naming
+# the parent: that work stays in the parent, as subagent work.
+fhome = home_with(fork_logs())
+agent_f = [with_cwd(asst(tf + 15, "s1", "claude-haiku-5-5", i=2000, side=True, sid=PAR), alpha)]
+for s_ in (PAR, FRK):
+    write_at(fhome, f"{s_}/subagents/agent-a.jsonl", agent_f, NOW - 50)
+fs_ = run_in(fhome, ["--sessions"], {"from": local_day(tf), "to": local_day(NOW)})
+check("whose: a copied subagent log's work stays in the parent, as subagent work",
+      [fs_["parts"][PAR]["sub"], fs_["parts"][FRK]["sub"]], [100, 0])
+check("whose: and it is listed under the parent's subagents only",
+      [[r_[0], r_[1], r_[2]] for r_ in fs_["agents"].get(PAR, [])] + [FRK in fs_["agents"]], [["agent-a", 100, 1], False])
+shutil.rmtree(fhome)
 
 # 71. scan.py --csv: writes the rows it is given.  A cell a spreadsheet would
 #     run as a formula gets a ' in front; numbers stay numbers.

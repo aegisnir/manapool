@@ -651,7 +651,7 @@ oldest = max(oldest, now - 29 * 86400)
 # Without a data folder (tests, --export) it simply reads everything.
 # ---------------------------------------------------------------------------
 CACHE_FILE = os.path.join(data_dir, "scan-cache.json") if data_dir else ""
-CACHE_V = 7   # bump when the record layout below changes: forces a full re-read (4: start-up parts, context split; 5: advisor calls; 6: a reply's context, thinking; 7: unreadable replies)
+CACHE_V = 8   # bump when the record layout below changes: forces a full re-read (4: start-up parts, context split; 5: advisor calls; 6: a reply's context, thinking; 7: unreadable replies; 8: the session each record names)
 HEAD = 4096   # bytes fingerprinted at the start of each file
 
 
@@ -735,8 +735,17 @@ def parse(lines, prev=None):
     calls:   [time, model id, input, output, cache write, of which 5-minute,
               cache read, sidechain 0/1, stop reason, message id, fast 0/1,
               context: the prompt of the reply's last pass (see below),
-              thinking: the part of output that was thinking]
+              thinking: the part of output that was thinking,
+              session: which of sids the reply's record names (-1: none)]
     prompts: times of your own messages
+    psid:    for each of prompts, which of sids its record names (-1: none)
+    sids:    the session ids this log's records name (each record's own
+             "sessionId"), in the order first seen.  A forked or resumed
+             session's log repeats its parent's records, and most of those
+             still name the parent: that is how a copied reply gets back to
+             the session it ran in (see whose_of).  Kept once per log, with a
+             small number per record, so the cache does not grow by an id
+             per reply.
     compact: [time, tokens before, trigger] of each compaction
     cwd:     the folder the session runs in (first one seen): its project
     su:      start-up load (see above): {b: bytes per part, lab: MCP server
@@ -752,12 +761,24 @@ def parse(lines, prev=None):
              out.  Only complete lines get here (the caller stops at the last
              newline), so a reply still being written is never one of them.
     prev: the file's record so far, when reading on from where the last scan
-    stopped (su and cx carry on from it)."""
+    stopped (su, cx and sids carry on from it)."""
     prev = prev or {}
     su = prev.get("su") or {"b": {}, "lab": {}, "names": {}, "tok": 0, "t": 0, "shape": 0}
     su = {**su, "b": dict(su["b"]), "lab": dict(su["lab"]), "names": {k: list(v) for k, v in su.get("names", {}).items()}}
     cx = list(prev.get("cx") or [0, 0])
-    rec = {"calls": [], "prompts": [], "compact": [], "cwd": "", "su": su, "cx": cx, "adv": [], "bad": 0}
+    sids = list(prev.get("sids") or [])
+    rec = {"calls": [], "prompts": [], "psid": [], "compact": [], "cwd": "", "su": su, "cx": cx, "adv": [], "bad": 0, "sids": sids}
+
+    def named(d):
+        """Where the session a record names sits in sids (added when it is
+        new), or -1 when the record names none."""
+        s_ = d.get("sessionId")
+        if not isinstance(s_, str) or not s_:
+            return -1
+        if s_ not in sids:
+            sids.append(s_)
+        return sids.index(s_)
+
     for line in lines:
         if not rec["cwd"] and '"cwd":"' in line:
             m_ = CWD_RE.search(line)
@@ -842,6 +863,7 @@ def parse(lines, prev=None):
                 cx[0] += jlen(c)
                 if isinstance(c, str) or (isinstance(c, list) and any(isinstance(x, dict) and x.get("type") == "text" for x in c)):
                     rec["prompts"].append(ts(d.get("timestamp", "")))
+                    rec["psid"].append(named(d))
             except Exception:
                 pass
             continue
@@ -882,7 +904,7 @@ def parse(lines, prev=None):
                              w_, cc.get("ephemeral_5m_input_tokens", 0) or 0,
                              r_, 1 if d.get("isSidechain") else 0,
                              m.get("stop_reason"), m.get("id") or d.get("uuid"), 1 if u.get("speed") == "fast" else 0, px,
-                             (u.get("output_tokens_details") or {}).get("thinking_tokens", 0) or 0])
+                             (u.get("output_tokens_details") or {}).get("thinking_tokens", 0) or 0, named(d)])
         if isinstance(it_, list):
             for n_, x in enumerate(it_):
                 if isinstance(x, dict) and x.get("type") == "advisor_message":
@@ -1100,6 +1122,35 @@ def sid_of(path):
     if len(rel) >= 4 and rel[0] != os.pardir and rel[2] == "subagents":
         return rel[1]
     return os.path.splitext(parts[-1])[0]
+
+
+# Whose reply it is.  A forked or resumed session's log starts with a copy of
+# its parent's log, so the same reply (and the same message of yours) is in
+# both logs, with the same time.  It must count once, for one session.
+#   - Each record says which session it was written in (its "sessionId"),
+#     and most copies keep the parent's.  A copied reply then goes back to
+#     the session it ran in, as long as that session still has a log among
+#     the ones being read.
+#   - A record that names no session, or names one whose logs are gone,
+#     counts for the log it was found in.
+#   - Where the copies of one reply still point at different sessions (in
+#     some logs every copy names the log it sits in, not the parent), the
+#     session that began first has it (ties: the lower id).
+# Before 0.11.2 only the last rule existed.  A copy begins when its parent
+# did, so every copied reply was a tie, and the session with the lower id
+# took the whole shared history: a big session could end up split between
+# itself and its forks, or swallowed by one of them.
+def whose_of(sids, n, own, logged):
+    """The session one logged record counts for: the one it names (sids[n])
+    when that session has a log (logged), else the log's own session (own)."""
+    said = sids[n] if isinstance(n, int) and 0 <= n < len(sids) else ""
+    return said if said and said in logged else own
+
+
+def prompt_owners(e, own, logged):
+    """[time, session] for each of a log's own messages (see whose_of)."""
+    sids, ps = e.get("sids") or [], e.get("psid") or []
+    return [(t, whose_of(sids, ps[n] if n < len(ps) else -1, own, logged)) for n, t in enumerate(e.get("prompts") or [])]
 
 
 # Trends (the History pane's Start-up load, Per turn and Main causes charts).
@@ -1365,8 +1416,8 @@ if backfill:
     # than once (while it streams, and in forked or resumed sessions), so
     # calls are kept by message id, newest copy wins, as in the normal scan.
     # Trends need each reply's session: a copied reply (fork, resume) and a
-    # copied message belong to the session that began first, as in the
-    # normal scan.
+    # copied message belong to the session their record names, else to the
+    # one that began first, as in the normal scan (see whose_of).
     seen, logs_ = {}, []
     for path in glob.glob(os.path.join(ROOT, "**", "*.jsonl"), recursive=True):
         try:
@@ -1381,6 +1432,7 @@ if backfill:
         if times:
             began[sid_of(path)] = min(began.get(sid_of(path), math.inf), min(times))
     first_b = lambda a, b: min((began.get(a, math.inf), a), (began.get(b, math.inf), b))[1]
+    logged_b = {sid_of(path) for path, _rec in logs_}  # sessions with a log (see whose_of)
     seen_p, metas = {}, {}
     for path, rec in logs_:
         sid = sid_of(path)
@@ -1392,16 +1444,18 @@ if backfill:
             if (rec.get("su") or {}).get("tok"):
                 m["su"] = rec["su"]
             m["cx"] = rec.get("cx") or [0, 0]
-            for t in rec["prompts"]:
+            for t, whose in prompt_owners(rec, sid, logged_b):
                 if t:
-                    seen_p[t] = sid if t not in seen_p else first_b(sid, seen_p[t])
+                    seen_p[t] = whose if t not in seen_p else first_b(whose, seen_p[t])
         proj = proj_of(rec["cwd"])
-        for t, model, i, o, w_, w5, r, side, stop, key, fast, px, th in rec["calls"]:
+        sids_ = rec.get("sids") or []
+        for t, model, i, o, w_, w5, r, side, stop, key, fast, px, th, si in rec["calls"]:
             fam = key_of(model)
             if not fam or not t:
                 continue  # unpriced models are left out, as everywhere else
             prev = seen.get(key)
-            owner = sid if prev is None else first_b(sid, prev["sid"])
+            whose = whose_of(sids_, si, sid, logged_b)
+            owner = whose if prev is None else first_b(whose, prev["sid"])
             if prev is None or t >= prev["t"]:
                 seen[key] = {"t": t, "k": fam, "v": ver_of(model), "model": model, "i": i, "o": o, "w": w_,
                              "w5": min(w5, w_), "r": r, "p": px, "fast": bool(fast), "proj": proj,
@@ -1427,8 +1481,9 @@ if backfill:
 #   - list prices (the mod weighs them as it weighs the days)
 #   - a reply logged more than once counts once, with its newest copy's
 #     tokens.  A forked or resumed session's transcript repeats its parent's
-#     replies; each goes to the session that started first (ties: the lower
-#     id), so it is never counted in both.
+#     replies; each goes to the session its record names, else to the one
+#     that started first (ties: the lower id), so it is never counted in
+#     both (see whose_of).
 #   - a subagent's log (anywhere under <session>/subagents/) counts in its session
 #   - a session that runs past midnight is split: one row per day
 # A row: [session id, day, project, first call, last call (epoch s), calls,
@@ -1501,6 +1556,7 @@ if sessions_mode:
         if times:
             began[sid] = min(began.get(sid, math.inf), min(times))
     first_of = lambda a, b: min((began.get(a, math.inf), a), (began.get(b, math.inf), b))[1]
+    logged_ = {sid for sid, _sub, _e in logs}  # sessions with a log (see whose_of)
     # The session's project: the folder its own log ran in (a subagent's if
     # that is all there is).
     proj_s = {}
@@ -1509,11 +1565,13 @@ if sessions_mode:
             proj_s[sid] = proj_of(e["cwd"])
     seen_c = {}
     for sid, sub_, e in logs:
-        for t, model, i, o, w_, w5, r, side, stop, key, fast, px, th in e.get("calls", []):
+        sids_ = e.get("sids") or []
+        for t, model, i, o, w_, w5, r, side, stop, key, fast, px, th, si in e.get("calls", []):
             if not t or t < t_from or t >= t_to or not key_of(model):
                 continue  # outside the span, or unpriced (left out everywhere)
             prev = seen_c.get(key)
-            owner = sid if prev is None else first_of(sid, prev["sid"])
+            whose = whose_of(sids_, si, sid, logged_)
+            owner = whose if prev is None else first_of(whose, prev["sid"])
             # a subagent's reply: from a subagent's log, or a side reply in
             # the session's own log (true if any copy of the reply says so)
             by_sub = bool(sub_ or side) or bool(prev and prev["sub"])
@@ -1545,14 +1603,15 @@ if sessions_mode:
         row["n"] += 1
         row["t0"], row["t1"] = min(row["t0"], c["t"]), max(row["t1"], c["t"])
     # Turns: your own messages, from the sessions' own logs.  A forked log
-    # repeats its parent's messages with their times; each counts once.
+    # repeats its parent's messages with their times; each counts once, for
+    # the session its reply counts for (see whose_of).
     seen_p = {}
     for sid, sub, e in logs:
         if sub:
             continue
-        for t in e.get("prompts", []):
+        for t, whose in prompt_owners(e, sid, logged_):
             if t and t_from <= t < t_to:
-                seen_p[t] = sid if t not in seen_p else first_of(sid, seen_p[t])
+                seen_p[t] = whose if t not in seen_p else first_of(whose, seen_p[t])
     for t, sid in seen_p.items():
         row = rows_.get((sid, day_of(t)[0]))
         if row:
@@ -1575,7 +1634,7 @@ if sessions_mode:
             x[3] += 1
             continue
         x[0] = max(x[0], (e.get("su") or {}).get("tok") or 0)
-        main_ = [{"p": px, "w": w_} for t, model, i, o, w_, w5, r, side, stop, key, fast, px, th in sorted(e.get("calls", []), key=lambda c: c[0] or 0) if not side]
+        main_ = [{"p": px, "w": w_} for t, model, i, o, w_, w5, r, side, stop, key, fast, px, th, si in sorted(e.get("calls", []), key=lambda c: c[0] or 0) if not side]
         x[1] = max([x[1]] + [c["p"] for c in main_])
         x[2] += recaches_of(main_)
         cv_b, tr_b = e.get("cx") or [0, 0]
@@ -1725,9 +1784,9 @@ for path in glob.glob(os.path.join(ROOT, "**", "*.jsonl"), recursive=True):
             chunk = fh.read()
             end = chunk.rfind(b"\n") + 1  # complete lines only
             rec = parse(chunk[:end].decode("utf-8", errors="ignore").splitlines(), e)
-            for k_ in ("calls", "prompts", "compact", "adv"):
+            for k_ in ("calls", "prompts", "psid", "compact", "adv"):
                 e[k_] = e.get(k_, []) + rec[k_]
-            e["su"], e["cx"] = rec["su"], rec["cx"]
+            e["su"], e["cx"], e["sids"] = rec["su"], rec["cx"], rec["sids"]
             e["cwd"] = e.get("cwd") or rec["cwd"]
             e["bad"] = e.get("bad", 0) + rec["bad"]
             e["off"] += end
@@ -1762,9 +1821,11 @@ main_path = ""
 sub_dir = f"{os.sep}{session_id}{os.sep}subagents{os.sep}" if session_id else None
 last_main = None  # newest main-thread assistant record in this session
 
-# When each session began (its earliest reply or message in any of its logs):
-# a reply copied into a forked or resumed session's log belongs to the
-# session that began first, as in --sessions.
+# When each session began (its earliest reply or message in any of its logs),
+# and which sessions have a log here: a reply copied into a forked or resumed
+# session's log belongs to the session its record names, else to the one that
+# began first, as in --sessions (see whose_of).
+logged = {sid_of(path) for path, e in entries.items() if e is not None}
 began = {}
 for path, e in entries.items():
     if e is None:
@@ -1805,27 +1866,33 @@ for path, e in entries.items():
         if (e.get("su") or {}).get("tok"):
             m_["su"] = e["su"]
         m_["cx"] = e.get("cx") or [0, 0]
-    for t in e["prompts"]:
+    for t, whose in prompt_owners(e, sid, logged):
         if t >= oldest:
             all_prompts.append(t)
             if f"{os.sep}subagents{os.sep}" not in path:
-                sp_[t] = sid if t not in sp_ else first_of(sid, sp_[t])
+                sp_[t] = whose if t not in sp_ else first_of(whose, sp_[t])
         if is_main:
             prompts.append(t)
-    for t, model, i, o, w_, w5, r, side, stop, key, fast, px, th in e["calls"]:
+    sids_ = e.get("sids") or []
+    for t, model, i, o, w_, w5, r, side, stop, key, fast, px, th, si in e["calls"]:
         if t < oldest and not is_main:
             continue
         fam = key_of(model)
         if not fam:
             unpriced[model] = unpriced.get(model, 0) + 1
             continue
+        # The session the reply counts for in the session rows and trends
+        # (sid).  Whether it is part of THIS session's conversation is a
+        # separate question, answered by the flags below: a parent's reply
+        # copied into this session's log is still this session's history.
+        whose = whose_of(sids_, si, sid, logged)
         c = {"t": t, "k": fam, "v": ver_of(model), "model": model,
              "i": i, "o": o, "w": w_, "w5": min(w5, w_), "r": r, "p": px, "fast": bool(fast),
              "main": is_main and not side, "sub": bool(is_sub or (is_main and side)), "stop": stop,
-             "proj": proj_of(e.get("cwd", "")), "sid": sid, "side": bool(side), "th": th}
+             "proj": proj_of(e.get("cwd", "")), "sid": whose, "side": bool(side), "th": th}
         prev = calls.get(key)
         if prev is not None:
-            c["sid"] = prev["sid"] = first_of(sid, prev["sid"])
+            c["sid"] = prev["sid"] = first_of(whose, prev["sid"])
         # when this reply first appeared (its first streamed copy): the call
         # was running from then on (see LONGEST)
         c["t0"] = min(t, prev.get("t0", prev["t"])) if prev is not None else t
@@ -2725,7 +2792,8 @@ if main_path and entries.get(main_path):
     # Every session of the last WHY_DAYS days, whole (not only the part inside
     # this scan's windows): its work, turns, largest context and start-up.
     # A reply copied into a forked or resumed log counts once, for the
-    # session that began first (as the merge above and --sessions do).
+    # session its record names, else the one that began first (as the merge
+    # above and --sessions do, see whose_of).
     pool = dict(wide)
     pool.update({pth: e for pth, e in entries.items() if e is not None})
     began_w = {}
@@ -2735,17 +2803,20 @@ if main_path and entries.get(main_path):
             sid = sid_of(pth)
             began_w[sid] = min(began_w.get(sid, math.inf), min(times))
     first_w = lambda a, b: min((began_w.get(a, math.inf), a), (began_w.get(b, math.inf), b))[1]
+    logged_w = {sid_of(pth) for pth in pool}  # sessions with a log (see whose_of)
     seen_c, seen_t = {}, {}
     for pth, e in pool.items():
         sid = sid_of(pth)
+        sids_ = e.get("sids") or []
         for c in e["calls"]:
             key = c[9]
-            seen_c[key] = (sid, c) if key not in seen_c else (first_w(sid, seen_c[key][0]), c if c[0] >= seen_c[key][1][0] else seen_c[key][1])
+            whose = whose_of(sids_, c[13], sid, logged_w)
+            seen_c[key] = (whose, c) if key not in seen_c else (first_w(whose, seen_c[key][0]), c if c[0] >= seen_c[key][1][0] else seen_c[key][1])
         if f"{os.sep}subagents{os.sep}" not in pth:
-            for t in e["prompts"]:
-                seen_t[t] = sid if t not in seen_t else first_w(sid, seen_t[t])
+            for t, whose in prompt_owners(e, sid, logged_w):
+                seen_t[t] = whose if t not in seen_t else first_w(whose, seen_t[t])
     sess = {}
-    for sid, (t, model, i, o, w_, w5, r, side, stop, key, fast, px, th) in seen_c.values():
+    for sid, (t, model, i, o, w_, w5, r, side, stop, key, fast, px, th, si) in seen_c.values():
         fam = key_of(model)
         if not fam:
             continue
@@ -2764,12 +2835,15 @@ if main_path and entries.get(main_path):
     # This session's advisor calls: shown on their own, never in the work
     # count (the limit check divides that by the meter, and in one account's
     # logs advisor work did not move the 5H meter).  Each counts once, for
-    # the session that began first, as replies do.
+    # the session its reply counts for (an advisor call's key is its reply's
+    # id and a position, so the reply's session is looked up above).
     seen_a = {}
     for pth, e in pool.items():
         sid = sid_of(pth)
         for a_ in e.get("adv") or []:
-            seen_a[a_[7]] = (sid, a_) if a_[7] not in seen_a else (first_w(sid, seen_a[a_[7]][0]), seen_a[a_[7]][1])
+            reply_ = str(a_[7]).rsplit(":", 1)[0]
+            whose = seen_c[reply_][0] if reply_ in seen_c else sid
+            seen_a[a_[7]] = (whose, a_) if a_[7] not in seen_a else (first_w(whose, seen_a[a_[7]][0]), seen_a[a_[7]][1])
     adv_n, adv_tok, adv_u = 0, 0, 0.0
     for sid, (t, model, i, o, w_, w5, r, key) in seen_a.values():
         fam = key_of(model)
