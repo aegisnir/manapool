@@ -1732,6 +1732,43 @@ d = run_in(home, ["--sessions", f"--data-dir={dd}"], {"from": "yesterday", "to":
 check("sessions: a span that isn't two days is refused", "error" in d and "sessions" not in d, True)
 d = run_in(home, ["--sessions"], {"from": day1, "to": day1})
 check("sessions: without the data folder (no cache) the same rows", sorted(r[0] for r in d["sessions"]), ["aaaa", "bbbb", "cccc"])
+check("sessions: no voice call, no voice list", d.get("voice"), [])
+
+
+# 70b. Voice calls: a session a voice call ran beside is listed in "voice".
+#      The call's records are system records (subtype voice_call_talk); a
+#      fork's copy of them stays its parent's, a reply that only mentions the
+#      word still counts, and a call added to a log already scanned is found
+#      when the scan reads on from where it stopped.
+def talk(t, sid=None):
+    rec = {"type": "system", "subtype": "voice_call_talk", "isMeta": True, "timestamp": iso(t),
+           "content": "[TALK FROM A VOICE CALL - NOT USER INPUT]\nUser (voice): hello", "origin": {"kind": "voice-call"}}
+    if sid:
+        rec["sessionId"] = sid
+    return rec
+
+
+vhome = home_with({})
+vdd = os.path.join(vhome, "data")
+vt = NOW - 3600
+mention = asst(vt + 30, "v2", "claude-opus-5-5", i=700, sid="vvvv")
+mention["message"]["content"] = [{"type": "text", "text": '"voice_call_talk"'}]  # the word, in quotes, inside a reply
+v_par = [talk(vt, "vvvv"), user(vt + 1, sid="vvvv"), asst(vt + 2, "v1", "claude-opus-5-5", i=500, sid="vvvv"), mention]
+write_at(vhome, "vvvv.jsonl", v_par, NOW - 60)
+write_at(vhome, "ffff.jsonl", v_par + [user(vt + 60, sid="ffff"), asst(vt + 61, "f1", "claude-opus-5-5", i=100, sid="ffff")], NOW - 60)  # a fork
+write_at(vhome, "tttt.jsonl", [user(vt, sid="tttt"), asst(vt + 1, "t1", "claude-opus-5-5", i=100, sid="tttt")], NOW - 60)
+run_in(vhome, [NOW - 4 * 86400, f"--now={NOW}", f"--data-dir={vdd}"])  # fills the cache
+vd = run_in(vhome, ["--sessions", f"--data-dir={vdd}"], {"from": local_day(vt), "to": local_day(NOW)})
+check("voice: the session the call ran beside, not its fork or a typed session", vd["voice"], ["vvvv"])
+check("voice: a reply that mentions the word still counts", {r[0]: r[5] for r in vd["sessions"]}["vvvv"], 2)
+# a call joins the typed session later: the next scan reads on and finds it
+with open(os.path.join(vhome, ".claude", "projects", "p", "tttt.jsonl"), "a") as f:
+    f.write(json.dumps(talk(vt + 120, "tttt"), separators=(",", ":")) + "\n")
+os.utime(os.path.join(vhome, ".claude", "projects", "p", "tttt.jsonl"), (NOW - 30, NOW - 30))
+run_in(vhome, [NOW - 4 * 86400, f"--now={NOW}", f"--data-dir={vdd}"])
+vd = run_in(vhome, ["--sessions", f"--data-dir={vdd}"], {"from": local_day(vt), "to": local_day(NOW)})
+check("voice: a call added after a scan is found when it reads on", vd["voice"], ["tttt", "vvvv"])
+check("voice: the voice list never holds what was said", "hello" in json.dumps(vd), False)
 
 # 70b. Whose reply it is, when a forked or resumed session's log repeats its
 #      parent's replies.  Every record names the session it was written in

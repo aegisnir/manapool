@@ -651,7 +651,7 @@ oldest = max(oldest, now - 29 * 86400)
 # Without a data folder (tests, --export) it simply reads everything.
 # ---------------------------------------------------------------------------
 CACHE_FILE = os.path.join(data_dir, "scan-cache.json") if data_dir else ""
-CACHE_V = 8   # bump when the record layout below changes: forces a full re-read (4: start-up parts, context split; 5: advisor calls; 6: a reply's context, thinking; 7: unreadable replies; 8: the session each record names)
+CACHE_V = 9   # bump when the record layout below changes: forces a full re-read (4: start-up parts, context split; 5: advisor calls; 6: a reply's context, thinking; 7: unreadable replies; 8: the session each record names; 9: voice calls)
 HEAD = 4096   # bytes fingerprinted at the start of each file
 
 
@@ -757,17 +757,24 @@ def parse(lines, prev=None):
              of which 5-minute, cache read, key].  The advisor (a stronger
              model the session consults) is logged only inside the reply's
              usage.iterations, and the reply's own totals leave it out.
+    vc:      voice calls: which of sids each voice-call record names (-1:
+             none), each once.  When a voice call runs beside a session,
+             the app logs what is said on it into the session's log as
+             system records (subtype "voice_call_talk").  Only that a call
+             ran is kept, never what was said.  The voice assistant's own
+             replies are not in the log, so their tokens can't be counted.
     bad:     replies whose line is not valid JSON, so their tokens are left
              out.  Only complete lines get here (the caller stops at the last
              newline), so a reply still being written is never one of them.
     prev: the file's record so far, when reading on from where the last scan
-    stopped (su, cx and sids carry on from it)."""
+    stopped (su, cx, sids and vc carry on from it)."""
     prev = prev or {}
     su = prev.get("su") or {"b": {}, "lab": {}, "names": {}, "tok": 0, "t": 0, "shape": 0}
     su = {**su, "b": dict(su["b"]), "lab": dict(su["lab"]), "names": {k: list(v) for k, v in su.get("names", {}).items()}}
     cx = list(prev.get("cx") or [0, 0])
     sids = list(prev.get("sids") or [])
-    rec = {"calls": [], "prompts": [], "psid": [], "compact": [], "cwd": "", "su": su, "cx": cx, "adv": [], "bad": 0, "sids": sids}
+    vc = list(prev.get("vc") or [])
+    rec = {"calls": [], "prompts": [], "psid": [], "compact": [], "cwd": "", "su": su, "cx": cx, "adv": [], "bad": 0, "sids": sids, "vc": vc}
 
     def named(d):
         """Where the session a record names sits in sids (added when it is
@@ -797,6 +804,19 @@ def parse(lines, prev=None):
             except Exception:
                 pass
             continue
+        if '"voice_call_talk"' in line:
+            # A voice call ran beside this session (see vc above).  Only a
+            # record that really is one is skipped: a reply or a tool result
+            # that merely mentions the word still counts below.
+            try:
+                d = json.loads(line)
+            except Exception:
+                d = {}
+            if d.get("type") == "system" and d.get("subtype") == "voice_call_talk":
+                n_ = named(d)
+                if n_ not in vc:
+                    vc.append(n_)
+                continue
         if not su["tok"]:
             # Still before the first reply: this is the start-up being sent.
             if '"api-request-shape"' in line:
@@ -1489,8 +1509,9 @@ if backfill:
 # A row: [session id, day, project, first call, last call (epoch s), calls,
 #         turns (your own messages that day), {model: list units}, re-reading]
 # Beside the rows: "why" (each session's cause numbers), "parts" (what each
-# session's work went on) and "agents" (each session's subagents); all three
-# are described where they are built.
+# session's work went on), "agents" (each session's subagents) and "voice"
+# (the sessions a voice call ran beside); all four are described where they
+# are built.
 # Numbers, times, ids and folder names, never conversation text.
 # ---------------------------------------------------------------------------
 DAY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -1761,7 +1782,18 @@ if sessions_mode:
         agents_[sid] = [[where[1], round(a["u"], 1), a["n"], round(a["t0"]), round(a["t1"]),
                          max(a["m"].items(), key=lambda x: x[1])[0], where[2],
                          meta_desc(a["path"]) if a["path"] else ""] for where, a in rows_a]
-    print(json.dumps({"sessions": out_, "why": why_, "parts": parts_, "agents": agents_, "from": d_from, "to": d_to}, separators=(",", ":")))
+    # The sessions a voice call ran beside (parse's vc), listed ones only, by
+    # the session each record names (whose_of), so a fork's copy of its
+    # parent's call stays the parent's.  Subagent logs never hold one.
+    # Only the session is tagged: the call's own spoken replies are not in
+    # any log, so its tokens are not in any row.
+    voice_ = set()
+    for sid, sub, e in logs:
+        if not sub:
+            for n_ in e.get("vc") or []:
+                voice_.add(whose_of(e.get("sids") or [], n_, sid, logged_))
+    voice_ = sorted(voice_ & listed)
+    print(json.dumps({"sessions": out_, "why": why_, "parts": parts_, "agents": agents_, "voice": voice_, "from": d_from, "to": d_to}, separators=(",", ":")))
     sys.exit(0)
 
 cache = {}
@@ -1819,7 +1851,7 @@ for path in glob.glob(os.path.join(ROOT, "**", "*.jsonl"), recursive=True):
             rec = parse(chunk[:end].decode("utf-8", errors="ignore").splitlines(), e)
             for k_ in ("calls", "prompts", "psid", "compact", "adv"):
                 e[k_] = e.get(k_, []) + rec[k_]
-            e["su"], e["cx"], e["sids"] = rec["su"], rec["cx"], rec["sids"]
+            e["su"], e["cx"], e["sids"], e["vc"] = rec["su"], rec["cx"], rec["sids"], rec["vc"]
             e["cwd"] = e.get("cwd") or rec["cwd"]
             e["bad"] = e.get("bad", 0) + rec["bad"]
             e["off"] += end

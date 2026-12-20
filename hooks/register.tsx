@@ -352,15 +352,15 @@ async function loadSessions($: any, range: HistRange, force = false) {
   // A loading mark older than the read's own time limit was cut off (a reload): read again.
   if (!force && have && have.from === from && have.to === to && !have.error && Date.now() - have.at < (have.loading ? 130000 : 60000)) return
   const ask = ++sessAsk
-  await update($, sessAtom, () => ({ from, to, at: Date.now(), rows: have?.from === from && have.to === to ? have.rows : [], why: have?.from === from && have.to === to ? have.why : undefined, parts: have?.from === from && have.to === to ? have.parts : undefined, agents: have?.from === from && have.to === to ? have.agents : undefined, loading: true }) as any)
+  await update($, sessAtom, () => ({ from, to, at: Date.now(), rows: have?.from === from && have.to === to ? have.rows : [], why: have?.from === from && have.to === to ? have.why : undefined, parts: have?.from === from && have.to === to ? have.parts : undefined, agents: have?.from === from && have.to === to ? have.agents : undefined, voice: have?.from === from && have.to === to ? have.voice : undefined, loading: true }) as any)
   let next: Sess
   if (!drillScan) next = { from, to, at: Date.now(), rows: [], error: 'Not ready yet.  Send a message first.' }
   else {
     try {
       const r = await drillScan(['--sessions'], JSON.stringify({ from, to }), 120000)
-      const got = JSON.parse(r.stdout) as { sessions?: SessRow[]; why?: Record<string, SessWhy>; parts?: Record<string, SessParts>; agents?: Record<string, SessAgent[]>; error?: string }
+      const got = JSON.parse(r.stdout) as { sessions?: SessRow[]; why?: Record<string, SessWhy>; parts?: Record<string, SessParts>; agents?: Record<string, SessAgent[]>; voice?: string[]; error?: string }
       next = r.exitCode === 0 && Array.isArray(got.sessions)
-        ? { from, to, at: Date.now(), rows: got.sessions, why: got.why ?? {}, parts: got.parts ?? {}, agents: got.agents ?? {} }
+        ? { from, to, at: Date.now(), rows: got.sessions, why: got.why ?? {}, parts: got.parts ?? {}, agents: got.agents ?? {}, voice: Array.isArray(got.voice) ? got.voice : [] }
         : { from, to, at: Date.now(), rows: [], error: got.error ?? 'Sessions could not be read.' }
     } catch {
       next = { from, to, at: Date.now(), rows: [], error: 'Sessions could not be read.' }
@@ -2416,6 +2416,8 @@ export const register: Register = on => {
       const dw = drillWhy(allLines, inSpan?.why ?? {})
       // Each session's work over the whole range: what its subagents' shares are taken of.
       const rangeUnits = new Map(allLines.map(l => [l.sid, l.units]))
+      // The sessions a voice call ran beside: tagged under their row and in the export.
+      const voiceSet = new Set(inSpan?.voice ?? [])
       const oneDay = !!drill.day
       const n = list.lines.length
       const when = drill.day ? dayKey(drill.day) : month ? monthName(month) : ''
@@ -2429,7 +2431,7 @@ export const register: Register = on => {
         if (!ioRef) { await $.ui.toast('Mana Pool · Not ready yet.  Send a message first.'); return }
         // Shown as ~/Documents/..., not the full path: the pane may end up in a screenshot.
         const file = drillFile(Date.now())
-        const r = await ioRef.scan([`--csv=${file}`], JSON.stringify(drillCsv(list, scale, dw, inSpan?.parts ?? {}))).catch(() => null)
+        const r = await ioRef.scan([`--csv=${file}`], JSON.stringify(drillCsv(list, scale, dw, inSpan?.parts ?? {}, voiceSet))).catch(() => null)
         let ok = false
         try { ok = !!(r && r.exitCode === 0 && JSON.parse(r.stdout).exported) } catch { /* not written */ }
         if (!ok) { await $.ui.toast('Mana Pool · Export failed.'); return }
@@ -2518,6 +2520,13 @@ export const register: Register = on => {
                             before the cause rather than inside its run. */}
                         <Box flexShrink={0}>{statusWord({ Text, Svg, Box }, 'warning', `${w!.ratio!.toFixed(1)}x usual per turn`, { key: 'ratio' })}</Box>
                         {w!.cause ? <Text size="footnote" dimColor wrap="truncate"> · {w!.cause}</Text> : null}
+                      </Box>
+                    ) : null}
+                    {/* A voice call ran beside it.  Only the session's own work is in
+                        its numbers: the call's spoken replies are not logged. */}
+                    {voiceSet.has(l.sid) ? (
+                      <Box marginLeft={oneDay ? 10 : 16}>
+                        <Text size="footnote" dimColor>Voice call</Text>
                       </Box>
                     ) : null}
                     {ag ? (

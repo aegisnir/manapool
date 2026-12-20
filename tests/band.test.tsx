@@ -1586,8 +1586,9 @@ test('Drill-down rows add up to the Daily bar, and the export follows Hide Names
 
 // What a session's work went on (scan.py --sessions "parts"): six shares
 // that add up to 1, re-reading beside them, and the start-up's optional
-// parts as shares of the session's work.  In the export they are the last
-// nine columns, in percent, blank for a session the scan gave no parts for.
+// parts as shares of the session's work.  In the export they are the nine
+// columns before voice_call, in percent, blank for a session the scan gave
+// no parts for.
 test('A session\'s parts become shares, and the last columns of the export', () => {
   const parts = { sub: 500, out: 100, th: 50, su: [40, 160], cv: [30, 20], tr: [60, 40], sup: [0.5, 0.1, 0.05] } as any
   const ps = partShares(parts)!
@@ -1606,12 +1607,32 @@ test('A session\'s parts become shares, and the last columns of the export', () 
   const all = drillList(drillRows() as any, scale, '', '')
   const first = all.lines[0]!.sid
   const csv = drillCsv(all, scale, new Map(), { [first]: parts })
-  expect(csv.header.slice(-9)).toEqual(['subagents_pct', 'writing_pct', 'thinking_pct', 'startup_pct', 'conversation_pct', 'tool_results_pct', 'startup_mcp_pct', 'startup_skills_pct', 'startup_claude_md_pct'])
+  expect(csv.header.slice(-10, -1)).toEqual(['subagents_pct', 'writing_pct', 'thinking_pct', 'startup_pct', 'conversation_pct', 'tool_results_pct', 'startup_mcp_pct', 'startup_skills_pct', 'startup_claude_md_pct'])
   expect(csv.rows.every(r => r.length === csv.header.length)).toBe(true)
-  expect(csv.rows[0]!.slice(-9)).toEqual([50, 10, 5, 20, 5, 10, 10, 2, 1])
-  expect(csv.rows[1]!.slice(-9)).toEqual(['', '', '', '', '', '', '', '', ''])
+  expect(csv.rows[0]!.slice(-10, -1)).toEqual([50, 10, 5, 20, 5, 10, 10, 2, 1])
+  expect(csv.rows[1]!.slice(-10, -1)).toEqual(['', '', '', '', '', '', '', '', ''])
   // the columns an older export had stay where they were
   expect(csv.header.indexOf('main_cause')).toBe(drillCsv(all, scale).header.indexOf('main_cause'))
+})
+
+// A voice call beside a session (scan.py --sessions "voice"): "Voice call"
+// under its row, nowhere else, and 1 in the export's last column.
+test('Drill-down: a session a voice call ran beside is tagged, in the list and the export', async ($, on) => {
+  const ui = await openHistory($, on, drillView(), 7, [], { drill: ['drill-1', { day: TODAY, project: '' }], sess: ['sess-1', { ...sessOf(drillRows()), voice: ['s-fab'] }] })
+  const w = await words(ui)
+  expect(w.split('Voice call').length - 1).toBe(1)
+  // under s-fab's row (Fable), after s-big's (the biggest, listed first)
+  expect(w.indexOf('Voice call')).toBeGreaterThan(w.indexOf('Fable'))
+  await ui.unmount()
+
+  const hv = historyView(drillView() as any, [], 7, null, NOW, 424, true)
+  const scale = { keys: Object.keys(hv.dayWork), per7: hv.per7, weight: (m: string) => hv.weights[m] ?? 1, dayWork: hv.dayWork, name: (p: string) => hv.alias[p] ?? p }
+  const all = drillList(drillRows() as any, scale, '', '')
+  const csv = drillCsv(all, scale, new Map(), {}, new Set(['s-fab']))
+  expect(csv.header.at(-1)).toBe('voice_call')
+  expect(Object.fromEntries(csv.rows.map(r => [r[0], r.at(-1)]))).toEqual({ 's-big': 0, 's-fab': 1, 's-small': 0 })
+  // without the list (an older read): every session 0
+  expect(drillCsv(all, scale).rows.every(r => r.at(-1) === 0)).toBe(true)
 })
 
 // A session's subagents (scan.py --sessions "agents") as the list draws them

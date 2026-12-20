@@ -145,9 +145,10 @@ export type History = { full: boolean; days: Record<string, HistDay>; from?: str
 // and last reply (epoch seconds), replies, your own messages, list units per
 // model, and the part of them spent re-reading.
 export type SessRow = [string, string, string, number, number, number, number, Record<string, number>, number]
-// The rows read for a span of days (from..to), and when.  loading: a read is
-// on its way; error: what went wrong.
-export type Sess = { from: string; to: string; at: number; rows: SessRow[]; why?: Record<string, SessWhy>; parts?: Record<string, SessParts>; agents?: Record<string, SessAgent[]>; loading?: boolean; error?: string }
+// The rows read for a span of days (from..to), and when.  voice: the
+// sessions a voice call ran beside.  loading: a read is on its way; error:
+// what went wrong.
+export type Sess = { from: string; to: string; at: number; rows: SessRow[]; why?: Record<string, SessWhy>; parts?: Record<string, SessParts>; agents?: Record<string, SessAgent[]>; voice?: string[]; loading?: boolean; error?: string }
 // The drill-down open in the History pane: a day and a project ('' = all).
 // saved: where the last export went.
 // month: 'YYYY-MM' picked in the list's Month menu (90D), '' or absent for all.

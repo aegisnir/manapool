@@ -220,16 +220,18 @@ const stamp = (sec: number) => {
   const d = new Date(sec * 1000), p = (n: number) => String(n).padStart(2, '0')
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`
 }
-// The last nine columns say what each session's work went on, in percent of
-// its work over the whole range on screen (also when the list shows one day
-// of a longer session).  The first six of them add up to 100.  New columns
-// go at the end, so a spreadsheet built on an older export still lines up.
+// Nine columns say what each session's work went on, in percent of its
+// work over the whole range on screen (also when the list shows one day of a
+// longer session).  The first six of them add up to 100.  voice_call (last):
+// 1 when a voice call ran beside the session (`voice`, scan.py --sessions).
+// New columns go at the end, so a spreadsheet built on an older export still
+// lines up.
 const pct1 = (x: number | null | undefined) => (x == null ? '' : +(x * 100).toFixed(1))
-export const drillCsv = (list: DrillList, scale: DrillScale, why: Map<string, DrillWhy> = new Map(), parts: Record<string, SessParts> = {}) => ({
+export const drillCsv = (list: DrillList, scale: DrillScale, why: Map<string, DrillWhy> = new Map(), parts: Record<string, SessParts> = {}, voice: Set<string> = new Set()) => ({
   header: ['session', 'project', 'start', 'end', 'minutes', 'turns', 'calls', 'pct_of_7d', 'work_units', 'rereading_pct',
     'top_model', ...MODELS.map(m => `${m}_units`), 'per_turn_x_usual', 'main_cause',
     'subagents_pct', 'writing_pct', 'thinking_pct', 'startup_pct', 'conversation_pct', 'tool_results_pct',
-    'startup_mcp_pct', 'startup_skills_pct', 'startup_claude_md_pct'],
+    'startup_mcp_pct', 'startup_skills_pct', 'startup_claude_md_pct', 'voice_call'],
   rows: list.lines.map(l => {
     const ps = partShares(parts[l.sid])
     return [
@@ -239,7 +241,7 @@ export const drillCsv = (list: DrillList, scale: DrillScale, why: Map<string, Dr
       ...MODELS.map(m => Math.round(l.models[m] ?? 0)),
       why.get(l.sid)?.ratio != null ? +why.get(l.sid)!.ratio!.toFixed(2) : '', why.get(l.sid)?.cause ?? '',
       pct1(ps?.subagents), pct1(ps?.writing), pct1(ps?.thinking), pct1(ps?.startup), pct1(ps?.conversation), pct1(ps?.tools),
-      pct1(ps?.mcp), pct1(ps?.skills), pct1(ps?.claudeMd),
+      pct1(ps?.mcp), pct1(ps?.skills), pct1(ps?.claudeMd), voice.has(l.sid) ? 1 : 0,
     ]
   }),
 })
