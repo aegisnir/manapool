@@ -198,6 +198,11 @@ export const shareTxt = (x: number) => (x > 0 && x < 0.01 ? '<1%' : `${Math.roun
 export const agentsTxt = (a: AgentList) =>
   `${a.count > 0 ? `${a.count} ${a.count === 1 ? 'subagent' : 'subagents'}` : 'Subagents'} · ${shareTxt(a.share)} of session`
 
+// The line under a session a voice call ran beside (scan.py --sessions
+// "voice"), in the drill-down and in Costliest sessions.  Only the session's
+// own work is in its numbers: the call's spoken replies are not logged.
+export const VOICE_TAG = 'Voice call'
+
 // A share of 7D as the pane writes it ("~3.2%"), dollars in API-key mode
 // (`usd` per unit, "~$1.40"), or work units when there is no 7D reading to
 // measure against.

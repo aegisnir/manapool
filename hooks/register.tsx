@@ -9,7 +9,7 @@ import type { LookName, Ok, WordLevel } from './look.js'
 import { costlyBars, fullId, fullIds, historyView, keyOfDay, sharePct } from './history.js'
 import type { Chart, HistRange } from './history.js'
 import { manualText } from './manual.js'
-import { AGENT_ROWS, DRILL_ROWS, agentList, agentsTxt, drillCsv, drillFile, drillList, drillWhy, lengthTxt, partsWork, shareTxt, startTxt, workTxt } from './drill.js'
+import { AGENT_ROWS, DRILL_ROWS, VOICE_TAG, agentList, agentsTxt, drillCsv, drillFile, drillList, drillWhy, lengthTxt, partsWork, shareTxt, startTxt, workTxt } from './drill.js'
 import type { AgentList, DrillScale } from './drill.js'
 import { TREE, rowsFor } from './typeahead.js'
 import { applyUse, bandRow, creditsCommand, dueReminders, loadExtras, pruneExtras, resetsCommand, seenUse, useText } from './extras.js'
@@ -2522,11 +2522,10 @@ export const register: Register = on => {
                         {w!.cause ? <Text size="footnote" dimColor wrap="truncate"> · {w!.cause}</Text> : null}
                       </Box>
                     ) : null}
-                    {/* A voice call ran beside it.  Only the session's own work is in
-                        its numbers: the call's spoken replies are not logged. */}
+                    {/* A voice call ran beside it (drill.ts VOICE_TAG). */}
                     {voiceSet.has(l.sid) ? (
                       <Box marginLeft={oneDay ? 10 : 16}>
-                        <Text size="footnote" dimColor>Voice call</Text>
+                        <Text size="footnote" dimColor>{VOICE_TAG}</Text>
                       </Box>
                     ) : null}
                     {ag ? (
@@ -2751,6 +2750,13 @@ export const register: Register = on => {
                     <Box width={2} flexShrink={0} />
                     <Box flexGrow={1} flexShrink={1} minWidth={0}><Text size="footnote" dimColor={!c.cause} wrap="truncate">{c.cause || (c.x === null ? '–' : 'Within usual range')}</Text></Box>
                   </Box>
+                  {/* A voice call ran beside it (drill.ts VOICE_TAG), once the
+                      sessions are read.  Not for a row that could be two sessions. */}
+                  {sid && inSpan?.voice?.includes(sid) ? (
+                    <Box marginLeft={8}>
+                      <Text size="footnote" dimColor>{VOICE_TAG}</Text>
+                    </Box>
+                  ) : null}
                   {ag && ag.share > 0 ? (
                     <Box marginLeft={8}>
                       <Button key={`cagents-${sid}`} label={`${open ? '▾' : '▸'} ${agentsTxt(ag)}`} plain dimColor

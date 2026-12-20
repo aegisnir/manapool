@@ -2897,6 +2897,7 @@ test('History view Cost: session bars before the sessions are read', async ($, o
   const { w, buttons } = await costWords($, on)
   expect(w).toContain('Costliest sessions by what their work went on')
   expect(w).toContain('Outline: sessions not read.')
+  expect(w).not.toContain('Voice call')  // known only once the sessions are read
   expect(buttons).toContain('Read Sessions')
   for (const t of ['Share', 'Cause']) expect(w).toContain(t)       // the table stays under the bars
 })
@@ -2908,6 +2909,15 @@ test('History view Cost: session bars once the sessions are read', async ($, on)
   expect(buttons).not.toContain('Read Sessions')
   for (const name of ['Start-up', 'Conversation', 'Tool results', 'Writing', 'Thinking', 'Subagents']) expect(w).toContain(name)
   for (const t of ['Share', 'Cause']) expect(w).toContain(t)
+})
+
+// Costliest sessions: a session a voice call ran beside says so under its
+// row, as in the drill-down.  Not C1 (its 8 characters could be C2's too).
+// (Before the sessions are read: see the test above.)
+test('History view Cost: a voice call session is tagged under its row', async ($, on) => {
+  const k = barView().k
+  const { w } = await costWords($, on, { ...sessOf(barSess(k).rows, 30), parts: barSess(k).parts, voice: [BAR_A, BAR_C1] })
+  expect(w.split('Voice call').length - 1).toBe(1)
 })
 
 // Costliest sessions: a session that ran subagents has the drill-down's line
