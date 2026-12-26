@@ -31,8 +31,8 @@ WIN_KEYS = {"week", "n", "pct", "elsewhere", "readings", "rule", "orule", "model
 VERSIONS = {
     "mythos": ("5.2", "5.1", "5"),
     "fable": ("5.2", "5.1", "5"),
-    "opus": ("5.5", "5", "4.8", "4.7", "4.6", "4.5", "4.1", "4"),
-    "sonnet": ("5.5", "5", "4.6", "4.5", "4"),
+    "opus": ("5.6", "5.5", "5", "4.8", "4.7", "4.6", "4.5", "4.1", "4"),
+    "sonnet": ("5.6", "5.5", "5", "4.6", "4.5", "4"),
     "haiku": ("5.5", "4.5"),
 }
 LONG = {"haiku-5.5"}    # the versions with a long-prompt price (scan.py LONG)
