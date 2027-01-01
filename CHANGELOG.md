@@ -2,10 +2,11 @@
 
 All notable changes to Mana Pool.  Versions follow `version` in `.claude-plugin/plugin.json`.  To update: `claude plugin update manapool@aegisnir-plugins` from a shell (or `manapool@manapool` if you installed from the older listing); the new version loads in the next session.
 
-## 0.11.1 (2026-12-11)
+## 0.11.1 (2027-01-01)
 
-Status words in their own colour in Dark and Light, and nothing left out of the totals without a trace.
+Prices for Opus 5.6 and Sonnet 5.6, status words in their own colour in Dark and Light, and nothing left out of the totals without a trace.
 
+- **Opus 5.6 and Sonnet 5.6 priced.**  Work on either was left out of the cost figures, since neither was in the price table.  Both cost the same as their 5.5 versions. (#21)
 - **One red for words too.**  Red words ("Runs out in", "Limit reached", Elsewhere) were the app theme's red, a second red beside the status red.  On the desktop they're now Runenir's danger-text, `#fe5166`, in Dark.  The terminal keeps its own theme's red.
 - **Status words in Runenir's colours, readable in Light.**  Percents, the cache, the cheaper switch path, "usual per turn", the price note and the verdict at the end of a Full row (Getting long, 5.0x usual) use Runenir's green `#35d399` and amber `#fbbf25` in Dark.  In Light each status colour is the same hue a step darker (green `#00724e`, amber `#805f06`, red `#bf0037`), just enough to read on every look's Light band: Runenir's own were too pale there.  On the desktop and phone a status word is drawn as an image with its symbol, since only an image follows Light and Dark; it can't be selected.  The terminal keeps its own theme's colours.
 - **Errors in plain text with a red ✕.**  A long error message stays ordinary text so it can wrap, with the red ✕ in front carrying the colour.
