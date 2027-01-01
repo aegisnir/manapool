@@ -215,7 +215,7 @@ SPAN = {"five_hour": 5 * 3600, "seven_day": 7 * 86400}
 # ---------------------------------------------------------------------------
 # Weights.  List prices per model VERSION in $ per million tokens: input,
 # output, cache write (1-hour kind), cache read.  Source: Anthropic's pricing
-# page, platform.claude.com/docs/en/about-claude/pricing (checked 2026-11-09;
+# page, platform.claude.com/docs/en/about-claude/pricing (checked 2026-12-26;
 # Mythos added 2026-11-18: each version at its Fable twin's price).
 # Versions of one family can differ a lot (Fable 5.2 is 20% cheaper than 5.1,
 # Sonnet 5.5 reads cache at half Sonnet 5's price), so each call is priced on
@@ -229,6 +229,7 @@ PRICES = {
     ("fable", "5.2"): (8, 40, 16, 0.20),
     ("fable", "5.1"): (10, 50, 20, 0.25),
     ("fable", "5"): (10, 50, 20, 1.00),
+    ("opus", "5.6"): (4, 20, 8, 0.20),
     ("opus", "5.5"): (4, 20, 8, 0.20),
     ("opus", "5"): (5, 25, 10, 0.50),
     ("opus", "4.8"): (5, 25, 10, 0.50),
@@ -237,6 +238,7 @@ PRICES = {
     ("opus", "4.5"): (5, 25, 10, 0.50),
     ("opus", "4.1"): (15, 75, 30, 1.50),
     ("opus", "4"): (15, 75, 30, 1.50),
+    ("sonnet", "5.6"): (2, 10, 4, 0.10),
     ("sonnet", "5.5"): (2, 10, 4, 0.10),
     ("sonnet", "5"): (2, 10, 4, 0.20),
     ("sonnet", "4.6"): (3, 15, 6, 0.30),
@@ -256,7 +258,7 @@ FAST = 2.0
 LONG = {("haiku", "5.5"): (100_000, 5.0)}
 # The version to assume when a model id names no known version, and for
 # "what if this ran on Fable" before you have used that family yourself.
-NEWEST = {"mythos": "5.2", "fable": "5.2", "opus": "5.5", "sonnet": "5.5", "haiku": "5.5"}
+NEWEST = {"mythos": "5.2", "fable": "5.2", "opus": "5.6", "sonnet": "5.6", "haiku": "5.5"}
 UNIT_DOLLARS = 2.0
 MODELS = ["mythos", "fable", "opus", "sonnet", "haiku"]
 # A fresh session that takes over through a handoff note does not start from
