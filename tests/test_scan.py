@@ -53,25 +53,34 @@ fails = 0
 # The ledger rule the scanner builds rows under now (rows below it are rebuilt).
 RULE_NOW = int(re.search(r"^RULE = (\d+)", open(SCAN_FILE, encoding="utf-8").read(), re.M).group(1))
 ORULE_NOW = int(re.search(r"^ORULE = (\d+)", open(SCAN_FILE, encoding="utf-8").read(), re.M).group(1))
+# The trend rule days are looked at under now (days under an older one are rebuilt by the backfill).
+TREND_NOW = int(re.search(r"^TREND_V = (\d+)", open(SCAN_FILE, encoding="utf-8").read(), re.M).group(1))
 
 
 def iso(t):
     return datetime.fromtimestamp(t, timezone.utc).isoformat().replace("+00:00", "Z")
 
 
-def asst(t, mid, model, i=0, o=0, w=0, r=0, side=False, w5=0, fast=False):
+def asst(t, mid, model, i=0, o=0, w=0, r=0, side=False, w5=0, fast=False, sid=None):
     """One assistant reply as Claude Code logs it.  w5 = how much of the cache
-    write w was the 5-minute kind (the rest is the 1-hour kind)."""
+    write w was the 5-minute kind (the rest is the 1-hour kind).  sid: the
+    session the record names (its "sessionId"); left out unless given."""
     u = {"input_tokens": i, "output_tokens": o, "cache_creation_input_tokens": w, "cache_read_input_tokens": r,
          "cache_creation": {"ephemeral_5m_input_tokens": w5, "ephemeral_1h_input_tokens": w - w5}}
     if fast:
         u["speed"] = "fast"
-    return {"type": "assistant", "timestamp": iso(t), "isSidechain": side,
-            "message": {"id": mid, "model": model, "stop_reason": "end_turn", "usage": u}}
+    rec = {"type": "assistant", "timestamp": iso(t), "isSidechain": side,
+           "message": {"id": mid, "model": model, "stop_reason": "end_turn", "usage": u}}
+    if sid:
+        rec["sessionId"] = sid
+    return rec
 
 
-def user(t, text="hi"):
-    return {"type": "user", "timestamp": iso(t), "message": {"role": "user", "content": text}}
+def user(t, text="hi", sid=None):
+    rec = {"type": "user", "timestamp": iso(t), "message": {"role": "user", "content": text}}
+    if sid:
+        rec["sessionId"] = sid
+    return rec
 
 
 def run(files, args, stdin=None, order=None):
@@ -1723,6 +1732,153 @@ d = run_in(home, ["--sessions", f"--data-dir={dd}"], {"from": "yesterday", "to":
 check("sessions: a span that isn't two days is refused", "error" in d and "sessions" not in d, True)
 d = run_in(home, ["--sessions"], {"from": day1, "to": day1})
 check("sessions: without the data folder (no cache) the same rows", sorted(r[0] for r in d["sessions"]), ["aaaa", "bbbb", "cccc"])
+check("sessions: no voice call, no voice list", d.get("voice"), [])
+
+
+# 70b. Voice calls: a session a voice call ran beside is listed in "voice".
+#      The call's records are system records (subtype voice_call_talk); a
+#      fork's copy of them stays its parent's, a reply that only mentions the
+#      word still counts, and a call added to a log already scanned is found
+#      when the scan reads on from where it stopped.
+def talk(t, sid=None):
+    rec = {"type": "system", "subtype": "voice_call_talk", "isMeta": True, "timestamp": iso(t),
+           "content": "[TALK FROM A VOICE CALL - NOT USER INPUT]\nUser (voice): hello", "origin": {"kind": "voice-call"}}
+    if sid:
+        rec["sessionId"] = sid
+    return rec
+
+
+vhome = home_with({})
+vdd = os.path.join(vhome, "data")
+vt = NOW - 3600
+mention = asst(vt + 30, "v2", "claude-opus-5-5", i=700, sid="vvvv")
+mention["message"]["content"] = [{"type": "text", "text": '"voice_call_talk"'}]  # the word, in quotes, inside a reply
+v_par = [talk(vt, "vvvv"), user(vt + 1, sid="vvvv"), asst(vt + 2, "v1", "claude-opus-5-5", i=500, sid="vvvv"), mention]
+write_at(vhome, "vvvv.jsonl", v_par, NOW - 60)
+write_at(vhome, "ffff.jsonl", v_par + [user(vt + 60, sid="ffff"), asst(vt + 61, "f1", "claude-opus-5-5", i=100, sid="ffff")], NOW - 60)  # a fork
+write_at(vhome, "tttt.jsonl", [user(vt, sid="tttt"), asst(vt + 1, "t1", "claude-opus-5-5", i=100, sid="tttt")], NOW - 60)
+run_in(vhome, [NOW - 4 * 86400, f"--now={NOW}", f"--data-dir={vdd}"])  # fills the cache
+vd = run_in(vhome, ["--sessions", f"--data-dir={vdd}"], {"from": local_day(vt), "to": local_day(NOW)})
+check("voice: the session the call ran beside, not its fork or a typed session", vd["voice"], ["vvvv"])
+check("voice: a reply that mentions the word still counts", {r[0]: r[5] for r in vd["sessions"]}["vvvv"], 2)
+# a call joins the typed session later: the next scan reads on and finds it
+with open(os.path.join(vhome, ".claude", "projects", "p", "tttt.jsonl"), "a") as f:
+    f.write(json.dumps(talk(vt + 120, "tttt"), separators=(",", ":")) + "\n")
+os.utime(os.path.join(vhome, ".claude", "projects", "p", "tttt.jsonl"), (NOW - 30, NOW - 30))
+run_in(vhome, [NOW - 4 * 86400, f"--now={NOW}", f"--data-dir={vdd}"])
+vd = run_in(vhome, ["--sessions", f"--data-dir={vdd}"], {"from": local_day(vt), "to": local_day(NOW)})
+check("voice: a call added after a scan is found when it reads on", vd["voice"], ["tttt", "vvvv"])
+check("voice: the voice list never holds what was said", "hello" in json.dumps(vd), False)
+
+# 70b. Whose reply it is, when a forked or resumed session's log repeats its
+#      parent's replies.  Every record names the session it was written in
+#      (sessionId) and a copy keeps the parent's, so the reply, and the
+#      message before it, stay with the parent, whichever id sorts lower.
+#      Before 0.11.2 a copy was always a tie (both sessions "began" at the
+#      same moment) and the lower id took the parent's whole shared history.
+#      Here the fork has the lower id.
+PAR, FRK = "pppp", "ffff"
+tf = NOW - 3 * 3600
+
+
+def fork_logs(stamp=True, restamp=False, own=True):
+    """The parent's log (three exchanges) and a fork's (the first two copied,
+    then one of its own).  stamp: the records name their session, the copies
+    still the parent's.  restamp: the copies name the fork instead, as some
+    real logs do.  own=False: the fork has not replied yet."""
+    ps, fs = (PAR, FRK) if stamp else (None, None)
+    cs = fs if restamp else ps
+    shared = lambda s_: [with_cwd(user(tf, sid=s_), alpha), with_cwd(asst(tf + 10, "p1", "claude-opus-5-5", i=1000, sid=s_), alpha),
+                         with_cwd(user(tf + 20, sid=s_), alpha), with_cwd(asst(tf + 30, "p2", "claude-opus-5-5", i=2000, sid=s_), alpha)]
+    mine = [with_cwd(user(tf + 100, sid=fs), alpha), with_cwd(asst(tf + 110, "f1", "claude-haiku-5-5", i=1000, sid=fs), alpha)]
+    return {PAR + ".jsonl": shared(ps) + [with_cwd(user(tf + 200, sid=ps), alpha), with_cwd(asst(tf + 210, "p3", "claude-opus-5-5", i=4000, sid=ps), alpha)],
+            FRK + ".jsonl": shared(cs) + (mine if own else [])}
+
+
+def owned(files):
+    """scan.py --sessions over such logs: {session: [replies, turns, {model: list units}]}."""
+    h_ = home_with(files)
+    got_ = run_in(h_, ["--sessions"], {"from": local_day(tf), "to": local_day(NOW)})
+    shutil.rmtree(h_)
+    out_ = {}
+    for r_ in got_["sessions"]:
+        x_ = out_.setdefault(r_[0], [0, 0, {}])
+        x_[0] += r_[5]
+        x_[1] += r_[6]
+        for m_, u_ in r_[7].items():
+            x_[2][m_] = x_[2].get(m_, 0) + u_
+    return out_
+
+
+def trend_rows(days_):
+    """A history file's trend rows, added up over its days: {session: [work, turns]}."""
+    out_ = {}
+    for b_ in days_.values():
+        for r_ in b_.get("w", []):
+            x_ = out_.setdefault(r_[0], [0, 0])
+            x_[0] += r_[1]
+            x_[1] += r_[2]
+    return out_
+
+
+# Opus 5.5 input is 2 units a token, Haiku 5.5 input 0.05.
+KEPT = {PAR: [3, 3, {"opus": 14000}], FRK: [1, 1, {"haiku": 50}]}        # each reply where it ran
+TAKEN = {PAR: [1, 1, {"opus": 8000}], FRK: [3, 3, {"opus": 6000, "haiku": 50}]}  # the lower id has the copies
+check("whose: a copied reply stays with the session its record names", owned(fork_logs()), KEPT)
+check("whose: no session named: the one that began first, ties the lower id", owned(fork_logs(stamp=False)), TAKEN)
+check("whose: copies stamped with the fork's id: the same tie rule", owned(fork_logs(restamp=True)), TAKEN)
+gone = fork_logs()
+del gone[PAR + ".jsonl"]
+check("whose: the named session's log is gone: the log it was found in", owned(gone), {FRK: [3, 3, {"opus": 6000, "haiku": 50}]})
+# The day's trend rows (the normal scan) and the backfill agree, whichever log is written first.
+for order_ in ([PAR + ".jsonl", FRK + ".jsonl"], [FRK + ".jsonl", PAR + ".jsonl"]):
+    fhome = home_with({})
+    fdd = os.path.join(fhome, "data")
+    logs_f = fork_logs()
+    for n_, name_ in enumerate(order_):
+        write(fhome, name_, logs_f[name_], NOW - 60 + n_)
+    fd = run_in(fhome, [NOW - 2 * 86400, f"--data-dir={fdd}", f"--now={NOW}"])
+    check(f"whose: trend rows, {order_[0][:4]} written first", trend_rows(fd["_history"]["days"]), {PAR: [14000, 3], FRK: [50, 1]})
+    shutil.rmtree(fdd)
+    run_in(fhome, ["--backfill", f"--data-dir={fdd}", f"--now={NOW}"])
+    check(f"whose: the backfill's rows, {order_[0][:4]} written first",
+          trend_rows(json.load(open(os.path.join(fdd, "history.json")))["days"]), {PAR: [14000, 3], FRK: [50, 1]})
+    shutil.rmtree(fhome)
+# Read in two parts (the cache carries the names on): the fork's log first
+# holds only the copies, then its own exchange is added.
+fhome = home_with({})
+fdd = os.path.join(fhome, "data")
+logs_f, start_f = fork_logs(), fork_logs(own=False)
+write(fhome, PAR + ".jsonl", logs_f[PAR + ".jsonl"], NOW - 90)
+write(fhome, FRK + ".jsonl", start_f[FRK + ".jsonl"], NOW - 80)
+fd = run_in(fhome, [NOW - 2 * 86400, f"--session-id={FRK}", f"--data-dir={fdd}", f"--now={NOW}"])
+check("whose: a fork with no reply of its own yet has no row", trend_rows(fd["_history"]["days"]), {PAR: [14000, 3]})
+check("whose: its band counts the copied turns and has no work per turn yet", [fd["_session"]["turnCount"], fd["_session"]["why"]["perTurn"]], [2, None])
+write(fhome, FRK + ".jsonl", logs_f[FRK + ".jsonl"][len(start_f[FRK + ".jsonl"]):], NOW - 30, mode="a")
+fd = run_in(fhome, [NOW - 2 * 86400, f"--data-dir={fdd}", f"--now={NOW}"])
+check("whose: read on from the cache, the same rows", trend_rows(fd["_history"]["days"]), {PAR: [14000, 3], FRK: [50, 1]})
+fs_ = run_in(fhome, ["--sessions", f"--data-dir={fdd}"], {"from": local_day(tf), "to": local_day(NOW)})
+check("whose: the session list from that cache", sorted((r_[0], r_[5], r_[6]) for r_ in fs_["sessions"]), [(FRK, 1, 1), (PAR, 3, 3)])
+# The band of the fork: the copied exchanges are still its conversation (its
+# turns), while its work per turn is its own reply's.
+fd = run_in(fhome, [NOW - 2 * 86400, f"--session-id={FRK}", f"--data-dir={fdd}", f"--now={NOW}"])
+check("whose: the fork's band still counts the copied turns as its conversation", fd["_session"]["turnCount"], 3)
+check("whose: the fork's work per turn is its own", fd["_session"]["why"]["perTurn"], 50)
+fd = run_in(fhome, [NOW - 2 * 86400, f"--session-id={PAR}", f"--data-dir={fdd}", f"--now={NOW}"])
+check("whose: the parent's work per turn is all three of its replies", fd["_session"]["why"]["perTurn"], round(14000 / 3))
+shutil.rmtree(fhome)
+# A fork's folder also gets a copy of its parent's subagent logs, still naming
+# the parent: that work stays in the parent, as subagent work.
+fhome = home_with(fork_logs())
+agent_f = [with_cwd(asst(tf + 15, "s1", "claude-haiku-5-5", i=2000, side=True, sid=PAR), alpha)]
+for s_ in (PAR, FRK):
+    write_at(fhome, f"{s_}/subagents/agent-a.jsonl", agent_f, NOW - 50)
+fs_ = run_in(fhome, ["--sessions"], {"from": local_day(tf), "to": local_day(NOW)})
+check("whose: a copied subagent log's work stays in the parent, as subagent work",
+      [fs_["parts"][PAR]["sub"], fs_["parts"][FRK]["sub"]], [100, 0])
+check("whose: and it is listed under the parent's subagents only",
+      [[r_[0], r_[1], r_[2]] for r_ in fs_["agents"].get(PAR, [])] + [FRK in fs_["agents"]], [["agent-a", 100, 1], False])
+shutil.rmtree(fhome)
 
 # 71. scan.py --csv: writes the rows it is given.  A cell a spreadsheet would
 #     run as a formula gets a ' in front; numbers stay numbers.
@@ -2081,7 +2237,7 @@ check("trends: turns are your messages", rows[SID[:8]][2], 2)
 check("trends: start-up and largest context", rows[FORK[:8]][3:5], [60000, 60000])
 check("trends: the day's start-up, of the sessions that began", b["su"][0] == 30500 and b["su"][2] == 2, True)
 check("trends: optional parts by name, 1k tokens or more", "Firecrawl MCP" in b["sp"] and all(v >= 1000 for v in b["sp"].values()), True)
-check("trends: looked at", b["tv"], 1)
+check("trends: looked at, under the rule of the day", b["tv"], TREND_NOW)
 check("trends: nothing missing after a scan", d["_history"].get("trendsMissing"), None)
 shutil.rmtree(home)
 
@@ -2107,8 +2263,8 @@ run_in(home, ["--backfill", f"--data-dir={dd}", f"--now={NOW}"])
 hist = json.load(open(os.path.join(dd, "history.json")))
 day = hist["days"][k0]
 check("trends: the backfill keeps the day's totals", {kk: day[kk] for kk in ("m", "p", "h", "r", "n")}, kept)
-check("trends: the backfill adds the day's trends", (day.get("tv"), len(day.get("w", []))), (1, 1))
-check("trends: a day whose logs are gone is looked at, no rows", ("w" in hist["days"]["2026-01-01"], hist["days"]["2026-01-01"].get("tv")), (False, 1))
+check("trends: the backfill adds the day's trends", (day.get("tv"), len(day.get("w", []))), (TREND_NOW, 1))
+check("trends: a day whose logs are gone is looked at, no rows", ("w" in hist["days"]["2026-01-01"], hist["days"]["2026-01-01"].get("tv")), (False, TREND_NOW))
 d = run_in(home, [NOW - 600, f"--data-dir={dd}", f"--now={NOW}"])
 check("trends: nothing missing after the backfill", d["_history"].get("trendsMissing"), None)
 shutil.rmtree(home)
@@ -2117,6 +2273,243 @@ shutil.rmtree(home)
 home = home_with({SID + ".jsonl": start_log(day0) + [user(NOW - 600), asst(NOW - 590, "z1", "claude-sonnet-5-5", i=10, w=20000, r=100, o=50)]})
 d = run_in(home, [NOW - 3 * 86400, f"--session-id={SID}", f"--now={NOW}"])
 check("trends: a later day's first reply can be a cache miss", d["_history"]["days"][local_day(NOW - 590)]["w"][0][5], 1)
+shutil.rmtree(home)
+
+# History keeps a day the transcripts no longer hold.  A day the scan reaches
+# is rebuilt from the transcripts on every scan.  When a transcript is
+# deleted, moved or can't be read, the rebuilt day is too small or missing,
+# and history.json is the only record left: the stored day stays as it is.
+# Before 0.11.2 it was replaced anyway, down to nothing.  A day whose
+# transcripts are all there is still rebuilt: a little smaller, the same
+# replies at other prices, or growing (today).  A day kept under another
+# time zone is rebuilt whatever is left, since its hours moved to other days.
+hy, ht = NOW - 86400 - 60, NOW - 60  # a reply a day ago, and one just now: two local days
+ky, kt = local_day(hy), local_day(ht)
+home = home_with({})
+dd = os.path.join(home, "data")
+log_at = lambda name: os.path.join(home, ".claude", "projects", "p", name)
+scan_days = lambda: run_in(home, [NOW - 3 * 86400, f"--data-dir={dd}", f"--now={NOW}"])["_history"]["days"]
+# Sonnet 5.5 input at list: 1 unit per token
+write(home, "big.jsonl", [asst(hy, "hb1", "claude-sonnet-5-5", i=10000)], NOW)
+write(home, "small.jsonl", [asst(hy + 5, "hs1", "claude-sonnet-5-5", i=3000), asst(hy + 6, "hs2", "claude-sonnet-5-5", i=500)], NOW)
+write(home, "today.jsonl", [asst(ht, "ht1", "claude-sonnet-5-5", i=2000)], NOW)
+h1 = scan_days()
+check("history kept: a day as its transcripts have it", (sum(h1[ky]["m"].values()), h1[ky]["n"]), (13500, 3))
+check("history kept: a built day says the UTC offset it was built under", isinstance(h1[ky].get("z"), int), True)
+write(home, "small.jsonl", [asst(hy + 5, "hs1", "claude-sonnet-5-5", i=3000)], NOW + 1)  # rewritten without its last reply: 4% less
+h2 = scan_days()
+check("history kept: a day a little smaller is still rebuilt", (sum(h2[ky]["m"].values()), h2[ky]["n"]), (13000, 2))
+os.remove(log_at("big.jsonl"))  # most of the day's work: what is left is 3,000 of 13,000
+h3 = scan_days()
+check("history kept: transcripts partly gone, the day stays as the file has it", h3.get(ky), h2[ky])
+os.remove(log_at("small.jsonl"))  # nothing of the day is left
+h4 = scan_days()
+check("history kept: transcripts gone, the day stays as the file has it", h4.get(ky), h2[ky])
+check("history kept: the file itself still holds the day", json.load(open(os.path.join(dd, "history.json")))["days"].get(ky), h2[ky])
+write(home, "today.jsonl", [asst(ht + 10, "ht2", "claude-sonnet-5-5", i=1000)], NOW + 2, mode="a")
+h5 = scan_days()
+check("history kept: today is still rebuilt on every scan", (sum(h4[kt]["m"].values()), sum(h5[kt]["m"].values())), (2000, 3000))
+check("history kept: and the kept day is untouched by later scans", h5.get(ky), h2[ky])
+shutil.rmtree(home)
+
+# A day with meter readings is built even when none of its transcripts are
+# left (the readings are kept apart from them).  That fresh day has no work
+# in it, so it must not take the stored day's place either.
+home = home_with({})
+dd = os.path.join(home, "data")
+write(home, "r.jsonl", [asst(hy, "hr1", "claude-sonnet-5-5", i=5000)], NOW)
+run_in(home, [hy - 2 * 86400, f"--data-dir={dd}", f"--reading=five_hour|{iso(hy + 4 * 3600)}|5", f"--now={hy + 100}"])  # a reading that day
+before = json.load(open(os.path.join(dd, "history.json")))["days"][ky]
+os.remove(log_at("r.jsonl"))
+h = scan_days()
+check("history kept: a day with readings but no transcripts left keeps its work", (before["m"], h.get(ky)), ({"sonnet": 5000}, before))
+shutil.rmtree(home)
+
+# The same replies at other prices are not a loss: the day is rebuilt however
+# far its work fell (the price table learned a model's real price).
+home = home_with({})
+dd = os.path.join(home, "data")
+write(home, "p.jsonl", [asst(hy, "hp1", "claude-sonnet-5-5", i=4000), asst(hy + 5, "hp2", "claude-sonnet-5-5", i=6000)], NOW)
+scan_days()
+hist = json.load(open(os.path.join(dd, "history.json")))
+hist["days"][ky]["m"] = {m: u * 3 for m, u in hist["days"][ky]["m"].items()}  # as kept when the table had the model at 3x its price
+with open(os.path.join(dd, "history.json"), "w") as f:
+    json.dump(hist, f)
+h = scan_days()
+check("history kept: the same replies at other prices are rebuilt", (sum(h[ky]["m"].values()), h[ky]["n"]), (10000, 2))
+# A day kept under another UTC offset: the time zone changed, so its hours now
+# belong to other days.  It is rebuilt, or dropped when nothing is left of it:
+# keeping it would count those hours twice.
+hist = json.load(open(os.path.join(dd, "history.json")))
+hist["days"][ky]["z"] += 60
+with open(os.path.join(dd, "history.json"), "w") as f:
+    json.dump(hist, f)
+os.remove(log_at("p.jsonl"))
+h = scan_days()
+check("history kept: a day from another time zone is not kept", ky in h, False)
+shutil.rmtree(home)
+
+# A workflow's agents: their logs sit deeper, in <session>/subagents/workflows/<run>/.
+# They count in the session that ran them, in the session list (--sessions),
+# in the day's trend rows and in the band's own session.  Before 0.11.2 each
+# was a session of its own, so a session that spent nearly all its work in a
+# workflow looked small and never reached Costliest sessions.
+WF = "eeee5555-0000-4000-8000-000000000005"
+tw = NOW - 3600
+home = home_with({WF + ".jsonl": start_log(tw) + [user(tw + 10), asst(tw + 20, "w1", "claude-sonnet-5-5", i=10, r=2000, o=50)]})
+dd = os.path.join(home, "data")
+write_at(home, f"{WF}/subagents/agent-a.jsonl", [asst(tw + 30, "wa", "claude-sonnet-5-5", i=1000, side=True)], NOW)
+write_at(home, f"{WF}/subagents/workflows/wf_1/agent-b.jsonl", [asst(tw + 40, "wb", "claude-sonnet-5-5", i=4000, side=True)], NOW)
+write_at(home, f"{WF}/subagents/workflows/wf_1/agent-c.jsonl", [asst(tw + 50, "wc", "claude-sonnet-5-5", i=5000, side=True)], NOW)
+d = run_in(home, [NOW - 3 * 86400, f"--session-id={WF}", f"--data-dir={dd}", f"--now={NOW}"])
+b = d["_history"]["days"][local_day(tw)]
+check("workflow agents: one trend row, the session's", [r[0] for r in b["w"]], [WF[:8]])
+check("workflow agents: the row holds the whole day's work", b["w"][0][1], sum(b["m"].values()), tol=2)
+check("workflow agents: three subagent logs", b["w"][0][6], 3)
+check("workflow agents: the band counts them in this session", d["_session"]["why"]["subagents"], 3)
+s = run_in(home, ["--sessions", f"--data-dir={dd}"], {"from": local_day(tw), "to": local_day(NOW)})
+check("workflow agents: one session in the list", sorted({r[0] for r in s["sessions"]}), [WF])
+check("workflow agents: its subagent logs", s["why"][WF][3], 3)
+
+# --sessions parts: what the session's work went on.  The parts add up to the
+# session's rows, subagents are whole, and what the session's own replies
+# were sent splits into start-up, conversation and tool results, each as
+# [re-read, new].
+pt = s["parts"][WF]
+work = sum(u for r in s["sessions"] if r[0] == WF for u in r[7].values())
+total = pt["sub"] + pt["out"] + pt["th"] + sum(pt["su"]) + sum(pt["cv"]) + sum(pt["tr"])
+check("parts: every listed session has them", sorted(s["parts"]) == sorted({r[0] for r in s["sessions"]}), True)
+check("parts: they add up to the session's work", total, work, tol=0.5)
+# Sonnet 5.5 at list: 1 unit per input token, 5 per output token, 2 per
+# cache-write token, 0.05 per cache-read token.  The session's own replies:
+# the first (10 in, 890 written, 100 read, 50 out) on a 1,000-token prompt,
+# all start-up; the second (10 in, 2,000 read, 50 out) on a 2,010-token one.
+check("parts: subagents are their replies, whole", pt["sub"], 10000, tol=0.1)
+check("parts: writing", (pt["out"], pt["th"]), (500, 0))
+check("parts: new, over the three kinds", pt["su"][1] + pt["cv"][1] + pt["tr"][1], 1800, tol=0.2)
+check("parts: re-reading is the cache reads", pt["su"][0] + pt["cv"][0] + pt["tr"][0], sum(r[8] for r in s["sessions"] if r[0] == WF), tol=0.2)
+# The start-up is the front of the prompt: all of the first reply (its 100
+# read and 900 new tokens), and the first 1,000 of the second reply's 2,000
+# read tokens.  The second reply's 10 new tokens are past it: conversation.
+check("parts: the start-up re-read: the front of each cache read", pt["su"][0], 100 * 0.05 + 1000 * 0.05, tol=0.1)
+check("parts: the start-up new: only where the cache read fell short", pt["su"][1], 1790, tol=0.1)
+check("parts: no tool results, so the rest is conversation", (pt["tr"], pt["cv"]), ([0.0, 0.0], [50.0, 10.0]))
+check("parts: optional start-up parts as shares", len(pt.get("sup", [])) == 3 and all(0 <= v <= 1 for v in pt["sup"]), True)
+shutil.rmtree(home)
+
+# The backfill rebuilds a day's trend rows kept under an older trend rule
+# (here: three workflow agents as three sessions), and marks it looked at.
+home = home_with({})
+dd = os.path.join(home, "data")
+os.makedirs(dd)
+write(home, WF + ".jsonl", start_log(day0) + [user(day0 + 10), asst(day0 + 20, "v1", "claude-sonnet-5-5", i=10, r=2000, o=50)], day0 + 60)
+write_at(home, f"{WF}/subagents/workflows/wf_1/agent-b.jsonl", [asst(day0 + 40, "vb", "claude-sonnet-5-5", i=4000, side=True)], day0 + 60)
+run_in(home, ["--backfill", f"--data-dir={dd}", f"--now={NOW}"])
+hist = json.load(open(os.path.join(dd, "history.json")))
+day = hist["days"][local_day(day0)]
+day["tv"], day["w"] = 1, [["eeee5555", 1, 1, 0, 0, 0, 0, 0, 0], ["agent-b", 1, 0, 0, 0, 0, 0, 0, 0]]  # as an older Mana Pool kept it
+with open(os.path.join(dd, "history.json"), "w") as f:
+    json.dump(hist, f)
+d = run_in(home, [NOW - 600, f"--data-dir={dd}", f"--now={NOW}"])
+check("trend rule: a day kept under an older rule is reported", d["_history"].get("trendsMissing"), True)
+run_in(home, ["--backfill", f"--data-dir={dd}", f"--now={NOW}"])
+day = json.load(open(os.path.join(dd, "history.json")))["days"][local_day(day0)]
+check("trend rule: the backfill rebuilds its rows", ([r[0] for r in day["w"]], day["tv"]), ([WF[:8]], TREND_NOW))
+shutil.rmtree(home)
+
+# --sessions agents: a session's subagents, one row per subagent log with work
+# in the span.  The label is the log's file name, a workflow's agents are
+# marked, a workflow's journal is not an agent, side replies in the session's
+# own log get a row of their own, and the rows add up to parts' "sub".  The
+# scanner lists them as they first replied; the pane sorts them by work.
+AG, QUIET = "ffff6666-0000-4000-8000-000000000006", "abab7777-0000-4000-8000-000000000007"
+ta = NOW - 3600
+home = home_with({AG + ".jsonl": start_log(ta) + [user(ta + 10), asst(ta + 20, "g1", "claude-sonnet-5-5", i=10, r=2000, o=50),
+                                                  asst(ta + 25, "g2", "claude-sonnet-5-5", i=400, side=True)],
+                  QUIET + ".jsonl": start_log(ta + 5)})
+write_at(home, f"{AG}/subagents/agent-a.jsonl", [asst(ta + 30, "ga", "claude-sonnet-5-5", i=1000, side=True)], NOW)
+write_at(home, f"{AG}/subagents/agent-b.jsonl", [asst(ta + 40, "gb1", "claude-sonnet-5-5", i=3000, side=True),
+                                                 asst(ta + 45, "gb2", "claude-haiku-5-5", i=2000, side=True)], NOW)
+write_at(home, f"{AG}/subagents/workflows/wf_1/agent-c.jsonl", [asst(ta + 50, "gc", "claude-sonnet-5-5", i=5000, side=True)], NOW)
+write_at(home, f"{AG}/subagents/workflows/wf_1/journal.jsonl", [{"type": "launched", "timestamp": iso(ta + 49)}], NOW)
+span = {"from": local_day(ta), "to": local_day(NOW)}
+s = run_in(home, ["--sessions"], span)
+rows = s["agents"][AG]
+check("agents: a row per subagent log, as they first replied, the own log's last",
+      [r[0] for r in rows], ["agent-a", "agent-b", "agent-c", "In the session's own log"])
+check("agents: a workflow's agents are marked", [r[6] for r in rows], ["agent", "agent", "workflow", "own"])
+check("agents: a workflow's journal is not an agent", any("journal" in r[0] for r in rows), False)
+# Sonnet 5.5 input is 1 unit a token, Haiku 5.5 input 0.05: agent-b did 3,000 + 100
+check("agents: work, replies, first and last reply, biggest model", rows[1][1:6], [3100.0, 2, round(ta + 40), round(ta + 45), "sonnet"])
+check("agents: not sorted by work here (the pane does that)", [r[1] for r in rows], [1000.0, 3100.0, 5000.0, 400.0])
+check("agents: the rows add up to the session's subagent work", sum(r[1] for r in rows), s["parts"][AG]["sub"], tol=0.5)
+check("agents: a session without subagents has none", QUIET in s["agents"], False)
+# The project folder reached a second time through a link: still one row per
+# log, each reply once.  (Skipped where links can't be made: Windows without
+# the right to.)
+try:
+    os.symlink(os.path.join(home, ".claude", "projects", "p"), os.path.join(home, ".claude", "projects", "p-link"))
+    linked = True
+except (OSError, NotImplementedError, AttributeError):
+    linked = False
+if linked:
+    s2 = run_in(home, ["--sessions"], span)
+    check("agents: a log reached twice through a link is one row", s2["agents"][AG], rows)
+shutil.rmtree(home)
+
+# --sessions agents: the task description from the file beside each log
+# (agent-<id>.meta.json), as the row's 8th field.  The file is untrusted, so
+# bad ones give "", and the text is cleaned: control and format characters
+# (bidi overrides, zero-width) dropped, whitespace collapsed, cut to 80.
+MD = "99999999-0000-4000-8000-000000000009"
+tm = NOW - 3600
+home = home_with({MD + ".jsonl": start_log(tm) + [user(tm + 10), asst(tm + 20, "m1", "claude-sonnet-5-5", i=10, side=True)]})
+def meta_at(name, text):
+    pth = os.path.join(home, ".claude", "projects", "p", *name.split("/"))
+    os.makedirs(os.path.dirname(pth), exist_ok=True)
+    with open(pth, "wb") as f:
+        f.write(text if isinstance(text, bytes) else text.encode("utf-8"))
+logs_ = ["ok", "none", "badjson", "list", "number", "big", "dirty", "long", "empty"]
+for i_, n_ in enumerate(logs_):
+    write_at(home, f"{MD}/subagents/agent-{n_}.jsonl", [asst(tm + 30 + i_, f"m-{n_}", "claude-sonnet-5-5", i=1000, side=True)], NOW)
+write_at(home, f"{MD}/subagents/workflows/wf_1/agent-wf.jsonl", [asst(tm + 60, "m-wf", "claude-sonnet-5-5", i=1000, side=True)], NOW)
+write_at(home, f"{MD}/subagents/workflows/wf_1/journal.jsonl", [{"type": "launched", "timestamp": iso(tm + 49)}], NOW)
+meta_at(f"{MD}/subagents/agent-ok.meta.json", json.dumps({"description": "Check the sample list", "agentType": "other", "x": "ignored"}))
+meta_at(f"{MD}/subagents/agent-badjson.meta.json", "{not json")
+meta_at(f"{MD}/subagents/agent-list.meta.json", json.dumps(["Check the sample list"]))
+meta_at(f"{MD}/subagents/agent-number.meta.json", json.dumps({"description": 42}))
+meta_at(f"{MD}/subagents/agent-big.meta.json", json.dumps({"description": "Small text", "pad": "x" * 70000}))
+meta_at(f"{MD}/subagents/agent-dirty.meta.json", json.dumps({"description": "  Sort\u202e the\u200b  files\n\n\tby\x07 name \u2066 "}))
+meta_at(f"{MD}/subagents/agent-long.meta.json", json.dumps({"description": ("word " * 40).strip()}))
+meta_at(f"{MD}/subagents/agent-empty.meta.json", json.dumps({"description": " \u200b\n "}))
+meta_at(f"{MD}/subagents/workflows/wf_1/agent-wf.meta.json", json.dumps({"description": "Run the sample step"}))
+meta_at(f"{MD}/subagents/workflows/wf_1/journal.meta.json", json.dumps({"description": "Not an agent"}))
+# The same file name under another session: each row gets the description
+# beside its own log, never the other session's.
+MD2 = "99999999-0000-4000-8000-00000000000a"
+write_at(home, f"{MD2}.jsonl", start_log(tm) + [user(tm + 11), asst(tm + 21, "n1", "claude-sonnet-5-5", i=10)], NOW)
+write_at(home, f"{MD2}/subagents/agent-ok.jsonl", [asst(tm + 31, "n-ok", "claude-sonnet-5-5", i=1000, side=True)], NOW)
+meta_at(f"{MD2}/subagents/agent-ok.meta.json", json.dumps({"description": "Sort the other list"}))
+s = run_in(home, ["--sessions"], {"from": local_day(tm), "to": local_day(NOW)})
+rows = s["agents"][MD]
+by_ = {r[0]: r for r in rows}
+check("meta: two sessions with the same file name each get their own description",
+      [by_["agent-ok"][7]] + [r[7] for r in s["agents"].get(MD2, []) if r[0] == "agent-ok"], ["Check the sample list", "Sort the other list"])
+check("meta: every row has 8 fields, the last a string", [len(r) == 8 and isinstance(r[7], str) for r in rows], [True] * len(rows))
+check("meta: the description is the 8th field, the label stays the file name", [by_["agent-ok"][0], by_["agent-ok"][7]], ["agent-ok", "Check the sample list"])
+check("meta: no meta file gives an empty string", by_["agent-none"][7], "")
+check("meta: bad JSON gives an empty string", by_["agent-badjson"][7], "")
+check("meta: a non-object gives an empty string", by_["agent-list"][7], "")
+check("meta: a non-string description gives an empty string", by_["agent-number"][7], "")
+check("meta: a file over 64 KB gives an empty string", by_["agent-big"][7], "")
+check("meta: control and bidi characters are dropped, whitespace collapsed", by_["agent-dirty"][7], "Sort the files by name")
+check("meta: cut to 80 characters", len(by_["agent-long"][7]), 80)
+check("meta: text that is only whitespace and format characters is empty", by_["agent-empty"][7], "")
+check("meta: a workflow agent's file is read", by_["agent-wf"][7], "Run the sample step")
+check("meta: a workflow's journal is still not a row", any("journal" in r[0] for r in rows), False)
+check("meta: the session's own log row has none", [r[7] for r in rows if r[6] in ("own", "other")], [""] * sum(1 for r in rows if r[6] in ("own", "other")))
+check("meta: rows still add up to the session's subagent work", sum(r[1] for r in rows), s["parts"][MD]["sub"], tol=0.5)
+check("meta: the row names do not change (file names, one row per log)", sorted(r[0] for r in rows if r[6] != "own"), sorted(f"agent-{n}" for n in logs_ + ["wf"]))
 shutil.rmtree(home)
 
 print("\nFAILURES:", fails)

@@ -64,6 +64,28 @@ export type Why = {
 // share of the context past the start-up, 0 to 1, thinking's share of the
 // session's work, 0 to 1 (absent in a list saved before it was added)].
 export type SessWhy = [number, number, number, number, number, number?]
+// What a session's work in the span went on (scan.py --sessions "parts"), in
+// list units; the parts add up to the session's work.  sub: its subagents'
+// replies, whole.  out: writing (output that was not thinking).  th:
+// thinking.  su, cv, tr: what its own replies were sent, by what was in the
+// prompt (start-up, conversation, tool results), each as [re-read from the
+// cache, new].  sup: the start-up's optional parts as shares of it, 0 to 1:
+// [MCP servers, skill list, CLAUDE.md files and memory] (absent when the log
+// has no shape record).  Token counts are exact; the split of a prompt by
+// its content is an estimate (0.11.2).
+// One of a session's subagents in the span (scan.py --sessions "agents"): a
+// row per subagent log with work.  [label (the log's file name, agent-<id>,
+// never anything from inside it), list units, replies, first and last reply
+// (epoch seconds), the model that did most of its work (as shown), kind,
+// description (the short task text from the file beside the log, cleaned and
+// at most 80 characters, "" when there is none; shown in the pane only and
+// never saved)].
+// kind: 'agent'; 'workflow' (a log under subagents/workflows/); 'own' (side
+// replies in the session's own log) or 'other' (a file under subagents/ that
+// is not an agent's), which have no log of their own.  A session's rows add
+// up to its parts' sub (0.11.2).
+export type SessAgent = [string, number, number, number, number, string, string, string?]
+export type SessParts = { sub: number; out: number; th: number; su: [number, number]; cv: [number, number]; tr: [number, number]; sup?: [number, number, number] }
 // One finished window, kept forever (the limit audit).
 export type LedgerRow = {
   kind: string; resetsAt: string; start: number; end: number; pct: number; seen: number
@@ -123,13 +145,15 @@ export type History = { full: boolean; days: Record<string, HistDay>; from?: str
 // and last reply (epoch seconds), replies, your own messages, list units per
 // model, and the part of them spent re-reading.
 export type SessRow = [string, string, string, number, number, number, number, Record<string, number>, number]
-// The rows read for a span of days (from..to), and when.  loading: a read is
-// on its way; error: what went wrong.
-export type Sess = { from: string; to: string; at: number; rows: SessRow[]; why?: Record<string, SessWhy>; loading?: boolean; error?: string }
+// The rows read for a span of days (from..to), and when.  voice: the
+// sessions a voice call ran beside.  loading: a read is on its way; error:
+// what went wrong.
+export type Sess = { from: string; to: string; at: number; rows: SessRow[]; why?: Record<string, SessWhy>; parts?: Record<string, SessParts>; agents?: Record<string, SessAgent[]>; voice?: string[]; loading?: boolean; error?: string }
 // The drill-down open in the History pane: a day and a project ('' = all).
 // saved: where the last export went.
 // month: 'YYYY-MM' picked in the list's Month menu (90D), '' or absent for all.
-export type Drill = { day: string; project: string; month?: string; saved?: string }
+// open: the session whose subagents are listed under it ('' or absent: none).
+export type Drill = { day: string; project: string; month?: string; saved?: string; open?: string }
 // Limit by time (scan.py by_time): work per 1% of 5H by local weekday (Monday
 // first) and `block`-hour slot, from kept meter ticks, model-adjusted.  A cell:
 // pooled work per 1%, ticks, % moved, and the half-width of its 90% range.
@@ -231,6 +255,8 @@ declare module 'claude-code' {
       hview: Shaped<'limits' | 'activity' | 'cost'>
       // The start-up part picked in Cost's parts table (null: none).
       pick: Shaped<string | null>
+      // Costliest sessions: the session whose subagents are listed under its row ('' for none).
+      costOpen: Shaped<string>
     }
   }
 }

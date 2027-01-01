@@ -3,7 +3,7 @@
 // the pane asks (they are never kept); this file filters, merges and sorts
 // them, and builds the CSV the Export button writes.
 
-import type { SessRow, SessWhy } from '../types'
+import type { SessAgent, SessParts, SessRow, SessWhy } from '../types'
 import { WHY_HIGH, WHY_MIN, cap, causeLabel, causesOf, dollarTxt, dur, fmt, median, pctTxt, quant } from './numbers.js'
 
 // Most rows the list draws.  The rest are counted under it and are all in
@@ -118,6 +118,91 @@ export const drillWhy = (all: DrillLine[], why: Record<string, SessWhy>): Map<st
   return out
 }
 
+// What a session's work went on, as shares of its work in the range (0 to
+// 1).  The first six add up to 1: subagents, writing, thinking, and what the
+// session's own replies were sent (start-up, conversation, tool results).
+// reread: the part of the sent three that came from the cache (it overlaps
+// them, so it is not one of the six).  mcp, skills, claudeMd: the start-up's
+// optional parts, as shares of the session's work (null: the log does not
+// say).  null for a session with no parts or no work.
+export type PartShares = {
+  subagents: number; writing: number; thinking: number; startup: number; conversation: number; tools: number
+  reread: number; mcp: number | null; skills: number | null; claudeMd: number | null
+}
+// A session's work in the range, as its parts add up to it (list units).
+// partShares divides by it, and the Cost view takes each subagent's share of
+// it, so the list under a session and the session's bar say the same.
+export const partsWork = (p: SessParts | undefined) =>
+  (p ? p.sub + p.out + p.th + p.su[0] + p.su[1] + p.cv[0] + p.cv[1] + p.tr[0] + p.tr[1] : 0)
+export const partShares = (p: SessParts | undefined): PartShares | null => {
+  if (!p) return null
+  const su = p.su[0] + p.su[1], cv = p.cv[0] + p.cv[1], tr = p.tr[0] + p.tr[1]
+  const tot = partsWork(p)
+  if (!(tot > 0)) return null
+  const of = (i: 0 | 1 | 2) => (p.sup ? (su / tot) * p.sup[i] : null)
+  return {
+    subagents: p.sub / tot, writing: p.out / tot, thinking: p.th / tot, startup: su / tot, conversation: cv / tot, tools: tr / tot,
+    reread: (p.su[0] + p.cv[0] + p.tr[0]) / tot, mcp: of(0), skills: of(1), claudeMd: of(2),
+  }
+}
+
+// A session's subagents, as the list draws them under the session when it
+// is opened (scan.py --sessions "agents"): biggest first, the AGENT_ROWS
+// biggest, the rest counted under them with their total.  Each row is
+// weighed as the session's own row is, by the weight of the model that did
+// most of its work, so a row and its session compare.  share: of the
+// session's work over the whole range (`sessUnits`): the rows cover the
+// range, also when the list shows one day of a longer session.  null for a
+// session with no subagent rows.
+export const AGENT_ROWS = 10
+export type AgentLine = { label: string; kind: string; start: number; end: number; replies: number; model: string; units: number; share: number }
+export type AgentList = {
+  lines: AgentLine[]   // the biggest, at most AGENT_ROWS
+  count: number        // subagent logs (the rows of kind agent or workflow)
+  units: number        // every row's work
+  share: number        // of the session's work, 0 to 1
+  more: number         // rows past the ones drawn
+  moreUnits: number    // their work
+  moreShare: number
+}
+// A row's name in the list: the short task description the subagent was
+// given, or the log's file name (so it can be found on disk) when there is
+// none or Hide Names is on; a workflow's agent says so in front (the end of
+// a long name is cut).
+const agentName = (label: string, kind: string, desc: string, hide: boolean) => {
+  if (kind === 'own') return 'Session log'
+  if (kind === 'other') return 'Other logs'
+  const name = desc && !hide ? desc : label
+  return kind === 'workflow' ? `Workflow · ${name}` : name
+}
+export const agentList = (rows: SessAgent[] | undefined, weight: (model: string) => number, sessUnits: number, hide = false): AgentList | null => {
+  if (!rows?.length) return null
+  const of = (u: number) => (sessUnits > 0 ? Math.min(1, u / sessUnits) : 0)
+  const all: AgentLine[] = rows.map(([label, lu, replies, start, end, model, kind, desc = '']) => {
+    const units = lu * weight(model)
+    return { label: agentName(label, kind, desc, hide), kind, start, end, replies, model, units, share: of(units) }
+  })
+  all.sort((a, b) => b.units - a.units || a.start - b.start)
+  const rest = all.slice(AGENT_ROWS)
+  const units = all.reduce((a, l) => a + l.units, 0), moreUnits = rest.reduce((a, l) => a + l.units, 0)
+  return {
+    lines: all.slice(0, AGENT_ROWS), count: rows.filter(r => r[6] === 'agent' || r[6] === 'workflow').length,
+    units, share: of(units), more: rest.length, moreUnits, moreShare: of(moreUnits),
+  }
+}
+// A share of the session as the list writes it: whole percents, "<1%" under one.
+export const shareTxt = (x: number) => (x > 0 && x < 0.01 ? '<1%' : `${Math.round(x * 100)}%`)
+// The line a session with subagents gets under it, which opens the list:
+// "21 subagents · 75% of session".  With only side replies in its own log
+// there is no log to count.
+export const agentsTxt = (a: AgentList) =>
+  `${a.count > 0 ? `${a.count} ${a.count === 1 ? 'subagent' : 'subagents'}` : 'Subagents'} · ${shareTxt(a.share)} of session`
+
+// The line under a session a voice call ran beside (scan.py --sessions
+// "voice"), in the drill-down and in Costliest sessions.  Only the session's
+// own work is in its numbers: the call's spoken replies are not logged.
+export const VOICE_TAG = 'Voice call'
+
 // A share of 7D as the pane writes it ("~3.2%"), dollars in API-key mode
 // (`usd` per unit, "~$1.40"), or work units when there is no 7D reading to
 // measure against.
@@ -131,7 +216,7 @@ export const startTxt = (sec: number, oneDay: boolean) => {
   return oneDay ? time : `${d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })} ${time}`
 }
 // From the first reply to the last.  A session of one reply is "<1m".
-export const lengthTxt = (l: DrillLine) => (l.end - l.start < 60 ? '<1m' : dur((l.end - l.start) * 1000))
+export const lengthTxt = (l: { start: number; end: number }) => (l.end - l.start < 60 ? '<1m' : dur((l.end - l.start) * 1000))
 
 // The export: every session in the slice, never capped.  Project names
 // follow the pane (hidden there, hidden here).  Times are local.
@@ -140,16 +225,30 @@ const stamp = (sec: number) => {
   const d = new Date(sec * 1000), p = (n: number) => String(n).padStart(2, '0')
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`
 }
-export const drillCsv = (list: DrillList, scale: DrillScale, why: Map<string, DrillWhy> = new Map()) => ({
+// Nine columns say what each session's work went on, in percent of its
+// work over the whole range on screen (also when the list shows one day of a
+// longer session).  The first six of them add up to 100.  voice_call (last):
+// 1 when a voice call ran beside the session (`voice`, scan.py --sessions).
+// New columns go at the end, so a spreadsheet built on an older export still
+// lines up.
+const pct1 = (x: number | null | undefined) => (x == null ? '' : +(x * 100).toFixed(1))
+export const drillCsv = (list: DrillList, scale: DrillScale, why: Map<string, DrillWhy> = new Map(), parts: Record<string, SessParts> = {}, voice: Set<string> = new Set()) => ({
   header: ['session', 'project', 'start', 'end', 'minutes', 'turns', 'calls', 'pct_of_7d', 'work_units', 'rereading_pct',
-    'top_model', ...MODELS.map(m => `${m}_units`), 'per_turn_x_usual', 'main_cause'],
-  rows: list.lines.map(l => [
-    l.sid, scale.name(l.project), stamp(l.start), stamp(l.end), Math.round((l.end - l.start) / 60), l.turns, l.calls,
-    scale.per7 > 0 ? +(l.units / scale.per7).toFixed(3) : '', Math.round(l.units),
-    l.units > 0 ? Math.round((l.reread / l.units) * 100) : 0, cap(l.top),
-    ...MODELS.map(m => Math.round(l.models[m] ?? 0)),
-    why.get(l.sid)?.ratio != null ? +why.get(l.sid)!.ratio!.toFixed(2) : '', why.get(l.sid)?.cause ?? '',
-  ]),
+    'top_model', ...MODELS.map(m => `${m}_units`), 'per_turn_x_usual', 'main_cause',
+    'subagents_pct', 'writing_pct', 'thinking_pct', 'startup_pct', 'conversation_pct', 'tool_results_pct',
+    'startup_mcp_pct', 'startup_skills_pct', 'startup_claude_md_pct', 'voice_call'],
+  rows: list.lines.map(l => {
+    const ps = partShares(parts[l.sid])
+    return [
+      l.sid, scale.name(l.project), stamp(l.start), stamp(l.end), Math.round((l.end - l.start) / 60), l.turns, l.calls,
+      scale.per7 > 0 ? +(l.units / scale.per7).toFixed(3) : '', Math.round(l.units),
+      l.units > 0 ? Math.round((l.reread / l.units) * 100) : 0, cap(l.top),
+      ...MODELS.map(m => Math.round(l.models[m] ?? 0)),
+      why.get(l.sid)?.ratio != null ? +why.get(l.sid)!.ratio!.toFixed(2) : '', why.get(l.sid)?.cause ?? '',
+      pct1(ps?.subagents), pct1(ps?.writing), pct1(ps?.thinking), pct1(ps?.startup), pct1(ps?.conversation), pct1(ps?.tools),
+      pct1(ps?.mcp), pct1(ps?.skills), pct1(ps?.claudeMd), voice.has(l.sid) ? 1 : 0,
+    ]
+  }),
 })
 
 // The export's file name: the moment it was written, never a project name.

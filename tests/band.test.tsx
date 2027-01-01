@@ -6,8 +6,8 @@ import { expect, test } from 'claude-code/testing'
 import type { Mounted } from 'claude-code/testing'
 import { lookFromScene, lookOf, mixV, paint, setLook, swatchSvg } from '../hooks/look.js'
 import { advisorText, dur, historyReply, sinceReset } from '../hooks/numbers.js'
-import { DRILL_ROWS, drillCsv, drillList, drillWhy } from '../hooks/drill.js'
-import { dayHours, historyView, keyOfDay } from '../hooks/history.js'
+import { AGENT_ROWS, DRILL_ROWS, agentList, agentsTxt, drillCsv, drillList, drillWhy, partShares, shareTxt } from '../hooks/drill.js'
+import { costlyBars, dayHours, historyView, keyOfDay } from '../hooks/history.js'
 import { rowsFor } from '../hooks/typeahead.js'
 import { applyUse, bandRow, creditsCommand, dueReminders, loadExtras, parseWhen, resetsCommand, seenUse, useOne } from '../hooks/extras.js'
 import { dataStatus } from '../hooks/manual.js'
@@ -1584,6 +1584,185 @@ test('Drill-down rows add up to the Daily bar, and the export follows Hide Names
   expect(csv.header[0]).toBe('session')
 })
 
+// What a session's work went on (scan.py --sessions "parts"): six shares
+// that add up to 1, re-reading beside them, and the start-up's optional
+// parts as shares of the session's work.  In the export they are the nine
+// columns before voice_call, in percent, blank for a session the scan gave
+// no parts for.
+test('A session\'s parts become shares, and the last columns of the export', () => {
+  const parts = { sub: 500, out: 100, th: 50, su: [40, 160], cv: [30, 20], tr: [60, 40], sup: [0.5, 0.1, 0.05] } as any
+  const ps = partShares(parts)!
+  expect(Math.abs(ps.subagents + ps.writing + ps.thinking + ps.startup + ps.conversation + ps.tools - 1)).toBeLessThan(1e-9)
+  expect(Math.abs(ps.subagents - 0.5)).toBeLessThan(1e-9)       // 500 of 1,000
+  expect(Math.abs(ps.startup - 0.2)).toBeLessThan(1e-9)         // 40 + 160
+  expect(Math.abs(ps.reread - 0.13)).toBeLessThan(1e-9)         // 40 + 30 + 60 from the cache
+  expect(Math.abs(ps.mcp! - 0.1)).toBeLessThan(1e-9)             // half of the start-up's 20%
+  expect(partShares({ ...parts, sup: undefined })!.mcp).toBe(null)
+  expect(partShares(undefined)).toBe(null)
+  expect(partShares({ sub: 0, out: 0, th: 0, su: [0, 0], cv: [0, 0], tr: [0, 0] })).toBe(null)
+
+  const v: any = drillView()
+  const hv = historyView(v, [], 7, null, NOW, 424, true)
+  const scale = { keys: Object.keys(hv.dayWork), per7: hv.per7, weight: (m: string) => hv.weights[m] ?? 1, dayWork: hv.dayWork, name: (p: string) => hv.alias[p] ?? p }
+  const all = drillList(drillRows() as any, scale, '', '')
+  const first = all.lines[0]!.sid
+  const csv = drillCsv(all, scale, new Map(), { [first]: parts })
+  expect(csv.header.slice(-10, -1)).toEqual(['subagents_pct', 'writing_pct', 'thinking_pct', 'startup_pct', 'conversation_pct', 'tool_results_pct', 'startup_mcp_pct', 'startup_skills_pct', 'startup_claude_md_pct'])
+  expect(csv.rows.every(r => r.length === csv.header.length)).toBe(true)
+  expect(csv.rows[0]!.slice(-10, -1)).toEqual([50, 10, 5, 20, 5, 10, 10, 2, 1])
+  expect(csv.rows[1]!.slice(-10, -1)).toEqual(['', '', '', '', '', '', '', '', ''])
+  // the columns an older export had stay where they were
+  expect(csv.header.indexOf('main_cause')).toBe(drillCsv(all, scale).header.indexOf('main_cause'))
+})
+
+// A voice call beside a session (scan.py --sessions "voice"): "Voice call"
+// under its row, nowhere else, and 1 in the export's last column.
+test('Drill-down: a session a voice call ran beside is tagged, in the list and the export', async ($, on) => {
+  const ui = await openHistory($, on, drillView(), 7, [], { drill: ['drill-1', { day: TODAY, project: '' }], sess: ['sess-1', { ...sessOf(drillRows()), voice: ['s-fab'] }] })
+  const w = await words(ui)
+  expect(w.split('Voice call').length - 1).toBe(1)
+  // under s-fab's row (Fable), after s-big's (the biggest, listed first)
+  expect(w.indexOf('Voice call')).toBeGreaterThan(w.indexOf('Fable'))
+  await ui.unmount()
+
+  const hv = historyView(drillView() as any, [], 7, null, NOW, 424, true)
+  const scale = { keys: Object.keys(hv.dayWork), per7: hv.per7, weight: (m: string) => hv.weights[m] ?? 1, dayWork: hv.dayWork, name: (p: string) => hv.alias[p] ?? p }
+  const all = drillList(drillRows() as any, scale, '', '')
+  const csv = drillCsv(all, scale, new Map(), {}, new Set(['s-fab']))
+  expect(csv.header.at(-1)).toBe('voice_call')
+  expect(Object.fromEntries(csv.rows.map(r => [r[0], r.at(-1)]))).toEqual({ 's-big': 0, 's-fab': 1, 's-small': 0 })
+  // without the list (an older read): every session 0
+  expect(drillCsv(all, scale).rows.every(r => r.at(-1) === 0)).toBe(true)
+})
+
+// A session's subagents (scan.py --sessions "agents") as the list draws them
+// under the session: biggest first by weighted work, the ten biggest, the
+// rest counted with their total, and each one's share of the session.
+test('A session\'s subagents: biggest first, ten rows, the rest counted', () => {
+  const weight = (m: string) => (m === 'fable' ? 2 : 1)
+  // twelve logs of 100..1,200 list units; the 600 one ran on Fable (2x), and one row is the session's own log
+  const rows: any[] = Array.from({ length: 12 }, (_, i) => [`agent-${i}`, (i + 1) * 100, i + 1, 1000 + i, 2000 + i, i === 5 ? 'fable' : 'opus', i === 0 ? 'workflow' : 'agent'])
+  rows.push(['In the session\'s own log', 50, 1, 900, 900, 'opus', 'own'])
+  const a = agentList(rows, weight, 20000)!
+  expect(a.lines.length).toBe(AGENT_ROWS)
+  expect(a.lines.map(l => l.units).slice(0, 3)).toEqual([1200, 1200, 1100])   // 600 on Fable counts 1,200
+  expect(a.lines[0]!.label).toBe('agent-5')                                   // the tie goes to the one that started first
+  expect(a.count).toBe(12)                                                     // logs: the own-log row is not one
+  expect(a.more).toBe(3)
+  expect(a.moreUnits).toBe(100 + 200 + 50)
+  expect(Math.abs(a.units - (7800 + 600 + 50))).toBeLessThan(1e-9)
+  expect(Math.abs(a.share - 8450 / 20000)).toBeLessThan(1e-9)
+  expect(Math.abs(a.lines[0]!.share - 0.06)).toBeLessThan(1e-9)
+  expect(agentsTxt(a)).toBe('12 subagents · 42% of session')
+  // names: a workflow's agent says so in front; the own log's row has its own
+  const small = agentList([rows[0], rows[12]], weight, 150)!
+  expect(small.lines.map(l => l.label)).toEqual(['Workflow · agent-0', 'Session log'])
+  expect(agentsTxt(small)).toBe('1 subagent · 100% of session')
+  expect(agentsTxt(agentList([rows[12]], weight, 5000)!)).toBe('Subagents · 1% of session')
+  expect([shareTxt(0.004), shareTxt(0), shareTxt(0.256)]).toEqual(['<1%', '0%', '26%'])
+  // a share never reads past the whole session, and no rows means no list
+  expect(agentList([rows[11]], weight, 600)!.share).toBe(1)
+  expect(agentList([], weight, 100)).toBe(null)
+  expect(agentList(undefined, weight, 100)).toBe(null)
+})
+
+// A row is named by the task description beside its log; with none, or with
+// Hide Names on, by the file name.  A workflow's agent keeps its prefix.
+test('A session\'s subagents: named by task description, the file name when none or hidden', () => {
+  const weight = () => 1
+  const rows: any[] = [
+    ['agent-one', 300, 1, 10, 20, 'opus', 'agent', 'Check the sample list'],
+    ['agent-two', 200, 1, 11, 21, 'opus', 'agent', ''],
+    ['agent-thr', 100, 1, 12, 22, 'opus', 'workflow', 'Run the sample step'],
+    ['agent-fou', 50, 1, 13, 23, 'opus', 'workflow'],
+    ['In the session\'s own log', 40, 1, 14, 24, 'opus', 'own', 'Not shown'],
+    ['Other logs', 30, 1, 15, 25, 'opus', 'other', 'Not shown'],
+  ]
+  expect(agentList(rows, weight, 1000)!.lines.map(l => l.label)).toEqual([
+    'Check the sample list', 'agent-two', 'Workflow · Run the sample step', 'Workflow · agent-fou', 'Session log', 'Other logs'])
+  expect(agentList(rows, weight, 1000, true)!.lines.map(l => l.label)).toEqual([
+    'agent-one', 'agent-two', 'Workflow · agent-thr', 'Workflow · agent-fou', 'Session log', 'Other logs'])
+  // a row from an older scan, with no 8th field, still has its file name
+  expect(agentList([rows[0].slice(0, 7)], weight, 1000)!.lines[0]!.label).toBe('agent-one')
+})
+
+// In the list, a session that ran subagents has a line under it that opens
+// them: a click lists them under the session, biggest first, a second click
+// closes them.  A session without subagents has no such line.
+test('Drill-down: a click on a session\'s subagents line lists them under it', async ($, on) => {
+  const sess = { ...sessOf(drillRows()), agents: { 's-big': [
+    ['agent-aaa', 4000, 3, t0 + 10, t0 + 70, 'opus', 'agent'],
+    ['agent-bbb', 8000, 5, t0 + 20, t0 + 400, 'opus', 'workflow'],
+  ] } }
+  const keep: Record<string, [string, unknown]> = { hist: ['hist-1', drillView()], range: ['range-1', 7], drill: ['drill-1', { day: TODAY, project: '' }], sess: ['sess-1', sess] }
+  // A seeded value stands in only until the mod writes that key, so the click's write is read back.
+  on('state.get', async (_: unknown, e: any, next: any) => {
+    const r: any = await next(e)
+    const k = keep[e.key]
+    const ver = r?.value?.version ?? r?.version ?? 0
+    return k && !ver ? { value: { value: { shape: k[0], value: k[1] }, version: 0 } } : r
+  })
+  on('store.get', () => ({ value: [] }))
+  const ui: any = await $.ui.mount({ plugin: 'manapool', component: 'Pane', requestId: 'manapool-history', surface: 'desktop',
+    props: { title: 'Mana Pool History', isFocused: false, bodyColumns: 60, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} } } as any)
+  const labels = async () => ((await ui.findAll({ type: 'Button' })) as any[]).map(b => String(b.props?.label ?? b.label ?? ''))
+  // closed: one line under s-big (12,000 of its 20,000 units), none under the others
+  expect((await labels()).filter(l => l.includes('of session'))).toEqual(['▸ 2 subagents · 60% of session'])
+  expect(await words(ui)).not.toContain('agent-aaa')
+  await ui.press({ key: 'agents-s-big' })
+  expect(await labels()).toContain('▾ 2 subagents · 60% of session')
+  const w = await words(ui)
+  expect(w).toContain('Subagent')
+  expect(w).toContain('Workflow · agent-bbb')
+  expect(w.indexOf('Workflow · agent-bbb')).toBeLessThan(w.indexOf('agent-aaa'))  // biggest first
+  expect(w).toContain('40%')
+  expect(w).toContain('20%')
+  expect(w).toContain('~0.8%')  // 8,000 units, as the session's own 20,000 reads ~2.0%
+  await ui.press({ key: 'agents-s-big' })
+  expect(await words(ui)).not.toContain('agent-aaa')
+  expect(await labels()).toContain('▸ 2 subagents · 60% of session')
+  await ui.unmount()
+})
+
+// The Sessions list names a subagent by its task description and keeps its
+// Start column; Hide Names shows the file names instead, the description
+// nowhere (not in a word, an image, or a button).
+const DESC_A = 'Check the sample list', DESC_B = 'Run the sample step'
+for (const hidden of [false, true]) {
+  test(`Drill-down: subagents are named by description${hidden ? ', file names with Hide Names on' : ''}`, async ($, on) => {
+    const sess = { ...sessOf(drillRows()), agents: { 's-big': [
+      ['agent-aaa', 4000, 3, t0 + 10, t0 + 70, 'opus', 'agent', DESC_A],
+      ['agent-bbb', 8000, 5, t0 + 20, t0 + 400, 'opus', 'workflow', DESC_B],
+    ] } }
+    const keep: Record<string, [string, unknown]> = { hist: ['hist-1', drillView()], range: ['range-1', 7], drill: ['drill-1', { day: TODAY, project: '', open: 's-big' }], sess: ['sess-1', sess] }
+    if (hidden) keep.hideNames = ['names-1', true]
+    on('state.get', async (_: unknown, e: any, next: any) => {
+      const r: any = await next(e)
+      const k = keep[e.key]
+      const ver = r?.value?.version ?? r?.version ?? 0
+      return k && !ver ? { value: { value: { shape: k[0], value: k[1] }, version: 0 } } : r
+    })
+    on('store.get', () => ({ value: [] }))
+    const ui: any = await $.ui.mount({ plugin: 'manapool', component: 'Pane', requestId: 'manapool-history', surface: 'desktop',
+      props: { title: 'Mana Pool History', isFocused: false, bodyColumns: 60, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} } } as any)
+    const w = await words(ui)
+    const cells = ((await ui.findAll({ type: 'Text' })) as any[]).map(t => t.text)
+    expect(cells).toContain('Start')   // the Sessions list keeps its Start column
+    if (hidden) {
+      const buttons = ((await ui.findAll({ type: 'Button' })) as any[]).map(b => String(b.props?.label ?? b.label ?? '')).join('\n')
+      const all = w + '\n' + buttons + '\n' + (await svgText(ui))
+      for (const d of [DESC_A, DESC_B]) expect(all).not.toContain(d)
+      expect(w).toContain('agent-aaa')
+      expect(w).toContain('Workflow · agent-bbb')
+    } else {
+      expect(w).toContain(DESC_A)
+      expect(w).toContain(`Workflow · ${DESC_B}`)
+      expect(w).not.toContain('agent-aaa')
+    }
+    await ui.unmount()
+  })
+}
+
 test('/manapool names hide and show set Hide Names', async ($, on) => {
   on('clock.now', () => ({ value: Date.now() }))
   let saved: unknown
@@ -2612,8 +2791,213 @@ test('Context and cost: long sessions, their share, and the costliest list', () 
   expect(hv.costly.length).toBe(8)
   expect(hv.costly[0]?.cause).toBe('Long context')
   expect(hv.costly[0]?.turns).toBe(10)
+  // A session with work but none of your messages in the range (its replies
+  // ran on from before it) is still the costliest, with no per turn and no
+  // cause, and its work is in the total the shares are taken of.
+  const v2: any = { ...withWhy(WHY_USUAL), history: trendDays() }
+  const k2 = Object.keys(v2.history.days).sort().pop()!
+  v2.history.days[k2].w.push(['quiet-1', 500000, 0, 40000, 300000, 0, 0, 0.2, 0.05])
+  v2.history.days[k2].m.opus += 500000
+  const hq = historyView(v2, [], 30, null, NOW, 424, false)
+  expect(hq.costly.length).toBe(8)
+  expect([hq.costly[0]?.turns, hq.costly[0]?.x, hq.costly[0]?.cause]).toEqual([0, null, ''])
+  expect(hq.costly[0]!.share).toBeGreaterThan(0.5)
+  expect(hq.costly[1]!.share).toBeLessThan(hv.costly[0]!.share)  // the others' shares no longer read high
+  expect(hq.perTurn?.right).toBe(hv.perTurn?.right)             // per turn is untouched: it has no turn to count
+  // Under 5 sessions there is no usual, but the biggest are still listed.
+  const v3: any = { ...withWhy(WHY_USUAL), history: trendDays() }
+  for (const d of Object.values(v3.history.days) as any[]) d.w = []
+  v3.history.days[k2].w = [['big-1', 900000, 4, 40000, 300000, 0, 0, 0.2, 0.05], ['small-1', 1000, 2, 40000, 50000, 0, 0, 0.2, 0.05]]
+  const hf = historyView(v3, [], 30, null, NOW, 424, false)
+  expect(hf.costly.map(c => [c.turns, c.x, c.cause])).toEqual([[4, null, ''], [2, null, '']])
+  expect(hf.costly[0]!.share).toBeGreaterThan(0.99)
   for (const w of [424, 890]) for (const r of [7, 30, 90] as const) expect((historyView(v, [], r, null, NOW, w, false).ctxCost?.svg.length ?? 0) < 131072).toBe(true)
 })
+
+// Costliest sessions as bars (0.11.2): the table's rows, each as long as its
+// share of the work and cut into what that work went on.  The rows come from
+// history.json; the parts from the sessions read for the range, found by the
+// first 8 characters of the id.  A row with no parts draws as an outline.
+const BAR_A = 'aaaaaaaa-1111-4111-8111-111111111111', BAR_B = 'bbbbbbbb-1111-4111-8111-111111111111'
+const BAR_C1 = 'cccccccc-1111-4111-8111-111111111111', BAR_C2 = 'cccccccc-2222-4222-8222-222222222222'
+const barView = () => {
+  const v: any = { ...withWhy(WHY_USUAL), history: trendDays() }
+  for (const d of Object.values(v.history.days) as any[]) d.w = []
+  const k = Object.keys(v.history.days).sort().pop()!
+  // four sessions today: 900k, 300k, 100k and 50k list units
+  v.history.days[k].w = [['aaaaaaaa', 900000, 4, 40000, 300000, 0, 0, 0.2, 0.05], ['bbbbbbbb', 300000, 2, 40000, 50000, 0, 0, 0.2, 0.05],
+    ['cccccccc', 100000, 2, 40000, 50000, 0, 0, 0.2, 0.05], ['dddddddd', 50000, 2, 40000, 50000, 0, 0, 0.2, 0.05]]
+  return { v, k }
+}
+// A: every part (1,000 units: half subagents; a start-up of 200, 40 of it
+// re-read).  B: read, but with no work to split.  C: two sessions start with
+// the same 8 characters.  D: no logs left.
+const barSess = (k: string) => ({
+  rows: [[BAR_A, k, 'secret-client', 0, 0, 5, 4, { opus: 900000 }, 0], [BAR_B, k, 'p', 0, 0, 5, 2, { opus: 300000 }, 0],
+    [BAR_C1, k, 'p', 0, 0, 5, 2, { opus: 100000 }, 0], [BAR_C2, k, 'p', 0, 0, 5, 2, { opus: 100 }, 0]],
+  parts: {
+    [BAR_A]: { sub: 500, out: 100, th: 50, su: [40, 160], cv: [30, 20], tr: [60, 40], sup: [0.5, 0.1, 0.05] },
+    [BAR_B]: { sub: 0, out: 0, th: 0, su: [0, 0], cv: [0, 0], tr: [0, 0] },
+    [BAR_C1]: { sub: 0, out: 100, th: 0, su: [0, 0], cv: [0, 0], tr: [0, 0] }, [BAR_C2]: { sub: 0, out: 100, th: 0, su: [0, 0], cv: [0, 0], tr: [0, 0] },
+  },
+}) as any
+test('Costliest sessions: bars of what each session\'s work went on', () => {
+  const { v, k } = barView()
+  const hv = historyView(v, [], 30, null, NOW, 424, false)
+  expect(hv.costly.map(c => c.sid)).toEqual(['aaaaaaaa', 'bbbbbbbb', 'cccccccc', 'dddddddd'])
+  expect(costlyBars([], null, p => p, 30)).toBe(null)
+  // Not read yet: every bar an outline, no part named.
+  const none = costlyBars(hv.costly, null, p => p, 30)!
+  expect(none.note).toBe('Faded: re-reading.  Solid: new work.  Outline: sessions not read.')
+  expect(none.svg).toContain('Sessions not read')                  // each outline's tooltip
+  expect(none.svg).not.toContain('Tool results')
+  expect(none.right).toBe('share of work, 30 days')
+  // Read.  Project names go through the caller's alias (Hide Names).
+  const c = costlyBars(hv.costly, barSess(k), p => (p === 'secret-client' ? 'Project 1' : p), 30)!
+  expect(c.legend!.map(l => [l.name, l.glyph ?? ''])).toEqual([['Start-up', '◧'], ['Conversation', '◧'], ['Tool results', '◧'], ['Writing', ''], ['Thinking', ''], ['Subagents', '']])
+  // A is two thirds of the work (900k of 1,350k), and half of it subagents.
+  expect(c.svg).toContain('50% of session · 33% of work')
+  // Its start-up: 20% of the session, 4 points of it re-read, and its parts.
+  for (const t of ['Start-up', 'Re-reading 4.0%', 'New work 16%', 'MCP servers 10% · Skills 2.0%', 'CLAUDE.md 1.0% · Built in 7.0%']) expect(c.svg).toContain(t)
+  for (const t of ['Conversation', 'Tool results', 'Writing', 'Thinking', 'Subagents']) expect(c.svg).toContain(t)
+  // The Re-reading line's square is faded, with an edge in the full colour
+  // (a faded grey alone can't be seen on the tooltip's box).
+  expect(c.svg).toMatch(/<rect x="[\d.]+" y="[\d.]+" width="7" height="7" rx="1.5" fill="[^"]+" fill-opacity="0.4" stroke="[^"]+"/)
+  expect(c.svg).toContain('Project 1')
+  expect(c.svg + c.alt).not.toContain('secret-client')
+  expect(c.alt).toMatch(/Project 1 67% \(subagents 50%, start-up 20%\)/)
+  // B, C and D have no parts to draw: outlines, each saying why.
+  expect(c.note).toBe('Faded: re-reading.  Solid: new work.  Outline: no logs left.')
+  expect(c.svg).toContain('Two sessions share this id')
+  expect(c.svg.split('No logs left').length - 1).toBe(2)           // B and D
+  // Still reading: the rows it already has draw, the rest say so.
+  expect(costlyBars(hv.costly, { ...barSess(k), loading: true }, p => p, 30)!.note).toMatch(/Outline: Reading sessions…$/)
+  expect(costlyBars(hv.costly, { rows: [], error: 'Sessions could not be read.' } as any, p => p, 30)!.note).toMatch(/Outline: Sessions could not be read\.$/)
+  // Every part's own colour is on show, and nothing is not a number.
+  expect(c.svg).not.toMatch(/NaN|undefined|Infinity/)
+  // A full table at both widths stays under one chart's size limit.
+  const full: any = { ...withWhy(WHY_USUAL), history: trendDays() }
+  const hf = historyView(full, [], 30, null, NOW, 890, false)
+  const fk = Object.keys(full.history.days).sort()
+  const rows = hf.costly.map((x, i) => [`${x.sid}-full`, fk[0], `project-${i}`, 0, 0, 5, 4, { opus: 1 }, 0])
+  const parts = Object.fromEntries(rows.map(r => [r[0], barSess(k).parts[BAR_A]]))
+  for (const w of [424, 890]) expect(costlyBars(hf.costly, { rows, parts } as any, p => p, 30, w)!.svg.length < 131072).toBe(true)
+})
+// In the pane: the bars sit over the table.  (One mount per test: the
+// saved values are seeded before the pane first draws.)
+const costWords = async ($: any, on: any, sess?: unknown) => {
+  const { v } = barView()
+  const ui = await openHistory($, on, v, 30, [], { hview: ['hview-1', 'cost'], ...(sess ? { sess: ['sess-1', sess] as [string, unknown] } : {}) })
+  const w = await words(ui), svgs = await svgText(ui)
+  const buttons = ((await ui.findAll({ type: 'Button' })) as any[]).map(b => String(b.props?.label ?? b.label ?? ''))
+  await ui.unmount()
+  return { w, svgs, buttons }
+}
+test('History view Cost: session bars before the sessions are read', async ($, on) => {
+  const { w, buttons } = await costWords($, on)
+  expect(w).toContain('Costliest sessions by what their work went on')
+  expect(w).toContain('Outline: sessions not read.')
+  expect(w).not.toContain('Voice call')  // known only once the sessions are read
+  expect(buttons).toContain('Read Sessions')
+  for (const t of ['Share', 'Cause']) expect(w).toContain(t)       // the table stays under the bars
+})
+test('History view Cost: session bars once the sessions are read', async ($, on) => {
+  const k = barView().k
+  const { w, svgs, buttons } = await costWords($, on, { ...sessOf(barSess(k).rows, 30), parts: barSess(k).parts })
+  expect(w).toContain('secret-client 67% (subagents 50%, start-up 20%)')
+  expect(svgs).toContain('Re-reading 4.0%')
+  expect(buttons).not.toContain('Read Sessions')
+  for (const name of ['Start-up', 'Conversation', 'Tool results', 'Writing', 'Thinking', 'Subagents']) expect(w).toContain(name)
+  for (const t of ['Share', 'Cause']) expect(w).toContain(t)
+})
+
+// Costliest sessions: a session a voice call ran beside says so under its
+// row, as in the drill-down.  Not C1 (its 8 characters could be C2's too).
+// (Before the sessions are read: see the test above.)
+test('History view Cost: a voice call session is tagged under its row', async ($, on) => {
+  const k = barView().k
+  const { w } = await costWords($, on, { ...sessOf(barSess(k).rows, 30), parts: barSess(k).parts, voice: [BAR_A, BAR_C1] })
+  expect(w.split('Voice call').length - 1).toBe(1)
+})
+
+// Costliest sessions: a session that ran subagents has the drill-down's line
+// under its row, and a click lists them there.  Shares are of the session's
+// parts and nothing is weighed by model, so the line says what the bar's
+// Subagents part says (A: 500 of 1,000 units).  No line for B (no subagents),
+// C (two sessions share its 8 characters) or D (no logs left).
+test('History view Cost: a click on a session\'s subagents line lists them under its row', async ($, on) => {
+  const { v, k } = barView()
+  const sess = { ...sessOf(barSess(k).rows, 30), parts: barSess(k).parts, agents: {
+    [BAR_A]: [['agent-aaa', 100, 3, t0 + 10, t0 + 70, 'opus', 'agent'], ['agent-bbb', 400, 5, t0 + 20, t0 + 400, 'haiku', 'workflow']],
+    [BAR_C1]: [['agent-ccc', 50, 1, t0, t0 + 5, 'opus', 'agent']],
+  } }
+  const keep: Record<string, [string, unknown]> = { hist: ['hist-1', v], range: ['range-1', 30], hview: ['hview-1', 'cost'], sess: ['sess-1', sess] }
+  // A seeded value stands in only until the mod writes that key, so the click's write is read back.
+  on('state.get', async (_: unknown, e: any, next: any) => {
+    const r: any = await next(e)
+    const kept = keep[e.key]
+    const ver = r?.value?.version ?? r?.version ?? 0
+    return kept && !ver ? { value: { value: { shape: kept[0], value: kept[1] }, version: 0 } } : r
+  })
+  on('store.get', () => ({ value: [] }))
+  const ui: any = await $.ui.mount({ plugin: 'manapool', component: 'Pane', requestId: 'manapool-history', surface: 'desktop',
+    props: { title: 'Mana Pool History', isFocused: false, bodyColumns: 60, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} } } as any)
+  const labels = async () => ((await ui.findAll({ type: 'Button' })) as any[]).map(b => String(b.props?.label ?? b.label ?? ''))
+  expect((await labels()).filter(l => l.includes('of session'))).toEqual(['▸ 2 subagents · 50% of session'])
+  expect(await svgText(ui)).toContain('50% of session · 33% of work')   // the bar's Subagents part, the same share
+  expect(await words(ui)).not.toContain('agent-aaa')
+  await ui.press({ key: `cagents-${BAR_A}` })
+  expect(await labels()).toContain('▾ 2 subagents · 50% of session')
+  const w = await words(ui)
+  expect(w).toContain('Subagent')
+  expect(w.indexOf('Workflow · agent-bbb')).toBeLessThan(w.indexOf('agent-aaa'))  // biggest first
+  // bbb: 40% of the session, and 27% of the range's work (A is two thirds of it); aaa: 10% and 6.7%
+  for (const t of ['40%', '27%', '10%', '6.7%']) expect(w).toContain(t)
+  expect(w).not.toContain('agent-ccc')
+  await ui.press({ key: `cagents-${BAR_A}` })
+  expect(await words(ui)).not.toContain('agent-aaa')
+  await ui.unmount()
+})
+
+// Costliest sessions: the opened list names subagents by task description and
+// leaves out the Start column (the name gets the room); Hide Names shows the
+// file names, the description nowhere.
+for (const hidden of [false, true]) {
+  test(`History view Cost: subagents are named by description, no Start column${hidden ? ', file names with Hide Names on' : ''}`, async ($, on) => {
+    const { v, k } = barView()
+    const sess = { ...sessOf(barSess(k).rows, 30), parts: barSess(k).parts, agents: {
+      [BAR_A]: [['agent-aaa', 100, 3, t0 + 10, t0 + 70, 'opus', 'agent', DESC_A], ['agent-bbb', 400, 5, t0 + 20, t0 + 400, 'haiku', 'workflow', DESC_B]],
+    } }
+    const keep: Record<string, [string, unknown]> = { hist: ['hist-1', v], range: ['range-1', 30], hview: ['hview-1', 'cost'], sess: ['sess-1', sess] }
+    if (hidden) keep.hideNames = ['names-1', true]
+    on('state.get', async (_: unknown, e: any, next: any) => {
+      const r: any = await next(e)
+      const kept = keep[e.key]
+      const ver = r?.value?.version ?? r?.version ?? 0
+      return kept && !ver ? { value: { value: { shape: kept[0], value: kept[1] }, version: 0 } } : r
+    })
+    on('store.get', () => ({ value: [] }))
+    const ui: any = await $.ui.mount({ plugin: 'manapool', component: 'Pane', requestId: 'manapool-history', surface: 'desktop',
+      props: { title: 'Mana Pool History', isFocused: false, bodyColumns: 60, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} } } as any)
+    await ui.press({ key: `cagents-${BAR_A}` })
+    const w = await words(ui)
+    const cells = ((await ui.findAll({ type: 'Text' })) as any[]).map(t => t.text)
+    for (const h of ['Length', 'Subagent', 'Model', 'Share', 'Work']) expect(cells).toContain(h)
+    expect(cells).not.toContain('Start')
+    if (hidden) {
+      const buttons = ((await ui.findAll({ type: 'Button' })) as any[]).map(b => String(b.props?.label ?? b.label ?? '')).join('\n')
+      const all = w + '\n' + buttons + '\n' + (await svgText(ui))
+      for (const d of [DESC_A, DESC_B]) expect(all).not.toContain(d)
+      expect(w).toContain('agent-aaa')
+      expect(w).toContain('Workflow · agent-bbb')
+    } else {
+      expect(w).toContain(DESC_A)
+      expect(w).toContain(`Workflow · ${DESC_B}`)
+      expect(w).not.toContain('agent-aaa')
+    }
+    await ui.unmount()
+  })
+}
 
 // The band fits its slot (0.10.0): Other models shows only when the whole
 // band fits in maxRows, so it never scrolls for it.

@@ -1,16 +1,16 @@
 import { atom, read, update } from 'claude-code'
 import type { Register } from 'claude-code'
 
-import type { Check, Drill, LedgerRow, Money, Sample, Sess, SessRow, SessWhy, Session, View, Win } from '../types'
+import type { Check, Drill, LedgerRow, Money, Sample, Sess, SessAgent, SessParts, SessRow, SessWhy, Session, View, Win } from '../types'
 import { CMD, KEEP_SESSION_MS, MAX_LEDGER, MAX_SESSIONS, NO_TOKENS, SPAN, TTL_MS, UNITS_PER_USD, WALL_MS, advisorText, cap, clock, derive, dollarTxt, dur, esc, fmt, historyReply, median, pctTxt, priceGap, sinceReset, summaryText, whyView } from './numbers.js'
 import type { Pill } from './numbers.js'
 import { STATUS, WORD, CTX_COLS, CTX_INKS, DEFAULT_LOOK, pair, FONT, HIST, INK, LOOKS, LOOK_NAMES, LVL, LVL_KEY, ME, MODEL_COL, NEW, SEP, SPIN_SVG, SURFACE, SWITCH_ON, darkOf, hexOk, lookFromScene, lookOf, mix, paint, palette, setLook, shiftEnd, shiftStart, swatchSvg, switchSvg, tipOk, toLook, toneKey } from './look.js'
 import type { LookName, Ok, WordLevel } from './look.js'
-import { historyView, keyOfDay } from './history.js'
+import { costlyBars, fullId, fullIds, historyView, keyOfDay, sharePct } from './history.js'
 import type { Chart, HistRange } from './history.js'
 import { manualText } from './manual.js'
-import { DRILL_ROWS, drillCsv, drillFile, drillList, drillWhy, lengthTxt, startTxt, workTxt } from './drill.js'
-import type { DrillScale } from './drill.js'
+import { AGENT_ROWS, DRILL_ROWS, VOICE_TAG, agentList, agentsTxt, drillCsv, drillFile, drillList, drillWhy, lengthTxt, partsWork, shareTxt, startTxt, workTxt } from './drill.js'
+import type { AgentList, DrillScale } from './drill.js'
 import { TREE, rowsFor } from './typeahead.js'
 import { applyUse, bandRow, creditsCommand, dueReminders, loadExtras, pruneExtras, resetsCommand, seenUse, useText } from './extras.js'
 
@@ -192,6 +192,11 @@ const HIST_EVERY_MS = 5 * 60 * 1000
 // sessions are read from the transcripts when asked, never kept.
 const drillAtom = atom({ plugin: 'manapool', key: 'drill' } as const, null, { shape: 'drill-1' })
 const sessAtom = atom({ plugin: 'manapool', key: 'sess' } as const, null, { shape: 'sess-1' })
+// Costliest sessions (the Cost view): the session whose subagents are listed
+// under its row ('' for none, so one list at a time).  Its own small state:
+// the drill-down keeps its open session in drillAtom, which is null while
+// the charts show.
+const costOpenAtom = atom({ plugin: 'manapool', key: 'costOpen' } as const, '', { shape: 'costopen-1' })
 // Hide Names: projects show as Project 1, 2... in the History pane and its
 // export, for screenshots.  The store keeps it for later sessions.
 const namesAtom = atom({ plugin: 'manapool', key: 'hideNames' } as const, false, { shape: 'names-1' })
@@ -347,21 +352,29 @@ async function loadSessions($: any, range: HistRange, force = false) {
   // A loading mark older than the read's own time limit was cut off (a reload): read again.
   if (!force && have && have.from === from && have.to === to && !have.error && Date.now() - have.at < (have.loading ? 130000 : 60000)) return
   const ask = ++sessAsk
-  await update($, sessAtom, () => ({ from, to, at: Date.now(), rows: have?.from === from && have.to === to ? have.rows : [], why: have?.from === from && have.to === to ? have.why : undefined, loading: true }) as any)
+  await update($, sessAtom, () => ({ from, to, at: Date.now(), rows: have?.from === from && have.to === to ? have.rows : [], why: have?.from === from && have.to === to ? have.why : undefined, parts: have?.from === from && have.to === to ? have.parts : undefined, agents: have?.from === from && have.to === to ? have.agents : undefined, voice: have?.from === from && have.to === to ? have.voice : undefined, loading: true }) as any)
   let next: Sess
   if (!drillScan) next = { from, to, at: Date.now(), rows: [], error: 'Not ready yet.  Send a message first.' }
   else {
     try {
       const r = await drillScan(['--sessions'], JSON.stringify({ from, to }), 120000)
-      const got = JSON.parse(r.stdout) as { sessions?: SessRow[]; why?: Record<string, SessWhy>; error?: string }
+      const got = JSON.parse(r.stdout) as { sessions?: SessRow[]; why?: Record<string, SessWhy>; parts?: Record<string, SessParts>; agents?: Record<string, SessAgent[]>; voice?: string[]; error?: string }
       next = r.exitCode === 0 && Array.isArray(got.sessions)
-        ? { from, to, at: Date.now(), rows: got.sessions, why: got.why ?? {} }
+        ? { from, to, at: Date.now(), rows: got.sessions, why: got.why ?? {}, parts: got.parts ?? {}, agents: got.agents ?? {}, voice: Array.isArray(got.voice) ? got.voice : [] }
         : { from, to, at: Date.now(), rows: [], error: got.error ?? 'Sessions could not be read.' }
     } catch {
       next = { from, to, at: Date.now(), rows: [], error: 'Sessions could not be read.' }
     }
   }
   if (ask === sessAsk) await update($, sessAtom, () => next as any)
+}
+// The Cost view's session bars (costlyBars) need the same read as the
+// drill-down: what each session's work went on is only in its transcripts.
+// Asked for where the Cost view comes on screen: its button, a range press
+// while it shows, and the History pane opening on it.
+async function loadForCost($: any) {
+  if ((await read($, hviewAtom)) !== 'cost') return
+  await loadSessions($, ((await read($, rangeAtom)) ?? 30) as HistRange)
 }
 // Opens the drill-down (or changes it) and reads the sessions it needs.
 async function openDrill($: any, d: Drill) {
@@ -391,7 +404,9 @@ async function togglePane($: any, id: string) {
   if (me?.isShown && !me.isFocused) return $.ui.close({ id }).catch(() => undefined)
   if (open.some(p => p.id === other)) await $.ui.close({ id: other }).catch(() => undefined)
   if (me) await $.ui.close({ id }).catch(() => undefined)
-  return $.ui.open({ id, title })
+  const opened = await $.ui.open({ id, title })
+  if (id === HPANE) void loadForCost($).catch(() => undefined)
+  return opened
 }
 
 export const register: Register = on => {
@@ -1137,6 +1152,7 @@ export const register: Register = on => {
     }
     if (arg === 'history') {
       await $.ui.open({ id: HPANE, title: 'Mana Pool History' })
+      void loadForCost($).catch(() => undefined)
       return { text: historyReply(e.origin?.kind) }
     }
     if (arg === 'test-notify') {
@@ -2170,9 +2186,11 @@ export const register: Register = on => {
     const hide = !!(await read($, namesAtom))
     const drill = (await read($, drillAtom)) as Drill | null
     const sess = (await read($, sessAtom)) as Sess | null
+    const costOpen = String((await read($, costOpenAtom)) ?? '')
     const hview = ((await read($, hviewAtom)) ?? 'limits') as HView
     const picked = ((await read($, pickAtom)) ?? null) as string | null
-    const hv = historyView(v, ledger, range, last, Date.now(), cols > 0 ? cols * 8.8 - 12 : 424, hide, picked)
+    const chartW = cols > 0 ? cols * 8.8 - 12 : 424
+    const hv = historyView(v, ledger, range, last, Date.now(), chartW, hide, picked)
     // Each chart is given its exact size, so none is centred or rescaled.
     const dims = (svg: string) => {
       const m = /viewBox="0 0 ([\d.]+) ([\d.]+)"/.exec(svg)
@@ -2216,7 +2234,8 @@ export const register: Register = on => {
         onPress={async () => {
           await update($, rangeAtom, () => r)
           const d = (await read($, drillAtom)) as Drill | null
-          if (!d) return
+          // With no drill-down open, only the Cost view needs the sessions (its bars).
+          if (!d) return loadForCost($)
           const t = new Date(), p2 = (n: number) => String(n).padStart(2, '0')
           const first = new Date(t.getFullYear(), t.getMonth(), t.getDate() - (r - 1))
           if (d.day && d.day < `${first.getFullYear()}-${p2(first.getMonth() + 1)}-${p2(first.getDate())}`) await update($, drillAtom, () => ({ ...d, day: '' }) as any)
@@ -2272,6 +2291,11 @@ export const register: Register = on => {
     // API-key mode: dollars, at the same whole-day scale as the charts
     const usdPer = v.money ? (v.money.day ?? v.money.scale) / UNITS_PER_USD : 0
     const scale: DrillScale = { keys, per7: hv.per7, usd: usdPer, weight: m => hv.weights[m] ?? 1, dayWork: hv.dayWork, name }
+    // Costliest sessions as bars: the table's rows, cut into what their work
+    // went on once the sessions are read (outlines until then).
+    const bars = costlyBars(hv.costly, inSpan, name, range, chartW)
+    // History's short ids, as the sessions read know them (for each row's subagents).
+    const costIds = fullIds(inSpan?.rows)
     // The app refuses the whole pane over a Select with more than 64 options,
     // and 90D can hold 90 days with work.  So past 31 days, days go by month:
     // under Daily, the last 30 days and then one entry per older month; in the
@@ -2322,19 +2346,62 @@ export const register: Register = on => {
     // after that margin was set, so they count against it too.
     const PANE_MAX = 255000, SVG_MAX = 131072
     let used = JSON.stringify([dayMenu, projMenu]).length + 2 * switchSvg(true, SWITCH_ON[theme.look]).length
+    // Costliest sessions with a session's subagents open: a model swatch a row.
+    if (hview === 'cost' && costOpen) used += AGENT_ROWS * swatchSvg(MODEL_COL.other!).length
     const fits = new Set<{ svg: string }>()
     // Only the view on screen counts.  Within it, charts that drew before
     // 0.10.0 come first, so a new one never pushes out an older one.
     const inView: Record<HView, ({ svg: string } | null)[]> = {
       limits: [hv.tiles, hv.daily, hv.pace, hv.pace7, hv.windows, hv.byTime],
       activity: [hv.projects, hv.hours],
-      cost: [hv.reread, hv.startup, hv.suTrend, hv.perTurn, hv.causes, hv.ctxCost],
+      cost: [hv.reread, hv.startup, hv.suTrend, hv.perTurn, hv.causes, hv.ctxCost, bars], // newest last (see above)
     }
     for (const c of inView[hview]) {
       // A chart's legend keys are SVGs too (about 200 characters each), so they count.
       const keys = (c as Chart | null)?.legend?.reduce((n, it) => n + swatchSvg(it.col, it.glyph).length, 0) ?? 0
       if (c && c.svg.length < SVG_MAX && used + c.svg.length + keys < PANE_MAX) { fits.add(c); used += c.svg.length + keys }
     }
+    // --- A session's subagents, listed under it (the drill-down's sessions,
+    // and Costliest sessions in the Cost view) ---
+    // One cell of a list row: a fixed width in cells, or what is left.
+    const cell = (k: string, w: number | null, txt: string, right = false, dim = false) => (
+      <Box key={k} {...(w ? { width: w, flexShrink: 0 } : { flexGrow: 1, flexShrink: 1 })} justifyContent={right ? 'flex-end' : 'flex-start'}>
+        <Text size="footnote" tabular wrap="truncate-end" dimColor={dim}>{txt}</Text>
+      </Box>
+    )
+    // One subagent: start and length (in the session row's own columns in
+    // the drill-down), then its name, model, share of the session and work.
+    // oneDay: the start is a clock time alone (a list of one day).
+    // noStart: leave out the Start column (the Cost view's list, which gives
+    // the name that room, since a task description is longer than a file name).
+    const agentLine = (k: string, c: { start: string; len: string; label: string; model: string; col?: string; share: string; work: string }, oneDay: boolean, head = false, noStart = false) => (
+      <Box key={k} columnGap={1}>
+        {noStart ? null : cell('s', oneDay ? 9 : 15, c.start, false, true)}
+        {cell('l', 7, c.len, false, true)}
+        {cell('a', null, c.label, false, head)}
+        <Box key="m" width={9} flexShrink={0} alignItems="center">
+          {c.col && Svg ? <Svg source={swatchSvg(c.col)} alt="" width={11} height={13} /> : null}
+          {c.col && !Svg ? <Text size="footnote" color={darkOf(c.col)}>■ </Text> : null}
+          <Text size="footnote" dimColor>{c.col && Svg ? ' ' : ''}{c.model}</Text>
+        </Box>
+        {cell('h', 5, c.share, true, true)}
+        {cell('w', 7, c.work, true, head)}
+      </Box>
+    )
+    // The opened list: a head row, the biggest subagents, then the rest in
+    // one row.  work: what a row's last column says, from its work and its
+    // share of the session (the drill-down: of 7D; the Cost view: of the
+    // range's work, as its bars and table do).
+    const agentRows = (key: string, ag: AgentList, oneDay: boolean, work: (units: number, share: number) => string, noStart = false) => (
+      <Box flexDirection="column">
+        {agentLine(`${key}-ah`, { start: 'Start', len: 'Length', label: 'Subagent', model: 'Model', share: 'Share', work: 'Work' }, oneDay, true, noStart)}
+        {ag.lines.map((a, i) => agentLine(`${key}-a${i}`, {
+          start: startTxt(a.start, oneDay), len: lengthTxt(a), label: a.label,
+          model: cap(a.model), col: MODEL_COL[a.model] ?? MODEL_COL.other, share: shareTxt(a.share), work: work(a.units, a.share),
+        }, oneDay, false, noStart))}
+        {ag.more > 0 ? agentLine(`${key}-am`, { start: '', len: '', label: `${ag.more} more`, model: '', share: shareTxt(ag.moreShare), work: work(ag.moreUnits, ag.moreShare) }, oneDay, true, noStart) : null}
+      </Box>
+    )
     const drillView = (() => {
       if (!drill) return null
       // A project picked at a longer range may have no work in this one: all
@@ -2345,7 +2412,12 @@ export const register: Register = on => {
       const month = !byMonth ? '' : drill.day ? drill.day.slice(0, 7) : months.includes(drill.month ?? '') ? drill.month! : ''
       const list = drillList(rows, scale, drill.day, proj, month)
       // Per turn against the whole range's sessions, and the main cause (drill.ts drillWhy).
-      const dw = drillWhy(drillList(rows, scale, '', '', '').lines, inSpan?.why ?? {})
+      const allLines = drillList(rows, scale, '', '', '').lines
+      const dw = drillWhy(allLines, inSpan?.why ?? {})
+      // Each session's work over the whole range: what its subagents' shares are taken of.
+      const rangeUnits = new Map(allLines.map(l => [l.sid, l.units]))
+      // The sessions a voice call ran beside: tagged under their row and in the export.
+      const voiceSet = new Set(inSpan?.voice ?? [])
       const oneDay = !!drill.day
       const n = list.lines.length
       const when = drill.day ? dayKey(drill.day) : month ? monthName(month) : ''
@@ -2359,7 +2431,7 @@ export const register: Register = on => {
         if (!ioRef) { await $.ui.toast('Mana Pool · Not ready yet.  Send a message first.'); return }
         // Shown as ~/Documents/..., not the full path: the pane may end up in a screenshot.
         const file = drillFile(Date.now())
-        const r = await ioRef.scan([`--csv=${file}`], JSON.stringify(drillCsv(list, scale, dw))).catch(() => null)
+        const r = await ioRef.scan([`--csv=${file}`], JSON.stringify(drillCsv(list, scale, dw, inSpan?.parts ?? {}, voiceSet))).catch(() => null)
         let ok = false
         try { ok = !!(r && r.exitCode === 0 && JSON.parse(r.stdout).exported) } catch { /* not written */ }
         if (!ok) { await $.ui.toast('Mana Pool · Export failed.'); return }
@@ -2376,11 +2448,6 @@ export const register: Register = on => {
         </Box>
       )
       // One row: start, length, project (when not picked), model, turns, work.
-      const cell = (k: string, w: number | null, txt: string, right = false, dim = false) => (
-        <Box key={k} {...(w ? { width: w, flexShrink: 0 } : { flexGrow: 1, flexShrink: 1 })} justifyContent={right ? 'flex-end' : 'flex-start'}>
-          <Text size="footnote" tabular wrap="truncate-end" dimColor={dim}>{txt}</Text>
-        </Box>
-      )
       const line = (k: string, c: { start: string; len: string; proj: string; model: string; col?: string; turns: string; work: string }, dim = false) => (
         <Box key={k} columnGap={1}>
           {cell('s', oneDay ? 9 : 15, c.start, false, dim)}
@@ -2437,6 +2504,9 @@ export const register: Register = on => {
               {shown.map(l => {
                 const w = dw.get(l.sid)
                 const heavy = !!w?.high
+                // Its subagents, if it ran any: one line that opens the list under it.
+                const ag = agentList(inSpan?.agents?.[l.sid], scale.weight, rangeUnits.get(l.sid) ?? l.units, hide)
+                const open = !!ag && drill.open === l.sid
                 return (
                   <Box key={l.sid} flexDirection="column">
                     {line(l.sid, {
@@ -2452,6 +2522,19 @@ export const register: Register = on => {
                         {w!.cause ? <Text size="footnote" dimColor wrap="truncate"> · {w!.cause}</Text> : null}
                       </Box>
                     ) : null}
+                    {/* A voice call ran beside it (drill.ts VOICE_TAG). */}
+                    {voiceSet.has(l.sid) ? (
+                      <Box marginLeft={oneDay ? 10 : 16}>
+                        <Text size="footnote" dimColor>{VOICE_TAG}</Text>
+                      </Box>
+                    ) : null}
+                    {ag ? (
+                      <Box marginLeft={oneDay ? 10 : 16}>
+                        <Button key={`agents-${l.sid}`} label={`${open ? '▾' : '▸'} ${agentsTxt(ag)}`} plain dimColor
+                          onPress={() => update($, drillAtom, d => (d ? { ...d, open: open ? '' : l.sid } : d) as any)} />
+                      </Box>
+                    ) : null}
+                    {ag && open ? agentRows(l.sid, ag, oneDay, u => workTxt(u, hv.per7, usdPer)) : null}
                   </Box>
                 )
               })}
@@ -2547,7 +2630,7 @@ export const register: Register = on => {
         <Box marginTop={1} columnGap={1}>
           {([['limits', 'Limits'], ['activity', 'Activity'], ['cost', 'Cost']] as const).map(([k, label]) => (
             <Button key={`view-${k}`} label={label} {...(k === hview ? { variant: 'primary' } : { plain: true, dimColor: true })}
-              onPress={() => update($, hviewAtom, () => k)} />
+              onPress={async () => { await update($, hviewAtom, () => k); await loadForCost($) }} />
           ))}
         </Box>
         {!hv.ok ? <Text size="footnote" dimColor>No history yet.</Text> : null}
@@ -2626,11 +2709,19 @@ export const register: Register = on => {
           </Box>
         ) : null)}
         {section('Context and cost', hv.ctxCost, hv.ctxCost?.note ? <Text size="footnote" dimColor>{hv.ctxCost.note}</Text> : null)}
-        {/* Costliest sessions: a table, not a chart (no size budget). */}
-        {hv.costly.length ? (
-          <Box flexDirection="column" marginTop={1}>
-            <Text weight="semibold">Costliest sessions</Text>
-            <Box>
+        {/* Costliest sessions: bars of what each session's work went on
+            (costlyBars), then the table (text, so it has no size budget),
+            where a session's subagents open under its row.
+            The note explains the bars, so it goes when they are not drawn.
+            The button is for a pane that came up on this view without a
+            read being asked for. */}
+        {section('Costliest sessions', bars, bars ? (
+          <Box flexDirection="column">
+            <Box columnGap={1} alignItems="center" flexWrap="wrap">
+              {bars.note && fits.has(bars) ? <Text size="footnote" dimColor>{bars.note}</Text> : null}
+              {!inSpan ? <Button key="readSess" label="Read Sessions" onPress={() => loadSessions($, range)} /> : null}
+            </Box>
+            <Box marginTop={1}>
               <Box width={8} flexShrink={0}><Text size="footnote" dimColor>Day</Text></Box>
               <Box width={6} flexShrink={0} justifyContent="flex-end"><Text size="footnote" dimColor>Turns</Text></Box>
               <Box width={8} flexShrink={0} justifyContent="flex-end"><Text size="footnote" dimColor>Context</Text></Box>
@@ -2639,19 +2730,46 @@ export const register: Register = on => {
               <Box width={2} flexShrink={0} />
               <Box flexGrow={1} flexShrink={1} minWidth={0}><Text size="footnote" dimColor>Cause</Text></Box>
             </Box>
-            {hv.costly.map((c, i) => (
-              <Box key={`costly-${i}`}>
-                <Box width={8} flexShrink={0}><Text size="footnote">{shortKey(c.day)}</Text></Box>
-                <Box width={6} flexShrink={0} justifyContent="flex-end"><Text size="footnote" tabular>{c.turns}</Text></Box>
-                <Box width={8} flexShrink={0} justifyContent="flex-end"><Text size="footnote" tabular>{fmt(c.peak)}</Text></Box>
-                <Box width={9} flexShrink={0} justifyContent="flex-end"><Text size="footnote" tabular>{`${c.x >= 10 ? Math.round(c.x) : c.x.toFixed(1)}x`}</Text></Box>
-                <Box width={7} flexShrink={0} justifyContent="flex-end"><Text size="footnote" tabular>{`${(c.share * 100).toFixed(c.share < 0.1 ? 1 : 0)}%`}</Text></Box>
-                <Box width={2} flexShrink={0} />
-                <Box flexGrow={1} flexShrink={1} minWidth={0}><Text size="footnote" dimColor={!c.cause} wrap="truncate">{c.cause || 'Within usual range'}</Text></Box>
-              </Box>
-            ))}
+            {hv.costly.map((c, i) => {
+              // Its subagents, once the sessions are read: one line that opens
+              // their list under the row, as in the drill-down.  Work is not
+              // weighed here and shares are of the session's parts, so the line
+              // says what the bar's Subagents part says.  No line for a row
+              // that could be two sessions, or one whose logs are gone.
+              const sid = fullId(costIds, c.sid)
+              const ag = sid ? agentList(inSpan?.agents?.[sid], () => 1, partsWork(inSpan?.parts?.[sid]), hide) : null
+              const open = !!ag && costOpen === sid
+              return (
+                <Box key={`costly-${i}`} flexDirection="column">
+                  <Box>
+                    <Box width={8} flexShrink={0}><Text size="footnote">{shortKey(c.day)}</Text></Box>
+                    <Box width={6} flexShrink={0} justifyContent="flex-end"><Text size="footnote" tabular>{c.turns}</Text></Box>
+                    <Box width={8} flexShrink={0} justifyContent="flex-end"><Text size="footnote" tabular>{fmt(c.peak)}</Text></Box>
+                    <Box width={9} flexShrink={0} justifyContent="flex-end"><Text size="footnote" tabular>{c.x === null ? '–' : `${c.x >= 10 ? Math.round(c.x) : c.x.toFixed(1)}x`}</Text></Box>
+                    <Box width={7} flexShrink={0} justifyContent="flex-end"><Text size="footnote" tabular>{sharePct(c.share)}</Text></Box>
+                    <Box width={2} flexShrink={0} />
+                    <Box flexGrow={1} flexShrink={1} minWidth={0}><Text size="footnote" dimColor={!c.cause} wrap="truncate">{c.cause || (c.x === null ? '–' : 'Within usual range')}</Text></Box>
+                  </Box>
+                  {/* A voice call ran beside it (drill.ts VOICE_TAG), once the
+                      sessions are read.  Not for a row that could be two sessions. */}
+                  {sid && inSpan?.voice?.includes(sid) ? (
+                    <Box marginLeft={8}>
+                      <Text size="footnote" dimColor>{VOICE_TAG}</Text>
+                    </Box>
+                  ) : null}
+                  {ag && ag.share > 0 ? (
+                    <Box marginLeft={8}>
+                      <Button key={`cagents-${sid}`} label={`${open ? '▾' : '▸'} ${agentsTxt(ag)}`} plain dimColor
+                        onPress={() => update($, costOpenAtom, () => (open ? '' : sid) as any)} />
+                    </Box>
+                  ) : null}
+                  {/* Work: each one's share of the range's work, as the table's Share. */}
+                  {ag && ag.share > 0 && open ? agentRows(`c-${sid}`, ag, false, (_u, share) => sharePct(share * c.share), true) : null}
+                </Box>
+              )
+            })}
           </Box>
-        ) : null}
+        ) : null)}
         {section('Start-up parts', hv.startup, <Text size="footnote" dimColor>This session.  Sent on the first turn, after each cache miss, and by each subagent.</Text>)}
           </Box>
         ) : null}
