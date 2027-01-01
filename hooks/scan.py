@@ -657,6 +657,25 @@ CACHE_V = 9   # bump when the record layout below changes: forces a full re-read
 HEAD = 4096   # bytes fingerprinted at the start of each file
 
 
+def log_paths():
+    """Every transcript, each file once.  A project folder can have a second
+    name (a link to it), and glob follows links, so its logs turn up under
+    both.  A reply counts once either way (it is kept by its message id), but
+    anything counted per log doubled: subagent logs, turns, cache misses.
+    Of a file's names, the one that goes through no link is used: a session's
+    id and a subagent's place are read from the path.  A file that only links
+    lead to keeps the first name found."""
+    real_root, real_dir, found = os.path.realpath(ROOT), {}, {}
+    for path in glob.glob(os.path.join(ROOT, "**", "*.jsonl"), recursive=True):
+        folder, name = os.path.split(path)
+        if folder not in real_dir:  # once per folder: resolving every file costs more
+            real_dir[folder] = os.path.realpath(folder)
+        real = os.path.realpath(path) if os.path.islink(path) else os.path.join(real_dir[folder], name)
+        if real not in found or real == real_root + path[len(ROOT):]:
+            found[real] = path
+    return list(found.values())
+
+
 CWD_RE = re.compile(r'"cwd":"((?:[^"\\]|\\.)*)"')
 
 
@@ -1180,6 +1199,7 @@ def prompt_owners(e, own, logged):
 #   tv: the trend rule the day was looked at under (TREND_V).  A day without
 #       it, or under an older rule, gets its trends from the backfill.
 #       2 (0.11.2): a workflow's agents count in the session that ran them.
+#       3 (0.11.3): a log a link leads to as well counts once (log_paths).
 #   w:  one row per session that worked that day: [first 8 characters of its
 #       id, work units, turns, start-up tokens, largest context, cache
 #       misses, subagent logs, tool results' share of the context (0 to 1),
@@ -1192,7 +1212,7 @@ def prompt_owners(e, own, logged):
 #       names, CLAUDE.md kinds and the skill list, 1k tokens or more)
 # The rows of a day add up to its work (m): both come from the same calls.
 TREND_KEYS = ("tv", "w", "su", "sp")
-TREND_V = 2
+TREND_V = 3
 SP_MIN = 1000
 
 
@@ -1441,7 +1461,7 @@ if backfill:
     # copied message belong to the session their record names, else to the
     # one that began first, as in the normal scan (see whose_of).
     seen, logs_ = {}, []
-    for path in glob.glob(os.path.join(ROOT, "**", "*.jsonl"), recursive=True):
+    for path in log_paths():
         try:
             with open(path, "rb") as fh:
                 rec = parse(fh.read().decode("utf-8", errors="ignore").splitlines())
@@ -1561,7 +1581,7 @@ if sessions_mode:
     # beside it.  By the log itself, not by its row key: two sessions can each
     # have a log of the same name, and each row must get its own log's file.
     path_of = {}
-    for path in glob.glob(os.path.join(ROOT, "**", "*.jsonl"), recursive=True):
+    for path in log_paths():
         try:
             st_ = os.stat(path)
         except OSError:
@@ -1810,7 +1830,7 @@ if CACHE_FILE:
 dirty = False
 entries = {}  # path -> its records, for every file in range
 wide = {}     # path -> its records, for logs older than the range but inside WHY_DAYS (the usual, see Why)
-for path in glob.glob(os.path.join(ROOT, "**", "*.jsonl"), recursive=True):
+for path in log_paths():
     try:
         st_ = os.stat(path)
     except OSError:

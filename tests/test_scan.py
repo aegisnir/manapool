@@ -2457,6 +2457,58 @@ if linked:
     check("agents: a log reached twice through a link is one row", s2["agents"][AG], rows)
 shutil.rmtree(home)
 
+# A project folder with a second name (a link to it beside it): every log is
+# read once, so nothing counted per log doubles, in any of the three reads
+# (the scan, the backfill, --sessions).  A log that only a link leads to is
+# still read.  (Skipped where links can't be made.)
+LK, FAR = "cdcd8888-0000-4000-8000-000000000008", "efef9999-0000-4000-8000-000000000009"
+tl = NOW - 3600
+home = home_with({LK + ".jsonl": start_log(tl) + [user(tl + 10), asst(tl + 20, "k1", "claude-sonnet-5-5", i=10, r=20000, o=50),
+                                                  asst(tl + 30, "k2", "claude-sonnet-5-5", i=10, w=20000, o=50)]})
+write_at(home, f"{LK}/subagents/agent-a.jsonl", [asst(tl + 40, "ka", "claude-sonnet-5-5", i=1000, side=True)], NOW)
+pj = os.path.join(home, ".claude", "projects")
+def reads():
+    """The same logs through all three reads: [this session's subagents, the
+    window's turns], the --sessions answer, and the day's trend rows from the
+    scan and from the backfill (each with a data folder of its own)."""
+    got = []
+    for mode in ([NOW - 2 * 86400, f"--session-id={LK}"], ["--backfill"]):
+        dd_ = tempfile.mkdtemp()
+        o_ = run_in(home, [*mode, f"--now={NOW}", f"--data-dir={dd_}"])
+        if mode != ["--backfill"]:
+            got.append([o_["_session"]["why"]["subagents"], o_[str(int(NOW - 2 * 86400))]["turns"]])
+        with open(os.path.join(dd_, "history.json")) as f:
+            got.append({k: sorted(b.get("w", [])) for k, b in json.load(f)["days"].items()})
+        shutil.rmtree(dd_)
+    got.append(run_in(home, ["--sessions"], {"from": local_day(tl), "to": local_day(NOW)}))
+    return got
+plain = reads()
+check("links: one subagent log and two turns to start with, and a trend row from each read",
+      [plain[0], [sum(len(v) for v in d_.values()) for d_ in plain[1:3]]], [[1, 2], [1, 1]])
+try:
+    os.symlink(os.path.join(pj, "p"), os.path.join(pj, "a-link"))  # sorts before "p"
+    os.symlink(os.path.join(pj, "p"), os.path.join(pj, "z-link"))
+    linked = True
+except (OSError, NotImplementedError, AttributeError):
+    linked = False
+if linked:
+    twice = reads()
+    check("links: the scan counts subagent logs and turns once", twice[0], plain[0])
+    check("links: the scan's trend rows do not change", twice[1], plain[1])
+    check("links: the backfill's trend rows do not change", twice[2], plain[2])
+    check("links: --sessions does not change (cache misses, subagent logs, rows)", twice[3], plain[3])
+    # A project kept outside the logs folder, with only links leading to it.
+    far = os.path.join(home, "elsewhere")
+    os.makedirs(far)
+    with open(os.path.join(far, FAR + ".jsonl"), "w") as f:
+        for r_ in start_log(tl + 100) + [user(tl + 111), asst(tl + 121, "f1", "claude-sonnet-5-5", i=10)]:
+            f.write(json.dumps(r_, separators=(",", ":")) + "\n")
+    os.utime(os.path.join(far, FAR + ".jsonl"), (NOW, NOW))
+    os.symlink(far, os.path.join(pj, "far-1"))
+    os.symlink(far, os.path.join(pj, "far-2"))
+    check("links: a log only links lead to is read, once", [r[5:7] for r in reads()[3]["sessions"] if r[0] == FAR], [[2, 2]])
+shutil.rmtree(home)
+
 # --sessions agents: the task description from the file beside each log
 # (agent-<id>.meta.json), as the row's 8th field.  The file is untrusted, so
 # bad ones give "", and the text is cleaned: control and format characters

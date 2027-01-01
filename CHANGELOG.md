@@ -2,6 +2,10 @@
 
 All notable changes to Mana Pool.  Versions follow `version` in `.claude-plugin/plugin.json`.  To update: `claude plugin update manapool@aegisnir-plugins` from a shell (or `manapool@manapool` if you installed from the older listing); the new version loads in the next session.
 
+## Unreleased (0.11.3)
+
+- **Logs reached through a link count once.**  When a project's log folder has a second name (a symbolic link to it), `scan.py` read its logs under both.  Tokens were right, but subagent logs, turns and cache misses doubled, in the band and in the session lists, and could name the wrong cause for a session.  Each log is now read once, and days already kept are corrected from the logs still on this computer (the same background read as the first history fill).
+
 ## 0.11.2 (2027-01-01)
 
 Big sessions can't hide behind their workflow agents or their forks, and **Costliest sessions** shows what each one's work went on.
