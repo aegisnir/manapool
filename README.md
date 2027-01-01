@@ -89,7 +89,7 @@ A **History** pane (the ⊞ button on the band, ▤ in a terminal, or `/manapool
 
 Each view is drawn on its own: the app draws only so much chart in one pane, and all of them together passed it on a busy account.
 
-Pick a day, a month (at 90D) or a project from the **Sessions** menu under Daily or Projects (Activity has both) to list the sessions behind it: start, length, model, turns and share of 7D (dollars on an API key).  A session past your usual range of work per turn says how far past, and its main cause.  A session that ran subagents has a line under it (**21 subagents · 75% of session**): click it to list them, biggest first, each named by the short description it was given (its log's file name when it has none).  A session a voice call ran beside says **Voice call** under it: its numbers are the session's own work, and the call's spoken replies aren't in them (they aren't in the logs, so they show as **elsewhere**).  **Export CSV** saves the list to `~/Documents/Mana Pool/`, with what each session's work went on in its last columns: subagents, writing, thinking, start-up, conversation and tool results, in percent, then `voice_call` (1 for a session a voice call ran beside).  **Hide Names** shows projects as Project 1, 2... in the charts, the list and the export, for screenshots, and shows subagents by their log's file name instead of their description.
+Pick a day, a month (at 90D) or a project from the **Sessions** menu under Daily or Projects (Activity has both) to list the sessions behind it: start, length, model, turns and share of 7D (dollars on an API key).  A session past your usual range of work per turn says how far past, and its main cause.  A session that ran subagents has a line under it (**21 subagents · 75% of session**): click it to list them, biggest first, each named by the short description it was given (its log's file name when it has none).  A session a voice call ran beside says **Voice call** under it.  Its numbers are the session's own work: the voice's spoken replies aren't in the logs, so they aren't counted (see [What it can't measure](#how-accurate)).  **Export CSV** saves the list to `~/Documents/Mana Pool/`, with what each session's work went on in its last columns: subagents, writing, thinking, start-up, conversation and tool results, in percent, then `voice_call` (1 for a session a voice call ran beside).  **Hide Names** shows projects as Project 1, 2... in the charts, the list and the export, for screenshots, and shows subagents by their log's file name instead of their description.
 
 Hover any chart for exact numbers.  Each model keeps one colour everywhere (Opus, Sonnet, Fable, Mythos, Haiku, grey for any other), picked to stay distinct for colour-blind readers.  In the desktop app, the band and charts follow its Light and Dark setting.
 
@@ -168,7 +168,7 @@ Once per computer is enough: the terminal, the desktop app and VS Code share the
 
 Anthropic says some models use more of your limit than others, but not how much more.  So Mana Pool measures it from your own meter, in two steps.
 
-1. **Price.**  Every token starts at its API list price.  Sonnet 5.5 costs half of Opus 5.5.  Fable 5.2 costs 2x Opus to write and the same as Opus to re-read.
+1. **Price.**  Every token starts at its API list price.  Sonnet 5.6 costs half of Opus 5.6.  Fable 5.2 costs 2x Opus to write and the same as Opus to re-read.
 2. **Weight.**  Every 5-hour window, Mana Pool compares how far the meter moved with what you ran on each model.  A model the meter counts harder than its price says gets a weight above 1x.  Opus is the yardstick: 1.0x.
 
 **Cost = price × weight.**  On my data (December 2026):
@@ -228,6 +228,7 @@ Treat every number as an estimate.  Here's what has been checked and what hasn't
 - **Your weights will differ.**  The figures here come from my use.  Mana Pool measures yours from your own meter, and the manual shows them.  Until a model has enough data, it borrows its sibling's weight (Mythos uses Fable's), or Opus's.
 - **What it can't measure:**
   - **Use elsewhere at the same time.**  Using claude.ai, the phone app or another computer while Claude Code runs on yours looks like a smaller limit, not like use elsewhere.
+  - **Voice calls.**  Mana Pool can tell that a voice call ran beside a session, not how long it was or what it used: the voice's spoken replies aren't in the logs.  If they use the limit, that shows as **elsewhere** only when nothing else is running on this computer; beside a working session it looks like a smaller limit.
   - **A limit change as it happens.**  Mana Pool notices a new limit only after some use under it.
   - **Answer quality.**  It counts cost, not whether a cheaper model would have done the job as well.
 
@@ -240,7 +241,7 @@ Treat every number as an estimate.  Here's what has been checked and what hasn't
 
 ## Privacy
 
-Mana Pool reads Claude Code's session logs on your computer (`~/.claude/projects/**/*.jsonl`).  From them it keeps token counts, times, model names, message ids and file paths.  It never keeps conversation text.
+Mana Pool reads Claude Code's session logs on your computer (`~/.claude/projects/**/*.jsonl`).  From them it keeps token counts, times, model names, message ids and file paths.  It never keeps conversation text.  A voice call's words are in those logs too; Mana Pool keeps only that a call ran.
 
 - **Nothing leaves your computer.**  The scanner uses only Python's standard library and has no network code.  The only programs it runs are Python 3 and, on macOS, `osascript` (for a notification when Claude Code's own can't show).
 - **What it saves,** in the mod's own store and in `~/.claude/plugins/data/manapool/` (under `CLAUDE_CONFIG_DIR` when set):
