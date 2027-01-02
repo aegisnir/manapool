@@ -260,6 +260,27 @@ export const sinceReset = (list: Sample[]): Sample[] => {
   return L.slice(from)
 }
 
+// The reading of a window that holds the most use, and that use in points.  A
+// used limit reset gives points back (rs) while the window's work goes on
+// counting from its start, so they are added again: 60%, reset to 0%, then
+// 70% is 130 points of work, not 70.  ok: which readings may be picked (all
+// count towards the points given back).  null: none.
+export const mostUsed = (list: Sample[], ok: (s: Sample) => boolean = () => true): { s: Sample; pts: number } | null => {
+  let back = 0, top: { s: Sample; pts: number } | null = null
+  for (const s of [...list].sort((a, b) => a.at - b.at)) {
+    back += s.rs ?? 0
+    if (ok(s) && (!top || s.pct + back > top.pts)) top = { s, pts: s.pct + back }
+  }
+  return top
+}
+// The meter at a moment (epoch seconds): the last reading at or before it, 0
+// before the first.  Not the highest so far, which a used reset makes wrong.
+export const pctAt = (list: Sample[], t: number) => {
+  let last: Sample | undefined
+  for (const s of list) if (s.at <= t && (!last || s.at >= last.at)) last = s
+  return last ? last.pct : 0
+}
+
 export const derive = (v: View, last: number | null, now: number) => {
   const w5 = v.wins.find(w => w.kind === 'five_hour')
   const w7 = v.wins.find(w => w.kind === 'seven_day')

@@ -72,7 +72,7 @@ A **History** pane (the ⊞ button on the band, ▤ in a terminal, or `/manapool
 
 | Chart | Shows |
 |-------|-------|
-| Projects | Work by the folder each session ran in. |
+| Projects | Work by the folder each session ran in, its subagents included. |
 | Hours | Work by weekday and hour of day. |
 
 **Cost**

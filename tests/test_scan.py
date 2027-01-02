@@ -2457,6 +2457,58 @@ if linked:
     check("agents: a log reached twice through a link is one row", s2["agents"][AG], rows)
 shutil.rmtree(home)
 
+# A project folder with a second name (a link to it beside it): every log is
+# read once, so nothing counted per log doubles, in any of the three reads
+# (the scan, the backfill, --sessions).  A log that only a link leads to is
+# still read.  (Skipped where links can't be made.)
+LK, FAR = "cdcd8888-0000-4000-8000-000000000008", "efef9999-0000-4000-8000-000000000009"
+tl = NOW - 3600
+home = home_with({LK + ".jsonl": start_log(tl) + [user(tl + 10), asst(tl + 20, "k1", "claude-sonnet-5-5", i=10, r=20000, o=50),
+                                                  asst(tl + 30, "k2", "claude-sonnet-5-5", i=10, w=20000, o=50)]})
+write_at(home, f"{LK}/subagents/agent-a.jsonl", [asst(tl + 40, "ka", "claude-sonnet-5-5", i=1000, side=True)], NOW)
+pj = os.path.join(home, ".claude", "projects")
+def reads():
+    """The same logs through all three reads: [this session's subagents, the
+    window's turns], the --sessions answer, and the day's trend rows from the
+    scan and from the backfill (each with a data folder of its own)."""
+    got = []
+    for mode in ([NOW - 2 * 86400, f"--session-id={LK}"], ["--backfill"]):
+        dd_ = tempfile.mkdtemp()
+        o_ = run_in(home, [*mode, f"--now={NOW}", f"--data-dir={dd_}"])
+        if mode != ["--backfill"]:
+            got.append([o_["_session"]["why"]["subagents"], o_[str(int(NOW - 2 * 86400))]["turns"]])
+        with open(os.path.join(dd_, "history.json")) as f:
+            got.append({k: sorted(b.get("w", [])) for k, b in json.load(f)["days"].items()})
+        shutil.rmtree(dd_)
+    got.append(run_in(home, ["--sessions"], {"from": local_day(tl), "to": local_day(NOW)}))
+    return got
+plain = reads()
+check("links: one subagent log and two turns to start with, and a trend row from each read",
+      [plain[0], [sum(len(v) for v in d_.values()) for d_ in plain[1:3]]], [[1, 2], [1, 1]])
+try:
+    os.symlink(os.path.join(pj, "p"), os.path.join(pj, "a-link"))  # sorts before "p"
+    os.symlink(os.path.join(pj, "p"), os.path.join(pj, "z-link"))
+    linked = True
+except (OSError, NotImplementedError, AttributeError):
+    linked = False
+if linked:
+    twice = reads()
+    check("links: the scan counts subagent logs and turns once", twice[0], plain[0])
+    check("links: the scan's trend rows do not change", twice[1], plain[1])
+    check("links: the backfill's trend rows do not change", twice[2], plain[2])
+    check("links: --sessions does not change (cache misses, subagent logs, rows)", twice[3], plain[3])
+    # A project kept outside the logs folder, with only links leading to it.
+    far = os.path.join(home, "elsewhere")
+    os.makedirs(far)
+    with open(os.path.join(far, FAR + ".jsonl"), "w") as f:
+        for r_ in start_log(tl + 100) + [user(tl + 111), asst(tl + 121, "f1", "claude-sonnet-5-5", i=10)]:
+            f.write(json.dumps(r_, separators=(",", ":")) + "\n")
+    os.utime(os.path.join(far, FAR + ".jsonl"), (NOW, NOW))
+    os.symlink(far, os.path.join(pj, "far-1"))
+    os.symlink(far, os.path.join(pj, "far-2"))
+    check("links: a log only links lead to is read, once", [r[5:7] for r in reads()[3]["sessions"] if r[0] == FAR], [[2, 2]])
+shutil.rmtree(home)
+
 # --sessions agents: the task description from the file beside each log
 # (agent-<id>.meta.json), as the row's 8th field.  The file is untrusted, so
 # bad ones give "", and the text is cleaned: control and format characters
@@ -2510,6 +2562,120 @@ check("meta: a workflow's journal is still not a row", any("journal" in r[0] for
 check("meta: the session's own log row has none", [r[7] for r in rows if r[6] in ("own", "other")], [""] * sum(1 for r in rows if r[6] in ("own", "other")))
 check("meta: rows still add up to the session's subagent work", sum(r[1] for r in rows), s["parts"][MD]["sub"], tol=0.5)
 check("meta: the row names do not change (file names, one row per log)", sorted(r[0] for r in rows if r[6] != "own"), sorted(f"agent-{n}" for n in logs_ + ["wf"]))
+shutil.rmtree(home)
+
+# ---------------- bug hunt (0.11.3) ----------------
+# A session of two exchanges, then one reply that lost the cache.  Its first
+# reply streams in three parts over four seconds and the recached one in two, so a count per
+# logged copy reads 4 cache misses where there is 1.
+HN, HF, M_ = "aaaa1111-0000-4000-8000-000000000001", "bbbb2222-0000-4000-8000-000000000002", "claude-sonnet-5-5"
+th = NOW - 3600
+span_h = {"from": local_day(th), "to": local_day(NOW)}
+part_of = lambda recs, sid: [dict(r_, sessionId=sid) for r_ in recs]
+hunt = part_of(start_log(th)[:-1] + [asst(th + 5 + 2 * n_, "h1", M_, i=10, w=20000, o=5) for n_ in range(3)]
+               + [user(th + 10), asst(th + 20, "h2", M_, i=10, r=20000, o=5), user(th + 30)]
+               + [asst(th + 40 + n_ / 10, "h3", M_, i=10, w=21000, o=5) for n_ in range(2)], HN)
+
+
+def three_reads(home_, sid):
+    """Cache misses by the band, the session list and the day's trend row."""
+    dd_ = os.path.join(home_, "data")
+    o_ = run_in(home_, [NOW - 2 * 86400, f"--session-id={sid}", f"--now={NOW}", f"--data-dir={dd_}"])
+    s_ = run_in(home_, ["--sessions"], span_h)
+    row_ = [r_[5] for b_ in o_["_history"]["days"].values() for r_ in b_.get("w", []) if r_[0] == sid[:8]]
+    return [o_["_session"]["why"]["recaches"], s_["why"][sid][2], sum(row_)]
+
+
+home = home_with({HN + ".jsonl": hunt})
+check("misses: a reply logged in parts counts once, in all three places", three_reads(home, HN), [1, 1, 1])
+shutil.rmtree(home)
+# A fork holds its parent's miss and has one of its own: one each.
+home = home_with({HN + ".jsonl": hunt, HF + ".jsonl": hunt + part_of([user(th + 60), asst(th + 70, "f1", M_, i=10, w=22000, o=5)], HF)})
+s_ = run_in(home, ["--sessions"], span_h)
+check("misses: a fork's copy of its parent's miss stays the parent's", [s_["why"][HN][2], s_["why"][HF][2]], [1, 1])
+shutil.rmtree(home)
+
+# A subagent that works in another folder: its work is its session's project's,
+# in the history (scan and backfill) as in the session list.
+in_ = lambda recs, cwd: [with_cwd(r_, cwd) for r_ in recs]
+home = home_with({HN + ".jsonl": in_(hunt, folder("w", "alpha"))})
+write_at(home, f"{HN}/subagents/agent-a.jsonl", in_([asst(th + 6, "sa", M_, i=1000, side=True, sid=HN)], folder("w", "beta")), NOW)
+for how in ([NOW - 2 * 86400], ["--backfill"]):
+    dd_ = tempfile.mkdtemp()
+    run_in(home, [*how, f"--now={NOW}", f"--data-dir={dd_}"])
+    with open(os.path.join(dd_, "history.json")) as f:
+        got_ = {n_ for b_ in json.load(f)["days"].values() for n_ in b_["p"]}
+    shutil.rmtree(dd_)
+    check(f"projects: a subagent's work is its session's ({how[0] if how[0] == '--backfill' else 'scan'})", sorted(got_), ["alpha"])
+shutil.rmtree(home)
+# A day kept from before, filed under the subagent's folder: the backfill
+# refiles it, at the stored day's own total, unless some of its replies are gone.
+for n_, want in ((4, ["alpha"]), (9, ["beta"])):
+    dd_ = tempfile.mkdtemp()
+    home = home_with({HN + ".jsonl": in_(hunt, folder("w", "alpha"))})
+    write_at(home, f"{HN}/subagents/agent-a.jsonl", in_([asst(th + 6, "sa", M_, i=1000, side=True, sid=HN)], folder("w", "beta")), NOW)
+    run_in(home, ["--backfill", f"--now={NOW}", f"--data-dir={dd_}"])
+    with open(os.path.join(dd_, "history.json")) as f:
+        kept_ = json.load(f)
+    day_ = kept_["days"][local_day(th)]
+    tot_ = sum(day_["m"].values())
+    day_.update(tv=2, n=n_, p={"beta": tot_})
+    with open(os.path.join(dd_, "history.json"), "w") as f:
+        json.dump(kept_, f)
+    run_in(home, ["--backfill", f"--now={NOW}", f"--data-dir={dd_}"])
+    with open(os.path.join(dd_, "history.json")) as f:
+        day_ = json.load(f)["days"][local_day(th)]
+    check(f"projects: a kept day of {n_} replies, 4 still in the logs", [sorted(day_["p"]), sum(day_["p"].values())], [want, tot_])
+    shutil.rmtree(dd_)
+    shutil.rmtree(home)
+# The session's own log is too old for the scan, its subagent still works: the
+# folder comes from the cache.
+home = home_with({})
+dd_ = os.path.join(home, "data")
+write_at(home, HN + ".jsonl", in_(hunt, folder("w", "alpha")), NOW - 60)
+run_in(home, [NOW - 2 * 86400, f"--now={NOW}", f"--data-dir={dd_}"])
+later = NOW + 5 * 86400
+write_at(home, f"{HN}/subagents/agent-a.jsonl", in_([asst(later - 60, "sb", M_, i=1000, side=True, sid=HN)], folder("w", "beta")), later)
+o_ = run_in(home, [later - 2 * 86400, f"--now={later}", f"--data-dir={dd_}"])
+check("projects: the session's own log out of reach", sorted(o_["_history"]["days"][local_day(later - 60)]["p"]), ["alpha"])
+shutil.rmtree(home)
+
+
+# A reply is never dropped for what it says: a line separator JSON leaves as it
+# is inside a text, or a tool call whose input looks like a log record.  Nor is
+# it taken for a message, a tool result or a compaction.
+def said(block, first=False):
+    """Two replies, one (the first, or the last) holding this block:
+    [replies counted, turns, unreadable, tool result bytes, compactions]."""
+    a_, b_ = asst(th + 5, "w1", M_, i=10, w=20000, o=5), asst(th + 20, "w2", M_, i=10, r=20000, o=5)
+    (a_ if first else b_)["message"]["content"] = [block]
+    home_ = home_with({HN + ".jsonl": []})
+    dd_ = os.path.join(home_, "data")
+    with open(os.path.join(home_, ".claude", "projects", "p", HN + ".jsonl"), "w", encoding="utf-8", newline="\n") as f:
+        for r_ in [user(th), a_, user(th + 10), b_]:
+            f.write(json.dumps(r_, ensure_ascii=False, separators=(",", ":")) + "\n")
+    os.utime(os.path.join(home_, ".claude", "projects", "p", HN + ".jsonl"), (NOW, NOW))
+    o_ = run_in(home_, [NOW - 2 * 86400, f"--session-id={HN}", f"--now={NOW}", f"--data-dir={dd_}"])
+    with open(os.path.join(dd_, "scan-cache.json")) as f:
+        e_ = list(json.load(f)["files"].values())[0]
+    shutil.rmtree(home_)
+    w_ = o_[str(int(NOW - 2 * 86400))]
+    return [w_["messages"], w_["turns"], o_["_unreadable"], e_["cx"][1], len(e_["compact"])]
+
+
+use = lambda inp: {"type": "tool_use", "id": "t", "name": "x", "input": inp}
+for what, block in (("U+2028", {"type": "text", "text": "one\u2028two"}), ("U+0085", {"type": "text", "text": "one\u0085two"}),
+                    ("compact_boundary", use({"pattern": "compact_boundary"})), ("a user record", use({"type": "user"})),
+                    ("a tool result record", use({"type": "user", "content": [{"type": "tool_result"}]}))):
+    check(f"replies: one that holds {what} still counts, as a reply only", said(block), [2, 2, 0, 0, 0])
+check("replies: a first reply that names the shape record still counts", said(use({"pattern": "api-request-shape"}), True), [2, 2, 0, 0, 0])
+
+# A config folder with brackets in its name: glob reads [1] as a pattern.
+home = home_with({HN + ".jsonl": hunt})
+os.rename(os.path.join(home, ".claude"), os.path.join(home, "cfg[1]"))
+r_ = subprocess.run([sys.executable, "-I", SCAN, str(NOW - 2 * 86400), f"--now={NOW}"], input="{}", capture_output=True, text=True,
+                    env=env_home(home, CLAUDE_CONFIG_DIR=os.path.join(home, "cfg[1]")))
+check("brackets in the config folder's name: the logs are found", json.loads(r_.stdout)[str(NOW - 2 * 86400)]["messages"], 3)
 shutil.rmtree(home)
 
 print("\nFAILURES:", fails)

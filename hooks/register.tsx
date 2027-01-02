@@ -12,7 +12,7 @@ import { manualText } from './manual.js'
 import { AGENT_ROWS, DRILL_ROWS, VOICE_TAG, agentList, agentsTxt, drillCsv, drillFile, drillList, drillWhy, lengthTxt, partsWork, shareTxt, startTxt, workTxt } from './drill.js'
 import type { AgentList, DrillScale } from './drill.js'
 import { TREE, rowsFor } from './typeahead.js'
-import { applyUse, bandRow, creditsCommand, dueReminders, loadExtras, pruneExtras, resetsCommand, seenUse, useText } from './extras.js'
+import { applyUse, bandRow, creditsCommand, dueReminders, isNewUse, loadExtras, pruneExtras, resetsCommand, seenUse, useText } from './extras.js'
 
 // The side pane's id.
 const PANE = 'manapool'
@@ -259,6 +259,7 @@ type IO = {
   notify: (text: string) => Promise<any>
   osa: (text: string) => Promise<RunResult>
   lastReply: () => Promise<number | null>
+  newDay: () => Promise<void>
 }
 
 // The theme as it stands: each value, and the look to draw.  Read while
@@ -348,6 +349,9 @@ async function loadSessions($: any, range: HistRange, force = false) {
   const dayKey = (d: Date) => `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`
   const t = new Date()
   const to = dayKey(t), from = dayKey(new Date(t.getFullYear(), t.getMonth(), t.getDate() - (range - 1)))
+  // A picked day the range no longer holds goes back to all days.
+  const d = (await read($, drillAtom)) as Drill | null
+  if (d?.day && d.day < from) await update($, drillAtom, () => ({ ...d, day: '' }) as any)
   const have = (await read($, sessAtom)) as Sess | null
   // A loading mark older than the read's own time limit was cut off (a reload): read again.
   if (!force && have && have.from === from && have.to === to && !have.error && Date.now() - have.at < (have.loading ? 130000 : 60000)) return
@@ -374,6 +378,18 @@ async function loadSessions($: any, range: HistRange, force = false) {
 // while it shows, and the History pane opening on it.
 async function loadForCost($: any) {
   if ((await read($, hviewAtom)) !== 'cost') return
+  await loadSessions($, ((await read($, rangeAtom)) ?? 30) as HistRange)
+}
+// Past midnight the range's days move on by one, and sessions read for
+// yesterday's no longer fit: an open list said "Reading sessions…" for good.
+// Called by each refresh (every 2 minutes at least): reads them again for the
+// new day, only while the History pane is open on a view that shows them.
+async function sessionsNewDay($: any) {
+  const have = (await read($, sessAtom)) as Sess | null
+  if (!have || have.to === keyOfDay(new Date())) return
+  const open: { id: string }[] = await $.ui.panes().catch(() => [])
+  if (!open.some(p => p.id === HPANE)) return
+  if (!(await read($, drillAtom))) return loadForCost($)
   await loadSessions($, ((await read($, rangeAtom)) ?? 30) as HistRange)
 }
 // Opens the drill-down (or changes it) and reads the sessions it needs.
@@ -557,9 +573,10 @@ export const register: Register = on => {
         // sessions can't both see "not sent yet" and both notify.  wallSent
         // keeps this session from asking again for the same window.
         if (wallSent !== w5.resetsAt) {
-          wallSent = w5.resetsAt
           const won = await io.scan([`--claim=wall5h|${w5.resetsAt}`], '{}', 15000)
-            .then(r => r.exitCode === 0 && JSON.parse(r.stdout).claimed === true).catch(() => false)
+            .then(r => (r.exitCode === 0 ? JSON.parse(r.stdout).claimed === true : null)).catch(() => null)
+          if (won === null) return  // no answer (timeout, error): ask again next refresh
+          wallSent = w5.resetsAt
           if (!won) return
           const resets = clock(Date.parse(w5.resetsAt))
           const text = rw.leftMs <= 0 ? `5H limit reached (resets ${resets}).` : `5H runs out in ${dur(rw.leftMs).startsWith('<') ? '' : '~'}${dur(rw.leftMs)} at this pace (resets ${resets}).`
@@ -727,6 +744,8 @@ export const register: Register = on => {
       wins: [], samples: [], updatedAt: Math.floor(nowMs / 1000), ctx, model, money,
       compactAt: compactOff ? undefined : compactAt || sums._compactAt || undefined,
       session: ses, weights: sums._weights, long: sums._long, handoff: sums._handoff,
+      // typed-in resets and credits: their expiry reminders don't need a meter
+      extras: pruneExtras(loadExtras(await io.get('extras').catch(() => undefined)), nowMs),
       fit: sums._fit, check: null, unpriced: sums._unpriced, unreadable: sums._unreadable, history: sums._history,
     }
     return { nv, sums }
@@ -739,6 +758,7 @@ export const register: Register = on => {
     // waits for the next 30 s tick to show the finished turn.
     if (busy) { again = true; return }
     busy = true
+    void io.newDay().catch(() => undefined)  // not waited for: a read can take seconds
     await io.show(v => (v ? { ...v, refreshing: true } : v))
     try {
       // `/clear` starts a new conversation under a new session id without a
@@ -851,7 +871,7 @@ export const register: Register = on => {
       const xRaw = await io.get('extras').catch(() => undefined)
       let extras = pruneExtras(loadExtras(xRaw), nowMs)
       const use = seenUse(samples, wins, extras)
-      if (use && extras.used?.at !== use.at) {
+      if (use && isNewUse(extras, use)) {
         const won = await io.scan([`--claim=resetUsed|${use.at}`], '{}', 15000)
           .then(r => r.exitCode === 0 && JSON.parse(r.stdout).claimed === true).catch(() => false)
         if (won) {
@@ -976,6 +996,7 @@ export const register: Register = on => {
       // macOS's own notification; the text is ours (numbers and fixed words), quotes stripped anyway
       osa: text => $.process.run(['osascript', '-e', `display notification "${text.replace(/["\\]/g, '')}" with title "Mana Pool"`], { timeoutMs: 10000 }),
       lastReply: () => read($, lastReply),
+      newDay: () => sessionsNewDay($),
     }
     ioRef = io
     drillScan = io.scan
@@ -2233,12 +2254,8 @@ export const register: Register = on => {
       <Button key={`range${r}`} label={`${r}D`} {...(r === range ? { variant: 'primary' } : { plain: true, dimColor: true })}
         onPress={async () => {
           await update($, rangeAtom, () => r)
-          const d = (await read($, drillAtom)) as Drill | null
           // With no drill-down open, only the Cost view needs the sessions (its bars).
-          if (!d) return loadForCost($)
-          const t = new Date(), p2 = (n: number) => String(n).padStart(2, '0')
-          const first = new Date(t.getFullYear(), t.getMonth(), t.getDate() - (r - 1))
-          if (d.day && d.day < `${first.getFullYear()}-${p2(first.getMonth() + 1)}-${p2(first.getDate())}`) await update($, drillAtom, () => ({ ...d, day: '' }) as any)
+          if (!(await read($, drillAtom))) return loadForCost($)
           await loadSessions($, r)
         }} />
     )

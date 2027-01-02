@@ -9,7 +9,7 @@ import { advisorText, dur, historyReply, sinceReset } from '../hooks/numbers.js'
 import { AGENT_ROWS, DRILL_ROWS, agentList, agentsTxt, drillCsv, drillList, drillWhy, partShares, shareTxt } from '../hooks/drill.js'
 import { costlyBars, dayHours, historyView, keyOfDay } from '../hooks/history.js'
 import { rowsFor } from '../hooks/typeahead.js'
-import { applyUse, bandRow, creditsCommand, dueReminders, loadExtras, parseWhen, resetsCommand, seenUse, useOne } from '../hooks/extras.js'
+import { applyUse, bandRow, creditsCommand, dueReminders, isNewUse, loadExtras, parseWhen, resetsCommand, seenUse, useOne } from '../hooks/extras.js'
 import { dataStatus } from '../hooks/manual.js'
 
 const NOW = Date.now()
@@ -2028,10 +2028,10 @@ test('extras: a used reset counts down the one that expires first', () => {
     { id: 2, kind: 'reset', type: 'full', count: 1, expires: at(10, 17) },
     { id: 3, kind: 'reset', type: 'fable', count: 1, expires: at(9, 17) },
   ] })
-  expect(useOne(x, 'full')?.list.map(e => e.id)).toEqual([1, 3])
-  expect(useOne(x, 'fable')?.list.map(e => e.id)).toEqual([1, 2])
-  expect(useOne(x)?.list.map(e => e.id)).toEqual([1, 2])  // no type: the first of any
-  expect(useOne(loadExtras(undefined), 'full')).toBe(null)
+  expect(useOne(x, T0, 'full')?.list.map(e => e.id)).toEqual([1, 3])
+  expect(useOne(x, T0, 'fable')?.list.map(e => e.id)).toEqual([1, 2])
+  expect(useOne(x, T0)?.list.map(e => e.id)).toEqual([1, 2])  // no type: the first of any
+  expect(useOne(loadExtras(undefined), T0, 'full')).toBe(null)
 })
 
 test('extras: the band row shows only when a reset expires soon or a bar runs out', () => {
@@ -3058,4 +3058,221 @@ test('desktop: an error is ink text with the red cross in front', async ($, on) 
   const svgs = ((await ui.findAll({ type: 'Svg' } as any)) as any[]).map(x => String(x.props?.source ?? ''))
   expect(svgs.some(x => x.includes('M4.4 4.4 8.6 8.6M8.6 4.4 4.4 8.6'))).toBe(true)
   await ui.unmount()
+})
+
+// ---------------- bug hunt (0.11.3) ----------------
+test('extras: PM in capitals after a space is read as typed', () => {
+  expect(parseWhen(['2026-12-10', '5:00', 'PM'])?.ms).toBe(at(10, 17))
+  expect(parseWhen(['2026-12-10', '5:00', 'AM'])?.ms).toBe(at(10, 5))
+  // "5 PM" is a time, not five resets
+  expect(resetsCommand('add full 2026-12-10 5 PM', loadExtras(undefined), T0).next?.list[0]).toMatchObject({ count: 1, expires: at(10, 17) })
+  expect(creditsCommand('add 500 weekly 2027-01-08 11:59 PM Claude Duet', loadExtras(undefined), T0).next?.list[0]).toMatchObject({ name: 'Claude Duet', expires: new Date(2027, 0, 8, 23, 59).getTime() })
+})
+
+test('extras: a used reset is never one that had expired, unless nothing else is listed', () => {
+  const x = loadExtras({ list: [
+    { id: 1, kind: 'reset', type: 'full', count: 1, expires: T0 - HR },
+    { id: 2, kind: 'reset', type: 'full', count: 1, expires: T0 + 9 * DY },
+    { id: 3, kind: 'reset', type: 'fable', count: 1, expires: T0 - HR },
+  ] })
+  expect(useOne(x, T0, 'full')?.list.map(e => e.id)).toEqual([1, 3])
+  expect(useOne(x, T0, 'fable')?.list.map(e => e.id)).toEqual([1, 2])
+  expect(applyUse(x, { at: T0 / 1000, type: 'full', kind: 'seven_day', from: 80, to: 0 }).next.list.map(e => e.id)).toEqual([1, 3])
+  // an expired Fable reset doesn't make a 5H-only drop read as Fable
+  const m5 = [{ at: T0 / 1000, kind: 'five_hour', pct: 0, resetsAt: 'a', rs: 70 }]
+  expect(seenUse(m5 as any, [{ kind: 'five_hour', pct: 0, resetsAt: 'a' }] as any, x)?.type).toBe('full')
+})
+
+test('extras: one use counts once after its 5H window has ended', () => {
+  const m7 = { at: 1000, kind: 'seven_day', pct: 1, resetsAt: 'w', rs: 79 }, m5 = { at: 1060, kind: 'five_hour', pct: 0, resetsAt: 'a', rs: 60 }
+  const wins = (r5: string) => [{ kind: 'five_hour', pct: 0, resetsAt: r5 }, { kind: 'seven_day', pct: 1, resetsAt: 'w' }]
+  let x = loadExtras({ list: [{ id: 1, kind: 'reset', type: 'full', count: 3, expires: T0 }] }), claims = 0
+  const scan = (samples: unknown[], r5: string) => {
+    const use = seenUse(samples as any, wins(r5) as any, x)
+    if (use && isNewUse(x, use)) { claims++; x = applyUse(x, use).next }
+  }
+  scan([m7], 'a')        // 7D drops first ...
+  scan([m7, m5], 'a')    // ... then 5H: the same use
+  scan([m7, m5], 'b')    // the 5H window ends, and its mark with it
+  expect(x.list[0]?.count).toBe(2)
+  expect(claims).toBe(2)
+  // applyUse alone refuses it too (another session counted it meanwhile)
+  expect(applyUse(x, { at: 1000, type: 'full', kind: 'seven_day', from: 80, to: 1 })).toEqual({ next: x, told: false })
+})
+
+// A 7D window at 100,000 units per 1%: 60%, a used reset, then 70%.
+const RESET7 = iso(NOW + 2 * 86400e3), S0 = NOW / 1000
+const reset7 = (more: unknown[] = []) => viewOf(5, 70, {
+  wins: [{ kind: 'seven_day', pct: 70, resetsAt: RESET7, tokens: { ...tok, units: 13e6, listUnits: 13e6 } },
+    { kind: 'five_hour', pct: 5, resetsAt: iso(NOW + 3600e3), tokens: { ...tok, units: 1e6, listUnits: 1e6 } }],
+  samples: [{ at: S0 - 4 * 86400, kind: 'seven_day', pct: 60, lu: 6e6, resetsAt: RESET7 },
+    { at: S0 - 3 * 86400, kind: 'seven_day', pct: 0, lu: 6e6, resetsAt: RESET7, rs: 60 },
+    { at: S0 - 60, kind: 'seven_day', pct: 70, lu: 13e6, resetsAt: RESET7 }, ...more],
+  history: trendDays(),
+}) as any
+// The words of a chart's tooltips: [first line, every other line] each.
+const tipsOf = (svg: string) => [...svg.matchAll(/<text[^>]*>((?:<tspan[^>]*>[^<]*<\/tspan>)+)<\/text>/g)].map(m => [...m[1]!.matchAll(/>([^<]*)<\/tspan>/g)].map(t => t[1]!))
+
+test('History: after a used reset, % of 7D counts the points it gave back', () => {
+  expect(Math.round(historyView(reset7(), [], 7, null, NOW).per7)).toBe(100000)
+})
+
+test('7D pace: estimated weeks are measured past a used reset', () => {
+  // this week: 20% by now.  The same work with a reset at 12% on the way.
+  const plain = est7(40), ra = plain.wins[0]!.resetsAt
+  const used = { ...plain, wins: [{ ...plain.wins[0]!, pct: 14 }], samples: [
+    { at: S0 - 2 * 86400, kind: 'seven_day', pct: 6, resetsAt: ra }, { at: S0 - 86400, kind: 'seven_day', pct: 0, resetsAt: ra, rs: 6 },
+    { at: S0 - 1, kind: 'seven_day', pct: 14, resetsAt: ra }] }
+  const usual = (v: any) => tipsOf(historyView(v, [], 30, null, NOW).pace7!.svg).map(t => t.find(l => /^Usual ~/.test(l)))
+  expect(usual(used)).toEqual(usual(plain))
+})
+
+test('Pace tooltips: after a used reset, the reading, not the old high', () => {
+  const ra5 = iso(NOW + 3600e3), st5 = S0 - 4 * 3600
+  const hv = historyView(reset7([
+    { at: st5 + 1800, kind: 'five_hour', pct: 80, resetsAt: ra5 }, { at: st5 + 3600, kind: 'five_hour', pct: 0, resetsAt: ra5, rs: 80 },
+    { at: st5 + 7200, kind: 'five_hour', pct: 5, resetsAt: ra5 }]), [], 7, null, NOW)
+  const t5 = tipsOf(hv.pace!.svg).filter(t => /^1h 30m/.test(t[0]!)).flat()
+  expect(t5.find(l => l.startsWith('This window'))).toMatch(/^This window 0%/)
+  // 7D: 60% two and a half days... 60% until day 2, then 0% until just now
+  const t7 = tipsOf(hv.pace7!.svg).map(t => t.find(l => l.startsWith('This week'))).filter(Boolean)
+  expect(t7[7]).toMatch(/^This week 60%/)   // day 1.75
+  expect(t7[12]).toMatch(/^This week 0%/)   // day 3
+})
+
+// Only where the clocks change on these days (New York); CI runs in UTC.
+test('5H windows at 30D: each window on its own day when the clocks change', () => {
+  const led = (start: number) => ({ kind: 'five_hour', resetsAt: iso((start + 18000) * 1000), start, end: start + 18000, pct: 50, seen: 0, units: 5e6, per1: 1e5,
+    tokens: [0, 0, 0, 0], models: ['Opus'], outside: 0, weights: 'list', at: start, readings: 2, rule: 4, orule: 3 })
+  const days = (y: number, m: number, d: number, h: number, mi: number) => {
+    const t = new Date(y, m, d, h, mi).getTime() / 1000, v: any = { wins: [], samples: [], updatedAt: 0, history: { full: true, days: {} } }
+    const svg = historyView(v, [led(t - 5 * 86400), led(t)] as any, 30, null, new Date(y, m, d + 9, 12).getTime()).windows!.svg
+    return tipsOf(svg).filter(x => x.some(l => l === '1 window')).map(x => x[0])
+  }
+  if (new Date(2026, 10, 2).getTime() - new Date(2026, 10, 1).getTime() === 25 * 3600e3) {
+    expect(days(2026, 10, 1, 23, 30)[1]).toMatch(/Nov 1$/)   // the 25th hour of the day
+  }
+  if (new Date(2026, 2, 9).getTime() - new Date(2026, 2, 8).getTime() === 23 * 3600e3) {
+    const d = days(2026, 2, 9, 0, 30)
+    expect(d.length).toBe(2)   // not on Mar 8 as well
+    expect(d[1]).toMatch(/Mar 9$/)
+  }
+  const d = days(2026, 5, 10, 23, 30)
+  expect(d[1]).toMatch(/Jun 10$/)
+})
+
+test('History labels: an idle day is 0%, and the rest of the start-up parts say their size', () => {
+  const v = reset7()
+  const ks = Object.keys(v.history.days).sort()
+  delete v.history.days[ks.at(-2)!]
+  Object.assign(v.history.days[ks.at(-1)!], { su: [200000, 150000, 3], sp: Object.fromEntries(Array.from({ length: 13 }, (_, i) => [`P${i} MCP`, 5000 + i * 1000])) })
+  const hv = historyView(v, [], 7, null, NOW)
+  expect(hv.text.find(t => t.label === 'Daily')!.rest).toMatch(/ 0%( ·|$)/)
+  expect(hv.text.find(t => t.label === 'Daily')!.rest).not.toMatch(/ 0% · .* 0%/)
+  const tips = tipsOf(hv.suTrend!.svg).flat()
+  expect(tips.find(l => / more/.test(l))).toBe('3 more, up to 7k each')
+  expect(historyView({ ...v, samples: [], wins: [], money: { scale: 1, gap: null, turns: {} } }, [], 7, null, NOW).text.find(t => t.label === 'Daily')!.rest).toMatch(/ ~?\$0( ·|$)/)
+})
+
+// A session from its start, with every call it makes answered here.
+const startSession = async ($: any, on: any, o: { usage: () => unknown; run: (argv: string[]) => unknown; store?: Record<string, unknown>; view?: unknown; more?: Record<string, [string, unknown]> }) => {
+  const got = { views: [] as any[], sets: [] as [string, any][], toasts: [] as string[], argvs: [] as string[][] }
+  on('process.run', (_: unknown, e: any) => {
+    const argv = [...(e.argv ?? [])] as string[]
+    got.argvs.push(argv)
+    const out = argv.includes('-c') ? '3' : o.run(argv)
+    return { value: { exitCode: out === null ? 1 : 0, stdout: typeof out === 'string' ? out : JSON.stringify(out), stderr: '' } } as any
+  })
+  on('command.register', () => ({ value: { command: 'manapool' } }))
+  on('session.start', (_: unknown, e: any) => ({ cwd: e.cwd }))
+  on('session.id', () => ({ value: 'test-session' }))
+  on('session.usage', () => ({ value: o.usage() }) as any)
+  on('session.model', () => ({ value: 'claude-sonnet-5-5' }))
+  on('fs.read', () => ({ value: '{"version":"0.0.0"}' }))
+  on('store.get', (_: unknown, e: any) => ({ value: o.store?.[e?.key] }))
+  on('store.set', () => ({ value: undefined }))
+  on('store.keys', () => ({ value: [] }))
+  on('store.delete', () => ({ value: undefined }))
+  on('ui.toast', (_: unknown, e: any) => { got.toasts.push(JSON.stringify(e)); return { value: undefined } })
+  on('ui.notify', () => ({ value: { isSent: true, channel: 'client' as const } }))
+  on('clock.now', () => ({ value: Date.now() }))
+  on('clock.sleep', () => ({ value: undefined }))
+  on('turn.start', (_: unknown, e: any) => ({ turnId: e.turnId ?? 'k' }))
+  on('turn.complete', () => ({ text: '' }))
+  on('state.set', (_: unknown, e: any) => {
+    got.sets.push([e.key, e.value?.value])
+    if (e.key === 'view') got.views.push(e.value?.value)
+    return { value: { isSet: true, version: 2 } }
+  })
+  seedState(on, { view: ['view-3', o.view ?? viewOf(12, 30)], mode: ['mode-3', 'full'], ...o.more })
+  return got
+}
+const SCANNED = { _samples: [], _check: null, _session: undefined }
+
+test('API key: typed-in resets and credits are kept, and their reminder goes out', async ($, on) => {
+  on('clock.every', () => ({ value: undefined }))
+  const got = await startSession($, on, {
+    usage: () => ({ startedAt: Date.now() - 600e3, rateLimits: [], cost: { usd: 0.07 } }),
+    run: argv => (argv.some(a => a.startsWith('--claim=')) ? { claimed: true } : SCANNED),
+    store: { extras: { list: [{ id: 1, kind: 'credit', amount: 100, name: 'API credits', expires: NOW + 2 * DY }] } },
+    view: { wins: [], samples: [], updatedAt: 0 },
+  })
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true } as any)
+  await wait(400)
+  expect(got.views.filter(Boolean).find(v => v.money)?.extras?.list?.length).toBe(1)
+  expect(got.toasts.some(t => /API credits expires/.test(t))).toBe(true)
+})
+
+test('5H runs out: a claim with no answer is asked again, then sent once', async ($, on) => {
+  on('clock.every', () => ({ value: undefined }))
+  let asked = 0, answers = false
+  const got = await startSession($, on, {
+    usage: () => ({ rateLimits: [{ kind: 'five_hour', percentUsed: 100, resetsAt: iso(NOW + 2 * 3600e3) }] }),
+    run: argv => (argv.some(a => a.startsWith('--claim=wall5h')) ? (asked++, answers ? { claimed: true } : null) : SCANNED),
+  })
+  const reached = () => got.toasts.filter(t => /5H limit reached/.test(t)).length
+  const turn = async (id: string) => {
+    await ($ as any).turn.start({ turnId: id, text: 'hi' })
+    await ($ as any).turn.complete({ turnId: id, text: '', answer: '', reason: 'answer' })
+    await wait(400)
+  }
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true } as any)
+  await wait(400)
+  expect(asked > 0).toBe(true)
+  expect(reached()).toBe(0)
+  answers = true
+  await turn('a')
+  expect(reached()).toBe(1)
+  const n = asked
+  await turn('b')
+  expect([asked, reached()]).toEqual([n, 1])
+})
+
+// The list was read for the days up to yesterday, and midnight has passed
+// since.  A turn's end brings the next refresh.
+const midnight = async ($: any, on: any, paneOpen: boolean, day = '') => {
+  on('clock.every', () => ({ value: undefined }))
+  on('ui.panes', () => ({ value: paneOpen ? [{ id: 'manapool-history', isShown: true, isFocused: false }] : [] }))
+  const stale = { from: dayKeyOf(+dayBack(7)), to: YESTERDAY, at: NOW - 7200e3, rows: drillRows() }
+  const got = await startSession($, on, {
+    usage: () => ({ rateLimits: [] }),
+    run: argv => (argv.includes('--sessions') ? { sessions: [], why: {}, parts: {}, agents: {}, voice: [] } : SCANNED),
+    more: { range: ['range-1', 7], drill: ['drill-1', { day, project: '' }], sess: ['sess-1', stale] },
+  })
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true } as any)
+  await ($ as any).turn.start({ turnId: 'a', text: 'hi' })
+  await ($ as any).turn.complete({ turnId: 'a', text: '', answer: '', reason: 'answer' })
+  await wait(400)
+  return { reads: got.argvs.filter(a => a.includes('--sessions')).length, sets: got.sets }
+}
+test('Drill-down left open past midnight: the sessions are read again for the new day', async ($, on) => {
+  const { reads, sets } = await midnight($, on, true, dayKeyOf(+dayBack(7)))
+  expect(reads > 0).toBe(true)
+  const last = sets.filter(([k]) => k === 'sess').at(-1)?.[1]
+  expect([last?.from, last?.to, last?.loading]).toEqual([dayKeyOf(+dayBack(6)), TODAY, undefined])
+  // the day picked has left the range: back to all days
+  expect(sets.find(([k]) => k === 'drill')?.[1]?.day).toBe('')
+})
+test('Past midnight with the History pane closed: nothing is read', async ($, on) => {
+  expect((await midnight($, on, false)).reads).toBe(0)
 })
