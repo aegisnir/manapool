@@ -2,7 +2,7 @@
 // `HW` (chart width) lives here because historyView changes it while drawing.
 
 import type { ByTimeCell, HistDay, LedgerRow, Sample, Sess, TrendRow, View } from '../types'
-import { LISTW, SPAN, UNITS_PER_USD, WHY_HIGH, WHY_MIN, cap, causesOf, current, derive, dollarTxt, dur, esc, fmt, herePer1, herePts, keyOf, median, pctTxt, quant, usd } from './numbers.js'
+import { LISTW, SPAN, UNITS_PER_USD, WHY_HIGH, WHY_MIN, cap, causesOf, current, derive, dollarTxt, dur, esc, fmt, herePer1, herePts, keyOf, median, mostUsed, pctAt, pctTxt, quant, usd } from './numbers.js'
 import { AMBER, AMBER_INK, FONT, PART_COLS, PART_OTHER, CARD, DIM, DOWN, EMPTY, GRID, HIST, HOVER_CSS, INK, ME, MODEL_COL, NEW, RED, REREAD_OP, SESS_COLS, SEVEN, STARTUP, TILE, TOOLRES, UP, duoOf, hexOk, mixV, paint, pair, palette, rgb, shiftEnd, shiftStart, tipOk } from './look.js'
 import type { Ok } from './look.js'
 import { partShares } from './drill.js'
@@ -258,10 +258,12 @@ export const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last
   const spanName = (a: number, z: number) => (a === z ? longDay(keys[a]!) : `${shortDay(keys[a]!)} to ${shortDay(keys[z]!)}`)
 
   // Work units -> % of the 7D limit: the current 7D window's highest reading
-  // (its units over its percent, weighed by the window's model mix f7), else
+  // (its units over its percent, with any points a used reset gave back, weighed by the window's model mix f7), else
   // the ledger's finished 7D windows.
-  const tick7 = v.samples.filter(s => s.kind === 'seven_day' && (s.lu ?? 0) > 0 && s.pct >= 3 && (!w7 || s.resetsAt === w7.resetsAt))
-    .sort((a, b) => b.pct - a.pct)[0]
+  const win7 = new Map<string, Sample[]>()
+  for (const s of v.samples) if (s.kind === 'seven_day' && (!w7 || s.resetsAt === w7.resetsAt)) win7.set(s.resetsAt ?? '', [...(win7.get(s.resetsAt ?? '') ?? []), s])
+  const tick7 = [...win7.values()].map(l => mostUsed(l, s => (s.lu ?? 0) > 0)).filter(t => !!t && t.pts >= 3)
+    .sort((a, b) => b!.pts - a!.pts)[0]
   const led7 = ledger.filter(r => r.kind === 'seven_day' && herePer1(r) > 0 && current(r)).map(herePer1)
   // The reading's units are work here only, but its percent also holds use
   // elsewhere.  Add this 7D window's elsewhere units (by day, from its start
@@ -269,10 +271,10 @@ export const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last
   // stack past it: the same gap shown twice.
   const w7start = w7?.resetsAt ? Date.parse(w7.resetsAt) - 7 * 86400e3 : 0
   const e7 = w7start ? Object.entries(D).filter(([k]) => dayOfKey(k).getTime() >= new Date(w7start).setHours(0, 0, 0, 0)).reduce((a, [, b]) => a + (b.e ?? 0), 0) : 0
-  const per7 = money ? 0 : tick7 ? ((tick7.lu as number) * f7 + e7) / tick7.pct : led7.length ? median(led7) * f7 : 0
+  const per7 = money ? 0 : tick7 ? ((tick7.s.lu as number) * f7 + e7) / tick7.pts : led7.length ? median(led7) * f7 : 0
   const unit = money ? '$' : per7 > 0 ? '% of 7D' : 'work units'
   const val = (u: number) => (money ? (u / UNITS_PER_USD) * (money.day ?? money.scale) : per7 > 0 ? u / per7 : u)
-  const valTxt = (u: number) => (money ? `~${dollarTxt(val(u))}` : per7 > 0 ? pctTxt(val(u)) : fmt(u))
+  const valTxt = (u: number) => (u <= 0 ? (money ? '$0' : per7 > 0 ? '0%' : '0') : money ? `~${dollarTxt(val(u))}` : per7 > 0 ? pctTxt(val(u)) : fmt(u))
   const tick = (x: number) => (money ? `$${+x.toFixed(x < 10 ? 1 : 0)}` : per7 > 0 ? `${+x.toFixed(1)}%` : fmt(x))
   const d = derive(v, last, now)
   const text: TextRow[] = []
@@ -579,7 +581,7 @@ export const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last
     const sx = (m: number) => x0 + (m / 300) * (HW - x0 - 4), sy = (p: number) => base - (Math.min(100, p) / 100) * (base - top)
     const byWin = byWindow('five_hour')
     const startOf = (ra: string) => Date.parse(ra) / 1000 - SPAN.five_hour
-    const at = (ss: Sample[], st: number, m: number) => ss.reduce((p, s) => (s.at <= st + m * 60 ? Math.max(p, s.pct) : p), 0)
+    const at = (ss: Sample[], st: number, m: number) => pctAt(ss, st + m * 60)
     const past = [...byWin.entries()].filter(([ra, ss]) => ra !== w5.resetsAt && Date.parse(ra) <= now && ss.length >= 2 && Math.max(...ss.map(s => s.pct)) >= 2
         && startOf(ra) * 1000 >= now - range * 86400e3)
       .sort((a, b) => Date.parse(a[0]) - Date.parse(b[0]))
@@ -725,8 +727,8 @@ export const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last
     const lifted = (a: number, b: number) => work(a, b) + (lift - 1) * unseen(a, b)
     // work per 1%: the top reading of a week counts its work from the week's start
     const rateOf = (wst: number, ss: Sample[]) => {
-      const tp = ss.reduce((m, s) => (s.pct > m.pct ? s : m), ss[0]!)
-      return tp.pct >= EST_MIN && wst >= covered ? lifted(wst, tp.at) / tp.pct : 0
+      const tp = mostUsed(ss)
+      return tp && tp.pts >= EST_MIN && wst >= covered ? lifted(wst, tp.s.at) / tp.pts : 0
     }
     const rates = seen.map(([ra, ss]) => rateOf(startOf(ra), ss)).filter(r => r > 0)
     const cur = byWindow('seven_day').get(ra7) ?? []
@@ -777,7 +779,7 @@ export const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last
     const sx = (dd: number) => x0 + (dd / 7) * (HW - x0 - 4), sy = (p: number) => base - (Math.min(100, p) / 100) * (base - top)
     const byWin = byWindow('seven_day')
     const startOf = (ra: string) => Date.parse(ra) / 1000 - SPAN.seven_day
-    const at = (ss: Sample[], st: number, dd: number) => ss.reduce((p, s) => (s.at <= st + dd * DAY ? Math.max(p, s.pct) : p), 0)
+    const at = (ss: Sample[], st: number, dd: number) => pctAt(ss, st + dd * DAY)
     const past = [...byWin.entries()].filter(([ra, ss]) => ra !== w7.resetsAt && Date.parse(ra) <= now && ss.length >= 2)
       .sort((a, b) => Date.parse(a[0]) - Date.parse(b[0])).slice(-12)
     // Every past week with readings counts as measured, however late its
@@ -1096,11 +1098,13 @@ export const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last
         // 30D and 90D: a column per day; the day's highest climb as a bar, the
         // middle of its windows' work per 1% as a dot, a line for their range
         const cw = (HW - x0) / keys.length, bw = Math.max(1.5, cw - (cw > 6 ? 2 : 1))
-        const dayWins = keys.map(k => { const a = dayOfKey(k).setHours(0, 0, 0, 0) / 1000; return all.filter(w => w.st >= a && w.st < a + DAY) })
+        // from midnight to the next: 23 or 25 hours when the clocks change
+        const edges = (k: string): [number, number] => [dayOfKey(k).setHours(0, 0, 0, 0) / 1000, dayOfKey(k).setHours(24, 0, 0, 0) / 1000]
+        const dayWins = keys.map(k => { const [a, z] = edges(k); return all.filter(w => w.st >= a && w.st < z) })
         out += back7
         keys.forEach((k, i) => {
-          const a = dayOfKey(k).setHours(0, 0, 0, 0) / 1000, x = x0 + i * cw, ws = dayWins[i]!
-          if (a + DAY <= first) return
+          const x = x0 + i * cw, ws = dayWins[i]!
+          if (edges(k)[1] <= first) return
           if (!ws.length) { out += `<rect x="${x}" y="${top}" width="${cw}" height="${laneH}" fill="url(#wIdle)"/>`; return }
           const pk = Math.max(...ws.map(w => w.peak))
           // the bar split by the models behind that day's highest window, in
@@ -1541,7 +1545,7 @@ export const historyView = (v: View, ledger: LedgerRow[], range: HistRange, last
             for (const k of keys.slice(a, z + 1)) for (const [p, t] of Object.entries(hist?.days?.[k]?.sp ?? {})) (parts[p] ??= []).push(t)
             const list = Object.entries(parts).map(([p, t]) => [p, median(t)] as const).sort((x, y) => y[1] - x[1])
             list.slice(0, 10).forEach(([p, t]) => lines.push({ s: `${nm(p)} ${fmt(t)}`, key: { col: colOf(p) } }))
-            if (list.length > 10) lines.push(`${list.length - 10} more, under 1k each`)
+            if (list.length > 10) lines.push(`${list.length - 10} more, up to ${fmt(list[10]![1])} each`)
           }
         } else lines.push('No sessions began')
         hv += hover(hitRect(x0 + a * sx, top, (z - a + 1) * sx, base - top), a === z ? crossX(cx, top, base) : `<rect x="${x0 + a * sx}" y="${top}" width="${(z - a + 1) * sx}" height="${base - top}" fill="${INK}" fill-opacity=".07"/>`,

@@ -5,6 +5,18 @@ All notable changes to Mana Pool.  Versions follow `version` in `.claude-plugin/
 ## Unreleased (0.11.3)
 
 - **Logs reached through a link count once.**  When a project's log folder has a second name (a symbolic link to it), `scan.py` read its logs under both.  Tokens were right, but subagent logs, turns and cache misses doubled, in the band and in the session lists, and could name the wrong cause for a session.  Each log is now read once, and days already kept are corrected from the logs still on this computer (the same background read as the first history fill).
+- **Cache misses in the session lists count once.**  A reply is logged again for each part of it that streams, and **Sessions** and its export counted every copy, so far too many sessions got "Cache misses" as their cause.  A fork's copy of its parent's reply no longer counts for the fork either.  In **Costliest sessions** and **Main causes**, a session's first reply could count as a miss when it streamed for more than a second.  Both now agree.
+- **Subagent work is filed under its session's project.**  In **Projects**, a subagent that worked in another folder put its work under that folder.  Past days are refiled from the logs still on this computer; days whose logs are gone stay as they were.
+- **No reply is dropped for what it says.**  A reply or a tool result holding a Unicode line separator, or a tool call whose input looks like a log record, was skipped.  The first scan after updating reads every log once more.
+- **A Claude config folder with `[` or `]` in its path works.**  Its logs were not found.
+- **`/manapool resets add full 2026-12-10 5:00 PM` means 5 PM.**  Capital AM or PM after a space was ignored: `5:00 PM` was saved as 5 AM, and `5 PM` as five resets.  The same in `credits add`.  Check anything you typed that way with `/manapool resets` and `/manapool credits`.
+- **One used limit reset counts once.**  When the 7D meter dropped a scan before the 5H one, the same reset was counted down again once that 5H window ended.  And a used reset is no longer taken from one that had already expired while another is banked.
+- **% of 7D stays right after a used reset.**  The points a reset gives back were left out once the meter passed its old high, so History's shares read too low.  The 7D pace estimates had the same fault, and the **5H pace** and **7D pace** tooltips showed the old high instead of the reading.
+- **API-key mode keeps your resets and credits**, so their expiry reminders go out, and a reset close to expiring shows on the band as it does with a meter.
+- **A session list left open past midnight loads the new day.**  It stayed on "Reading sessions…".
+- **5H windows at 30D and 90D** puts each window on its own day when the clocks change.
+- **The "5H runs out" alert asks again** when its check across sessions gets no answer.  It was dropped for that window.
+- **Labels.**  A day with no work reads 0%, not <0.01%, and the start-up parts past the tenth say their real size instead of "under 1k each".
 
 ## 0.11.2 (2027-01-01)
 

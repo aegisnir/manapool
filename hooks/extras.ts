@@ -59,6 +59,7 @@ export const when = (ms: number, now: number, zone = false) => {
 }
 
 const nextId = (x: Extras) => x.list.reduce((m, e) => Math.max(m, e.id), 0) + 1
+const live = (e: Extra, now: number) => e.expires > now
 const resets = (x: Extras) => x.list.filter(e => e.kind === 'reset').sort((a, b) => a.expires - b.expires)
 const credits = (x: Extras) => x.list.filter(e => e.kind === 'credit').sort((a, b) => a.expires - b.expires)
 
@@ -78,7 +79,7 @@ export const parseWhen = (words: string[]): { ms: number; used: Set<number> } | 
   words.forEach((w, i) => {
     if (used.has(i)) return
     // "5" alone is a count, not a time: a time has a colon or am/pm
-    const lw = (w + (/^(am|pm)$/.test(words[i + 1] ?? '') ? words[i + 1] : '')).toLowerCase()
+    const lw = (w + (/^(am|pm)$/i.test(words[i + 1] ?? '') ? words[i + 1] : '')).toLowerCase()
     const t = TIME_RE.exec(lw)
     if (!t || (!t[2] && !t[3])) return
     let hh = +t[1]!
@@ -130,7 +131,7 @@ export const resetsCommand = (args: string, x: Extras, now: number): { text: str
   if (verb === 'used') {
     const type = (w[1] ?? '').toLowerCase()
     if (type && !(TYPES as readonly string[]).includes(type)) return { text: 'Types: full, fable.' }
-    const next = useOne(x, (type || undefined) as ResetUse['type'] | undefined)
+    const next = useOne(x, now, (type || undefined) as ResetUse['type'] | undefined)
     if (!next) return { text: 'No reset of that type is listed.' }
     return { text: `Counted.  ${leftText(next, now)}`, next }
   }
@@ -144,17 +145,19 @@ export const resetsCommand = (args: string, x: Extras, now: number): { text: str
 }
 
 // Counts one reset of `type` down: the one that expires first, as claude.ai's
-// own button does.  No type, or none of it listed: the first of any type.
-// `took` is the one counted down (null: none listed).
-const takeOne = (x: Extras, type?: ResetUse['type']): { next: Extras; took: ResetUse['took'] } => {
-  const R = resets(x)
-  const e = R.find(o => !type || o.type === type) ?? (type ? undefined : R[0])
+// own button does.  No type: the first of any type.  One that had expired by
+// `now` (the moment of use) can't have been the one used, so it is taken only
+// when nothing else is listed (a use is seen a little after it happens).
+// `took` is the one counted down (undefined: none listed).
+const takeOne = (x: Extras, now: number, type?: ResetUse['type']): { next: Extras; took: ResetUse['took'] } => {
+  const R = resets(x).filter(o => !type || o.type === type)
+  const e = R.find(o => live(o, now)) ?? R[0]
   if (!e) return { next: x, took: undefined }
   const list = x.list.map(o => (o.id === e.id ? { ...o, count: (o.count ?? 1) - 1 } : o)).filter(o => o.kind !== 'reset' || (o.count ?? 0) > 0)
   return { next: { ...x, list }, took: { id: e.id, type: e.type!, expires: e.expires } }
 }
-export const useOne = (x: Extras, type?: ResetUse['type']): Extras | null => {
-  const r = takeOne(x, type)
+export const useOne = (x: Extras, now: number, type?: ResetUse['type']): Extras | null => {
+  const r = takeOne(x, now, type)
   return r.took ? r.next : null
 }
 
@@ -173,20 +176,25 @@ const giveBack = (x: Extras, t: NonNullable<ResetUse['took']>): Extras => {
 // 5H-only mark after a 7D one changes nothing (7D tells the type apart).
 // told: whether the user should hear about it.
 const SAME_USE_S = 900
+// Whether a use seen on the meter is still to be counted.  One no newer than
+// the last counted is not: when a 5H window ends, its reset mark goes with it
+// and the older 7D mark of the same use is the newest left.
+export const isNewUse = (x: Extras, use: ResetUse) => !x.used || use.at > x.used.at
 export const applyUse = (x: Extras, use: ResetUse): { next: Extras; told: boolean } => {
-  const prev = x.used
-  if (prev && use.at > prev.at && use.at - prev.at <= SAME_USE_S) {
+  if (!isNewUse(x, use)) return { next: x, told: false }
+  const prev = x.used, now = use.at * 1000
+  if (prev && use.at - prev.at <= SAME_USE_S) {
     const keep = use.kind === 'five_hour' && prev.kind === 'seven_day'
     if (keep || prev.type === use.type) return { next: { ...x, used: { ...(keep ? prev : use), at: use.at, took: prev.took } }, told: false }
-    const r = takeOne(prev.took ? giveBack(x, prev.took) : x, use.type)
+    const r = takeOne(prev.took ? giveBack(x, prev.took) : x, now, use.type)
     return { next: { ...r.next, used: { ...use, took: r.took } }, told: true }
   }
-  const r = takeOne(x, use.type)
+  const r = takeOne(x, now, use.type)
   return { next: { ...r.next, used: { ...use, took: r.took } }, told: true }
 }
 
 const leftText = (x: Extras, now: number) => {
-  const R = resets(x).filter(e => e.expires > now)
+  const R = resets(x).filter(e => live(e, now))
   if (!R.length) return 'No resets left.'
   return R.map(e => `${e.count} ${typeName(e.type!)} left (${when(e.expires, now)})`).join(', ') + '.'
 }
@@ -267,7 +275,7 @@ export const restoresTxt = (type: 'full' | 'fable', p7: number | undefined, w7: 
 // second; amber "Expires in N" for the first.  Null: no row.
 export const bandRow = (x: Extras | undefined, now: number, p7: number | undefined, w7: Win | undefined, runsOut: boolean):
   { lead: string; rest: string; pill: Pill | null } | null => {
-  const R = resets(x ?? NO_EXTRAS).filter(e => e.expires > now)
+  const R = resets(x ?? NO_EXTRAS).filter(e => live(e, now))
   if (!R.length) return null
   const first = R[0]!
   const soon = first.expires - now <= SOON_MS
@@ -318,7 +326,7 @@ export const seenUse = (samples: Sample[], wins: Win[], x: Extras): ResetUse | n
   const newest = Math.max(...marks.map(s => s.at))
   const group = marks.filter(s => newest - s.at <= 120)
   const m7 = group.find(s => s.kind === 'seven_day'), m5 = group.find(s => s.kind === 'five_hour')
-  const banked = resets(x)
+  const banked = resets(x).filter(e => live(e, newest * 1000))
   const type: ResetUse['type'] = m7 ? (m7.pct <= 2 ? 'full' : 'fable') : banked.some(e => e.type === 'fable') ? 'fable' : 'full'
   const m = m7 ?? m5!
   return { at: newest, type, kind: m.kind, from: m.pct + (m.rs ?? 0), to: m.pct }
