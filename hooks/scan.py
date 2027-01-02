@@ -653,7 +653,7 @@ oldest = max(oldest, now - 29 * 86400)
 # Without a data folder (tests, --export) it simply reads everything.
 # ---------------------------------------------------------------------------
 CACHE_FILE = os.path.join(data_dir, "scan-cache.json") if data_dir else ""
-CACHE_V = 9   # bump when the record layout below changes: forces a full re-read (4: start-up parts, context split; 5: advisor calls; 6: a reply's context, thinking; 7: unreadable replies; 8: the session each record names; 9: voice calls)
+CACHE_V = 10  # bump when the record layout below changes: forces a full re-read (4: start-up parts, context split; 5: advisor calls; 6: a reply's context, thinking; 7: unreadable replies; 8: the session each record names; 9: voice calls; 10: replies that were dropped, see lines_of)
 HEAD = 4096   # bytes fingerprinted at the start of each file
 
 
@@ -666,7 +666,7 @@ def log_paths():
     id and a subagent's place are read from the path.  A file that only links
     lead to keeps the first name found."""
     real_root, real_dir, found = os.path.realpath(ROOT), {}, {}
-    for path in glob.glob(os.path.join(ROOT, "**", "*.jsonl"), recursive=True):
+    for path in glob.glob(os.path.join(glob.escape(ROOT), "**", "*.jsonl"), recursive=True):
         folder, name = os.path.split(path)
         if folder not in real_dir:  # once per folder: resolving every file costs more
             real_dir[folder] = os.path.realpath(folder)
@@ -674,6 +674,14 @@ def log_paths():
         if real not in found or real == real_root + path[len(ROOT):]:
             found[real] = path
     return list(found.values())
+
+
+def lines_of(raw):
+    """A transcript's records, one per line.  Only a line feed ends one:
+    splitlines() also cuts at characters JSON leaves as they are inside a
+    text (U+2028, U+2029, U+0085), which broke that record in two and lost
+    the reply it held."""
+    return raw.decode("utf-8", errors="ignore").split("\n")
 
 
 CWD_RE = re.compile(r'"cwd":"((?:[^"\\]|\\.)*)"')
@@ -807,6 +815,10 @@ def parse(lines, prev=None):
             sids.append(s_)
         return sids.index(s_)
 
+    # A line is picked out by a word in it, which is fast, but the same word can
+    # stand in a reply (a tool call whose input is a log record, say).  So each
+    # kind below also checks what the record says it is, and a reply goes on
+    # to be counted.  A damaged line is taken for what it looks like.
     for line in lines:
         if not rec["cwd"] and '"cwd":"' in line:
             m_ = CWD_RE.search(line)
@@ -822,9 +834,9 @@ def parse(lines, prev=None):
                     md = d.get("compactMetadata") or {}
                     rec["compact"].append([ts(d.get("timestamp", "")), md.get("preTokens") or 0, md.get("trigger") or ""])
                     cx[0] = cx[1] = 0  # the conversation was replaced by its summary
+                    continue
             except Exception:
-                pass
-            continue
+                continue
         if '"voice_call_talk"' in line:
             # A voice call ran beside this session (see vc above).  Only a
             # record that really is one is skipped: a reply or a tool result
@@ -841,18 +853,19 @@ def parse(lines, prev=None):
         if not su["tok"]:
             # Still before the first reply: this is the start-up being sent.
             if '"api-request-shape"' in line:
-                if not su["shape"]:
-                    try:
-                        d = json.loads(line)
-                        shp = d.get("shape") or {}
-                        su_add(su, "sys", jlen(shp.get("system") or []))
-                        for t in shp.get("tools") or []:
-                            if isinstance(t, dict) and not t.get("defer_loading"):
-                                su_tool(su, str(t.get("name") or ""), jlen(t))
-                        su["shape"] = 1
-                    except Exception:
-                        pass
-                continue
+                try:
+                    d = json.loads(line)
+                    if d.get("type") == "api-request-shape":
+                        if not su["shape"]:
+                            shp = d.get("shape") or {}
+                            su_add(su, "sys", jlen(shp.get("system") or []))
+                            for t in shp.get("tools") or []:
+                                if isinstance(t, dict) and not t.get("defer_loading"):
+                                    su_tool(su, str(t.get("name") or ""), jlen(t))
+                            su["shape"] = 1
+                        continue
+                except Exception:
+                    continue
             if '"attachment"' in line:
                 try:
                     d = json.loads(line)
@@ -878,36 +891,34 @@ def parse(lines, prev=None):
                     else:
                         su_add(su, "other", jlen(a))
                     continue
-        if '"type":"user"' in line and '"tool_result"' in line:
-            # A tool's output, sent back to the model: the context's tool results.
-            try:
-                d = json.loads(line)
-                if not d.get("isSidechain"):
-                    cx[1] += jlen((d.get("message") or {}).get("content"))
-            except Exception:
-                pass
-            continue
         if '"type":"user"' in line:
-            # Your own message (not a tool result, not a system note, not a summary)
             try:
                 d = json.loads(line)
-                if d.get("isSidechain"):
-                    continue
-                c = (d.get("message") or {}).get("content")
-                if d.get("isCompactSummary"):
+                if d.get("type") == "user":
+                    side_ = d.get("isSidechain")
+                    c = (d.get("message") or {}).get("content")
+                    if '"tool_result"' in line:
+                        # A tool's output, sent back to the model: the context's tool results.
+                        if not side_:
+                            cx[1] += jlen(c)
+                        continue
+                    # Your own message (not a tool result, not a system note, not a summary)
+                    if side_:
+                        continue
+                    if d.get("isCompactSummary"):
+                        cx[0] += jlen(c)
+                        continue
+                    if d.get("isMeta"):
+                        continue
+                    if not su["tok"]:
+                        su_add(su, "other", jlen(c))
                     cx[0] += jlen(c)
+                    if isinstance(c, str) or (isinstance(c, list) and any(isinstance(x, dict) and x.get("type") == "text" for x in c)):
+                        rec["prompts"].append(ts(d.get("timestamp", "")))
+                        rec["psid"].append(named(d))
                     continue
-                if d.get("isMeta"):
-                    continue
-                if not su["tok"]:
-                    su_add(su, "other", jlen(c))
-                cx[0] += jlen(c)
-                if isinstance(c, str) or (isinstance(c, list) and any(isinstance(x, dict) and x.get("type") == "text" for x in c)):
-                    rec["prompts"].append(ts(d.get("timestamp", "")))
-                    rec["psid"].append(named(d))
             except Exception:
-                pass
-            continue
+                continue
         if '"usage"' not in line or '"assistant"' not in line:
             continue
         try:
@@ -995,10 +1006,17 @@ def optional_part(key):
     return key == "skills" or key.startswith("md:") or key.startswith("mcp:")
 
 
+def recached(c):
+    """Whether a reply wrote most of its prompt again: the cache had expired
+    or been lost, so the whole context was paid again.  (Not asked of a
+    session's first reply, which always does.)"""
+    return c["p"] >= RECACHE_MIN and c["w"] >= 0.5 * c["p"]
+
+
 def recaches_of(main_):
-    """Replies after the first that wrote most of their prompt again: the
-    cache had expired or been lost, so the whole context was paid again."""
-    return sum(1 for c in main_[1:] if c["p"] >= RECACHE_MIN and c["w"] >= 0.5 * c["p"])
+    """A session's cache misses: its replies after the first that were
+    recached.  main_: one entry per reply, in time order."""
+    return sum(1 for c in main_[1:] if recached(c))
 
 
 
@@ -1046,6 +1064,19 @@ def proj_of(cwd):
     if cwd == HOME.rstrip(os.sep):
         return "Home"
     return os.path.basename(cwd) or "?"
+
+
+def session_projects(logs_):
+    """{session: its project} from (session, is a subagent's log, folder) of
+    each log: the folder the session's own log ran in, or a subagent's when
+    that is all there is.  A subagent can work in another folder (a worktree,
+    a second repository); its work still belongs to the project it was run
+    for, as the session list files it."""
+    out_ = {}
+    for sid, _sub, cwd in sorted(logs_, key=lambda x: x[1]):  # own logs first
+        if sid not in out_ and cwd:
+            out_[sid] = proj_of(cwd)
+    return out_
 
 
 def show_of(model):
@@ -1200,6 +1231,8 @@ def prompt_owners(e, own, logged):
 #       it, or under an older rule, gets its trends from the backfill.
 #       2 (0.11.2): a workflow's agents count in the session that ran them.
 #       3 (0.11.3): a log a link leads to as well counts once (log_paths).
+#       4 (0.11.3): a session's first reply is no cache miss however long it
+#       streams; the day's projects (p) are refiled under each session's own.
 #   w:  one row per session that worked that day: [first 8 characters of its
 #       id, work units, turns, start-up tokens, largest context, cache
 #       misses, subagent logs, tool results' share of the context (0 to 1),
@@ -1212,7 +1245,7 @@ def prompt_owners(e, own, logged):
 #       names, CLAUDE.md kinds and the skill list, 1k tokens or more)
 # The rows of a day add up to its work (m): both come from the same calls.
 TREND_KEYS = ("tv", "w", "su", "sp")
-TREND_V = 3
+TREND_V = 4
 SP_MIN = 1000
 
 
@@ -1234,9 +1267,10 @@ def trend_days(calls_, prompts_, metas):
             x["pk"] = max(x["pk"], c["p"])
             # A cache miss: a reply after the session's first that wrote most
             # of its prompt again.  The first reply is told by its time, so a
-            # session's first reply of a later day still counts.
+            # session's first reply of a later day still counts: the time its
+            # first part was logged (t0), as it can stream for many seconds.
             ft = first_t.get(sid) or 0
-            if ft and c["t"] > ft + 1 and c["p"] >= RECACHE_MIN and c["w"] >= 0.5 * c["p"]:
+            if ft and c["t0"] > ft + 1 and recached(c):
                 x["rc"] += 1
     for t, sid in prompts_.items():
         x = rows.get((day_of(t)[0], sid))
@@ -1351,6 +1385,11 @@ def hist_merge(fresh, replace_from=None, fill_only=False, early=None):
                         # some of its sessions as the whole day.
                         if day_held(old, b):
                             old.update({kk: b[kk] for kk in TREND_KEYS if kk in b})
+                            # Its projects too, when the logs hold every one
+                            # of its replies, at the stored day's own prices.
+                            have, now_ = sum((old.get("m") or {}).values()), sum(b["m"].values())
+                            if now_ > 0 and b["n"] >= (old.get("n") or 0):
+                                old["p"] = {n_: round(u * have / now_) for n_, u in b["p"].items()}
                         old["tv"] = TREND_V
                 for b in days.values():
                     b["tv"] = TREND_V  # looked at: days with no logs left have nothing to add
@@ -1464,7 +1503,7 @@ if backfill:
     for path in log_paths():
         try:
             with open(path, "rb") as fh:
-                rec = parse(fh.read().decode("utf-8", errors="ignore").splitlines())
+                rec = parse(lines_of(fh.read()))
         except OSError:
             continue
         logs_.append((path, rec))
@@ -1498,12 +1537,16 @@ if backfill:
             prev = seen.get(key)
             whose = whose_of(sids_, si, sid, logged_b)
             owner = whose if prev is None else first_b(whose, prev["sid"])
+            t0 = t if prev is None else min(t, prev["t0"])  # its first streamed part
             if prev is None or t >= prev["t"]:
-                seen[key] = {"t": t, "k": fam, "v": ver_of(model), "model": model, "i": i, "o": o, "w": w_,
+                seen[key] = {"t": t, "t0": t0, "k": fam, "v": ver_of(model), "model": model, "i": i, "o": o, "w": w_,
                              "w5": min(w5, w_), "r": r, "p": px, "fast": bool(fast), "proj": proj,
                              "sid": owner, "side": bool(side), "th": th}
             else:
-                prev["sid"] = owner
+                prev["sid"], prev["t0"] = owner, t0
+    projects_ = session_projects((sid_of(path), f"{os.sep}subagents{os.sep}" in path, rec["cwd"]) for path, rec in logs_)
+    for c in seen.values():
+        c["proj"] = projects_.get(c["sid"], c["proj"])
     days, full = hist_merge(with_trends(roll(seen.values()), trend_days(seen.values(), seen_p, metas)), fill_only=True)
     if BF_FILE:
         try:
@@ -1592,7 +1635,7 @@ if sessions_mode:
         if not (e and e.get("size") == st_.st_size and e.get("mtime") == st_.st_mtime and e.get("off") == st_.st_size):
             try:
                 with open(path, "rb") as fh:
-                    e = parse(fh.read().decode("utf-8", errors="ignore").splitlines())
+                    e = parse(lines_of(fh.read()))
             except OSError:
                 continue
         logs.append((sid_of(path), os.sep + "subagents" + os.sep in path, e))
@@ -1607,12 +1650,7 @@ if sessions_mode:
             began[sid] = min(began.get(sid, math.inf), min(times))
     first_of = lambda a, b: min((began.get(a, math.inf), a), (began.get(b, math.inf), b))[1]
     logged_ = {sid for sid, _sub, _e in logs}  # sessions with a log (see whose_of)
-    # The session's project: the folder its own log ran in (a subagent's if
-    # that is all there is).
-    proj_s = {}
-    for sid, sub, e in sorted(logs, key=lambda x: x[1]):  # own logs first
-        if sid not in proj_s and e.get("cwd"):
-            proj_s[sid] = proj_of(e["cwd"])
+    proj_s = session_projects((sid, sub, e.get("cwd")) for sid, sub, e in logs)
     seen_c = {}
     for sid, sub_, e in logs:
         sids_ = e.get("sids") or []
@@ -1673,6 +1711,24 @@ if sessions_mode:
     # [start-up tokens, peak context, re-caches, subagent logs, tool results'
     # share of the context past the start-up (0 to 1), thinking's share of
     # the session's work (0 to 1)].
+    # Cache misses: a reply is logged again for each part of it that streams,
+    # and copied into a fork's log.  Each counts once, for the session it
+    # counts for everywhere else (see whose_of).
+    miss_ = {}  # a recached reply's message id -> its session
+    for sid, sub, e in logs:
+        if sub:
+            continue
+        one_ = {}  # this log's own replies, each once (its newest copy)
+        for c in sorted(e.get("calls", []), key=lambda c: c[0] or 0):
+            if not c[7]:
+                one_[c[9]] = c
+        for c in sorted(one_.values(), key=lambda c: c[0] or 0)[1:]:
+            if recached({"p": c[11], "w": c[4]}):
+                whose = whose_of(e.get("sids") or [], c[13], sid, logged_)
+                miss_[c[9]] = whose if c[9] not in miss_ else first_of(whose, miss_[c[9]])
+    misses_ = {}
+    for sid in miss_.values():
+        misses_[sid] = misses_.get(sid, 0) + 1
     listed = {sid for sid, _k in rows_}
     why_ = {}
     su_s = {}  # per session: its own log's start-up record (the biggest, if it has several logs)
@@ -1684,9 +1740,8 @@ if sessions_mode:
             x[3] += 1
             continue
         x[0] = max(x[0], (e.get("su") or {}).get("tok") or 0)
-        main_ = [{"p": px, "w": w_} for t, model, i, o, w_, w5, r, side, stop, key, fast, px, th, si in sorted(e.get("calls", []), key=lambda c: c[0] or 0) if not side]
-        x[1] = max([x[1]] + [c["p"] for c in main_])
-        x[2] += recaches_of(main_)
+        x[1] = max([x[1]] + [c[11] for c in e.get("calls", []) if not c[7]])
+        x[2] = misses_.get(sid, 0)
         cv_b, tr_b = e.get("cx") or [0, 0]
         if cv_b + tr_b > 0:
             x[4] = round(tr_b / (cv_b + tr_b), 2)
@@ -1845,7 +1900,7 @@ for path in log_paths():
                     with open(path, "rb") as fh:
                         chunk = fh.read()
                         end = chunk.rfind(b"\n") + 1
-                        e = parse(chunk[:end].decode("utf-8", errors="ignore").splitlines())
+                        e = parse(lines_of(chunk[:end]))
                         e.update(off=end, hlen=min(HEAD, end), head=head_hash(fh, min(HEAD, end)),
                                  size=st_.st_size, mtime=st_.st_mtime)
                     cache[path] = e
@@ -1870,7 +1925,7 @@ for path in log_paths():
             fh.seek(e["off"])
             chunk = fh.read()
             end = chunk.rfind(b"\n") + 1  # complete lines only
-            rec = parse(chunk[:end].decode("utf-8", errors="ignore").splitlines(), e)
+            rec = parse(lines_of(chunk[:end]), e)
             for k_ in ("calls", "prompts", "psid", "compact", "adv"):
                 e[k_] = e.get(k_, []) + rec[k_]
             e["su"], e["cx"], e["sids"], e["vc"] = rec["su"], rec["cx"], rec["sids"], rec["vc"]
@@ -1999,6 +2054,14 @@ for path, e in entries.items():
             prev["t0"] = min(prev.get("t0", prev["t"]), t)
         if c["main"] and (last_main is None or t >= last_main["t"]):
             last_main = c
+
+# Each reply's project is its session's.  A session's own log can be older
+# than this scan reads while a subagent of it still works: its folder then
+# comes from the cache.
+_projects = session_projects((sid_of(path), f"{os.sep}subagents{os.sep}" in path, (e or cache.get(path) or {}).get("cwd"))
+                             for path, e in [*entries.items(), *wide.items()])
+for c in calls.values():
+    c["proj"] = _projects.get(c["sid"], c["proj"])
 
 compactions.sort()
 auto_pre = [pre for _, pre in sorted(auto)]
