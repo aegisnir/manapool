@@ -2,7 +2,9 @@
 
 All notable changes to Mana Pool.  Versions follow `version` in `.claude-plugin/plugin.json`.  To update: `claude plugin update manapool@aegisnir-plugins` from a shell (or `manapool@manapool` if you installed from the older listing); the new version loads in the next session.
 
-## Unreleased (0.11.3)
+## 0.11.3 (2027-01-01)
+
+Bug fixes: cache misses, subagents and linked logs are counted right, and used limit resets no longer skew the numbers.
 
 - **Logs reached through a link count once.**  When a project's log folder has a second name (a symbolic link to it), `scan.py` read its logs under both.  Tokens were right, but subagent logs, turns and cache misses doubled, in the band and in the session lists, and could name the wrong cause for a session.  Each log is now read once, and days already kept are corrected from the logs still on this computer (the same background read as the first history fill).
 - **Cache misses in the session lists count once.**  A reply is logged again for each part of it that streams, and **Sessions** and its export counted every copy, so far too many sessions got "Cache misses" as their cause.  A fork's copy of its parent's reply no longer counts for the fork either.  In **Costliest sessions** and **Main causes**, a session's first reply could count as a miss when it streamed for more than a second.  Both now agree.
